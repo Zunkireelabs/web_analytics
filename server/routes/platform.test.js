@@ -25,7 +25,7 @@ mock.module(resolve('../store/users.js'), {
     getUserByEmail: async () => null, updateUserPassword: async () => null, getUserStatus: async () => 'active',
   },
 });
-mock.module(resolve('../store/read.js'), { namedExports: { getSiteById: async () => null, getSiteStatus: async () => 'active' } });
+mock.module(resolve('../store/read.js'), { namedExports: { getSiteById: async () => null, listSites: async () => [{ id: 8862, name: 'Admizz', status: 'active' }], getSiteStatus: async () => 'active' } });
 mock.module(resolve('../store/admin/audit-log.js'), { namedExports: { recordAuditEvent: async (req, e) => { audit.push(e); } } });
 mock.module(resolve('../store/workspaces.js'), {
   namedExports: {

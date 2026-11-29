@@ -44,3 +44,14 @@ describe('usage view', () => {
     assert.deepEqual(o.map((p) => p.siteId), [3, 2, 1, null]);
   });
 });
+
+import { usageByProvider, providerLabel } from './usage-view.js';
+test('usageByProvider adds every project up per AI, biggest first', () => {
+  const r = usageByProvider([
+    { providers: [{ provider: 'openai', calls: 2, input: 10, output: 5 }, { provider: 'claude-worker', calls: 1, input: 100, output: 50 }] },
+    { providers: [{ provider: 'openai', calls: 1, input: 1, output: 1 }] },
+  ]);
+  assert.deepEqual(r.map((x) => [x.label, x.tokens, x.calls]), [['Claude worker', 150, 1], ['OpenAI', 17, 3]]);
+  assert.equal(providerLabel('anthropic'), 'Claude API');
+  assert.deepEqual(usageByProvider(null), []);
+});

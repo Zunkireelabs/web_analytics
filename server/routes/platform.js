@@ -48,8 +48,9 @@ router.get('/platform/delivery/status', requireAuth, requirePlatformAdmin, async
 // AI usage per project against its allowance (the AI usage panel). Counted in Nepal time. Read-only; the two writes below set an allowance and start a fresh count.
 // Recording started when migration 278 shipped, so earlier months are empty by design: the panel says so instead of showing zeros as fact.
 const usageSites = async () => {
-  const { listConnectedSites } = await import('../job.js');
-  return (await listConnectedSites()).filter(isActiveSite).map((x) => ({ id: x.id, name: x.name }));
+  // Every live project, connected to Google or not: a cap can be set before a project has used any AI, and a project with no analytics connection can still use it.
+  const { listSites } = await import('../store/read.js');
+  return (await listSites()).filter(isActiveSite).map((x) => ({ id: x.id, name: x.name }));
 };
 router.get('/platform/usage', requireAuth, requirePlatformAdmin, async (req, res, next) => {
   try {

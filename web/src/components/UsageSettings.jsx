@@ -19,7 +19,7 @@ function Row({ label, value }) {
   return <div className="flex justify-between gap-3 text-[13px]"><span className="text-faint">{label}</span><b className="font-medium text-fg-strong tnum">{value}</b></div>;
 }
 
-export default function UsageSettings({ isOpen, onClose, data, startSiteId, onChanged }) {
+export default function UsageSettings({ isOpen, onClose, data, startSiteId, onChanged, inline = false }) {
   const projects = useMemo(() => orderProjects(data?.projects), [data]);
   const [selected, setSelected] = useState(null); // a project's key: its id, or 'none' for platform-level calls (a null id would read as "nothing selected")
   const [cap, setCap] = useState('');
@@ -33,7 +33,7 @@ export default function UsageSettings({ isOpen, onClose, data, startSiteId, onCh
   useEffect(() => { if (isOpen && selected == null && projects.length) setSelected(keyOf(projects.find((p) => p.siteId === startSiteId) || projects[0])); }, [isOpen, projects, selected, startSiteId]);
   useEffect(() => { setCap(current?.allowance == null ? '' : Number(current.allowance).toLocaleString('en-US')); setError(''); setNote(''); setConfirmReset(false); }, [current?.siteId, current?.allowance]);
 
-  if (!isOpen) return null;
+  if (!isOpen && !inline) return null;
   const real = current && current.siteId != null; // "No project" has no allowance to set
 
   const run = async (fn, done) => {
@@ -48,11 +48,11 @@ export default function UsageSettings({ isOpen, onClose, data, startSiteId, onCh
   const reset = () => run(() => api.platform.resetUsage(current.siteId), 'Count reset. Earlier usage is kept in the history.').finally(() => setConfirmReset(false));
 
   const pill = statePill(current);
-  return (
-    <Modal isOpen onClose={onClose} title="Usage settings" subtitle={`${monthLabel(data?.month)} · counted in Nepal time · admins only`} icon={SlidersHorizontal} maxWidth="max-w-3xl">
+  const body = (
+    <>
       {emptyNote(projects) && <p className="rounded-control bg-primary-tint px-3 py-2 text-[13px] text-text">{emptyNote(projects)}</p>}
       <div className="grid md:grid-cols-[200px_minmax(0,1fr)] gap-4">
-        <div role="list" aria-label="Projects" className="space-y-0.5 md:border-r md:border-border-canvas md:pr-3">
+        <div role="list" aria-label="Projects" className="space-y-0.5 md:border-r md:border-border-canvas md:pr-3 max-h-[320px] md:max-h-[560px] overflow-y-auto custom-scrollbar">
           {projects.map((p) => {
             const rg = ringOf(p);
             return (
@@ -143,6 +143,12 @@ export default function UsageSettings({ isOpen, onClose, data, startSiteId, onCh
           </div>
         )}
       </div>
+    </>
+  );
+  if (inline) return <div className="space-y-4 p-5">{body}</div>;
+  return (
+    <Modal isOpen onClose={onClose} title="Usage settings" subtitle={`${monthLabel(data?.month)} · counted in Nepal time · admins only`} icon={SlidersHorizontal} maxWidth="max-w-3xl">
+      {body}
     </Modal>
   );
 }
