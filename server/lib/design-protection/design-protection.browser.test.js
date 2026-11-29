@@ -173,9 +173,9 @@ describe('protectVisibleChange, real render, real baseline', () => {
   test('a wide table is repaired with a scrolling box and passes; the same table in LOG mode ships unchanged but is recorded as would-block', async (t) => {
     if (skip()) return t.skip('no browser');
     const table = '<table class="data" style="width:1100px"><tr><td>Plan</td><td>Price</td></tr></table>';
-    // The template shows no table, so a table needs input rather than invented design:
+    // The template shows no table: it is not parked for a person, it is styled from the template's own body tokens, repaired, and re-measured:
     const r = await go({ html: table, generatorId: 'comparison-table', actionType: 'comparison-table' });
-    assert.deepEqual([r.verdict, r.reason], ['needs-input', 'no-existing-pattern']);
+    assert.equal(r.verdict, 'pass', JSON.stringify(r.reasons)); assert.equal(r.repaired, true); assert.ok(r.html.includes('data-dp-scroll'));
   });
   test('a second H1 is repaired (demoted) and passes', async (t) => {
     if (skip()) return t.skip('no browser');

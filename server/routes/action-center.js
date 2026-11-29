@@ -37,6 +37,7 @@ import { listAgentMeta } from '../agents/registry.js';
 import { listGeneratorMeta, getGenerator } from '../generators/registry.js';
 import { runQualityGate } from '../generators/lib/quality-gate.js';
 import { neverSayPhrasesFor } from '../generators/lib/visible-claim-guard.js';
+import { isLockedPage, targetPageOf } from '../generators/lib/locked-pages.js';
 import { ensureClassification, isArticleClassification, resolveContentType, needsTypeReview, typeDependentRestrictionsApply } from '../generators/lib/content-type.js';
 import { extractEditLesson } from '../agents/lib/draft-lesson-extraction.js';
 import { recordFixOutcome, findRelevantMemory, getActiveAutoMemories } from '../agent-memory.js';
@@ -337,6 +338,15 @@ export async function generateDraft(siteId, { generatorId, params, source, findi
   if (!generatorId) { const err = new Error('generatorId is required'); err.status = 400; throw err; }
   const generator = await getGenerator(generatorId);
   if (!generator) { const err = new Error(`Unknown generator "${generatorId}"`); err.status = 404; throw err; }
+
+  // Owner-locked pages (url_file_map.siteRoot.lockedPages, e.g. a homepage whose title must never change): no draft, from any generator.
+  {
+    const lockSite = await getSiteById(siteId);
+    const lockedPage = targetPageOf(params);
+    if (lockSite && lockedPage && isLockedPage(lockSite, lockedPage)) {
+      const err = new Error(`${lockedPage} is locked by the site owner; no generator may change it.`); err.status = 409; err.code = 'PAGE_LOCKED'; throw err;
+    }
+  }
 
   // Idempotent per finding: a retry, double-click, or a second tab must
   // never create a second draft row for the same finding — return the
@@ -1106,6 +1116,10 @@ export async function validateDraft(siteId, draftId, { renderMode, afterQualityG
   const site = await getSiteById(siteId);
   if (!site) throw httpError(404, 'Site not found');
 
+  // Owner-locked pages can never be approved or applied, even for a draft made before the lock existed.
+  const lockedTarget = targetPageOf(draft.input) || targetPageOf(draft.content);
+  if (lockedTarget && isLockedPage(site, lockedTarget)) throw httpError(409, `${lockedTarget} is locked by the site owner; this draft will not be applied.`);
+
   // Quality Gate stage 2 — re-validated here, not just at generation time,
   // because a draft can be hand-edited (DraftModal.jsx) between generateDraft
   // and this approval step; a human editing scaffolding/a duplicate
@@ -1729,12 +1743,16 @@ export async function finalizeBatchPr(site, branchName, draftIds, {
   dpMarkDraftPrOpened = markDraftPrOpened,
   dpOpenPrForBranch = openPrForBranch,
   dpEndBatchPush = endBatchPush,
+  // The autonomous passes hold the PR until the day's delivery time (worker-session.js deliveryHeld): the work is pushed to the day's batch branch (one commit, squashed
+  // across passes) and the pull request is opened by the 16:00 delivery step, so a client never sees a PR, or a trail of commits, building up during the day.
+  holdPr = false,
 } = {}) {
   const pushResult = await dpEndBatchPush(site, branchName);
   if (!pushResult.ok) return { ok: false, error: pushResult.error, rateLimited: pushResult.rateLimited === true };
   if (pushResult.pushed === 0) {
     return { ok: true, pushed: 0, prNumber: null, prUrl: null };
   }
+  if (holdPr) return { ok: true, pushed: pushResult.pushed, prNumber: null, prUrl: null, held: true };
   try {
     let prNumber; let prUrl;
     if (draftIds.length > 0) {

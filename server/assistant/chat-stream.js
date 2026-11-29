@@ -1,4 +1,5 @@
 import { staticAnswer } from './questions.js';
+import { withUsageContext } from '../store/llm-usage.js';
 import { handleMessage } from './assistant.js';
 import { toolDefs, toolLabel, runTool } from './chat-tools.js';
 import { streamChat } from '../llm-stream.js';
@@ -87,10 +88,11 @@ export async function runStreamingChat({ ctx, message, conversationId = null, em
     for (let turn = 0; turn <= MAX_TOOL_TURNS; turn += 1) {
       if (signal?.aborted) return;
       // The last allowed turn offers no tools, so the model must answer with what it has.
-      const res = await d.streamChat({
+      // The chat's tokens belong to this client's project (store/llm-usage.js).
+      const res = await withUsageContext({ siteId: ctx.siteId, generatorId: 'client-chat', source: 'stream' }, () => d.streamChat({
         system, messages, tools: turn === MAX_TOOL_TURNS ? [] : tools, maxTokens: MAX_ANSWER_TOKENS, signal,
         onText: (t) => { full += t; emit({ type: 'delta', text: t }); },
-      });
+      }));
       if (signal?.aborted) return; // the chat was closed mid-answer: nothing partial is saved or sent
       if (!res.toolCalls?.length) break;
 

@@ -22,6 +22,8 @@ const defaults = {
   mergeBranchFromBase: async () => ({ ok: true, conflicted: false, synced: false }),
   compareCommits: async () => ({ files: [] }),
   listOpenPullRequestsForBranch: async () => [],
+  pullRequestHasHumanActivity: async () => false,
+  listCommitSubjectsAheadOfBase: async () => null,
   getCommitMessage: async () => { throw new Error('Bad credentials (401)'); },
 };
 
@@ -43,6 +45,8 @@ mock.module(resolve('../../github/client.js'), {
     openPullRequest: (...a) => defaults.openPullRequest(...a),
     retargetPullRequest: async () => ({}),
     listOpenPullRequestsForBranch: (...a) => defaults.listOpenPullRequestsForBranch(...a),
+    pullRequestHasHumanActivity: (...a) => defaults.pullRequestHasHumanActivity(...a),
+    listCommitSubjectsAheadOfBase: (...a) => defaults.listCommitSubjectsAheadOfBase(...a),
     getPullRequest: async () => ({}),
     getCheckRunsForRef: async () => [],
     defaultBranchName: (site) => site.repo_default_branch || 'main',
@@ -460,6 +464,8 @@ describe('endBatchPush — same-day squash (one commit per day, across separate 
     defaults.createCommitObject = async () => { throw new Error('Bad credentials (401)'); };
     defaults.updateRef = async () => { throw new Error('Bad credentials (401)'); };
     defaults.listOpenPullRequestsForBranch = async () => [];
+    defaults.pullRequestHasHumanActivity = async () => false;
+    defaults.listCommitSubjectsAheadOfBase = async () => null;
     defaults.getCommitMessage = async () => { throw new Error('Bad credentials (401)'); };
   }
 
@@ -509,23 +515,59 @@ describe('endBatchPush — same-day squash (one commit per day, across separate 
     }
   });
 
-  test('a PR already open for the branch: never squashes, stacks normally instead', async () => {
-    const { commits, refUpdates } = stubSecondRun({
-      branchTip: EARLIER_TODAY_SHA,
-      openPrs: [{ number: 42 }],
-      priorMessage: 'Action Center: batch — draft #1 (schema)',
-    });
-    try {
-      beginBatchPush(site, batchBranch);
-      await pushDraftBranch(site, { ...draft, id: 2 }, [{ path: 'b.njk', content: 'y' }], { branchName: batchBranch, exists: true });
-      await endBatchPush(site, batchBranch);
+  const runSecond = async (setup) => {
+    const out = stubSecondRun({ branchTip: EARLIER_TODAY_SHA, openPrs: [{ number: 42 }], priorMessage: 'Action Center: batch — draft #1 (schema)' });
+    setup?.();
+    beginBatchPush(site, batchBranch);
+    await pushDraftBranch(site, { ...draft, id: 2 }, [{ path: 'b.njk', content: 'y' }], { branchName: batchBranch, exists: true });
+    await endBatchPush(site, batchBranch);
+    return out;
+  };
 
-      assert.equal(commits[0].parentSha, EARLIER_TODAY_SHA, 'stacks on top of the existing commit — never rewrites a commit a human may already be reviewing');
-      assert.equal(refUpdates[0].forced, false, 'an ordinary fast-forward update, not a rewrite');
-      assert.doesNotMatch(commits[0].message, /draft #1/, 'a normal stacked commit carries only THIS run\'s entries, same as before this feature existed');
-    } finally {
-      resetDefaults();
-    }
+  test('a PR is open but nobody has touched it: still ONE commit (squashed), so the client never sees a trail of commits', async () => {
+    try {
+      const { commits, refUpdates } = await runSecond();
+      assert.equal(commits.length, 1);
+      assert.equal(commits[0].parentSha, BASE_TIP, 'parent is the real pre-today base: the earlier commit is replaced, not stacked on');
+      assert.match(commits[0].message, /draft #1/); assert.match(commits[0].message, /draft #2/);
+      assert.equal(refUpdates[0].forced, true);
+    } finally { resetDefaults(); }
+  });
+
+  test('a PR a person has reviewed or commented on is never rewritten: stacks normally', async () => {
+    try {
+      const { commits, refUpdates } = await runSecond(() => { defaults.pullRequestHasHumanActivity = async () => true; });
+      assert.equal(commits[0].parentSha, EARLIER_TODAY_SHA, 'stacks on top: their review comments stay attached to the commit they were made on');
+      assert.equal(refUpdates[0].forced, false);
+      assert.doesNotMatch(commits[0].message, /draft #1/);
+    } finally { resetDefaults(); }
+  });
+
+  test('not being able to check the PR for activity counts as touched (never rewrite on doubt)', async () => {
+    try {
+      const { commits } = await runSecond(() => { defaults.pullRequestHasHumanActivity = async () => { throw new Error('API down'); }; });
+      assert.equal(commits[0].parentSha, EARLIER_TODAY_SHA);
+    } finally { resetDefaults(); }
+  });
+
+  test('a branch that already holds several of our commits folds them ALL into the one, keeping every draft reference', async () => {
+    try {
+      const { commits } = await runSecond(() => {
+        defaults.listCommitSubjectsAheadOfBase = async () => ['Action Center: batch — draft #1 (schema)', 'Action Center: batch — draft #5; draft #6', 'Action Center: batch — draft #7'];
+      });
+      assert.equal(commits.length, 1);
+      for (const n of [1, 2, 5, 6, 7]) assert.match(commits[0].message, new RegExp(`draft #${n}\\b`));
+    } finally { resetDefaults(); }
+  });
+
+  test('a commit that is not ours in the stack is never absorbed', async () => {
+    try {
+      const { commits, refUpdates } = await runSecond(() => {
+        defaults.listCommitSubjectsAheadOfBase = async () => ['Action Center: batch — draft #1', 'Fix typo by a person'];
+      });
+      assert.equal(commits[0].parentSha, EARLIER_TODAY_SHA);
+      assert.equal(refUpdates[0].forced, false);
+    } finally { resetDefaults(); }
   });
 
   test('could not determine whether a PR is open: refuses to guess, stacks normally', async () => {

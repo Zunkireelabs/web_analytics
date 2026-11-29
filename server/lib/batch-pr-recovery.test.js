@@ -83,6 +83,15 @@ beforeEach(() => {
 });
 
 describe('recoverUnopenedBatchPrs', () => {
+  test('before the delivery time (hold) a pushed batch is waiting, not stranded: no PR is opened, nothing is abandoned or attached', async () => {
+    const result = await run({ hold: true });
+    assert.deepEqual(calls.openedFor, []);
+    assert.equal(calls.prOpened.length, 0);
+    assert.equal(calls.abandoned.length, 0);
+    assert.equal(result.opened, 0);
+    assert.equal(result.skipped, 2);
+  });
+
   // The live 2026-09-08 case: 21 drafts, real commits on the branch, no PR.
   test('opens ONE PR for a branch whose commits landed, and attaches every other draft to it', async () => {
     const result = await run();

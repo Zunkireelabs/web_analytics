@@ -1,4 +1,4 @@
-import { ensureMarkers, hasMarker, isHeadScopedField, isLineConventionField, isAttrFile, explainAttrGap } from './marker-merge.js';
+import { ensureMarkers, hasMarker, isHeadScopedField, isLineConventionField, isAttrFile, explainAttrGap, explainLineGap } from './marker-merge.js';
 import { detectHeadRegion, isJsxFile, wrapRootWithMarker } from './structural-detect.js';
 import { getOrDetectStrategy } from './strategy-registry.js';
 import { refineMarkerPlacement, refineRelatedGuidesPlacement } from './expand-placement.js';
@@ -37,8 +37,8 @@ function insertMarkerAt(fileContent, filePath, markerName, offset) {
 // identity with an already-resolved page inherits that answer immediately;
 // otherwise real fresh detection runs and its result is persisted for the
 // next page/call to reuse.
-async function ensureBodyMarker(site, fileContent, filePath, markerName) {
-  const detection = await getOrDetectStrategy(site, filePath, fileContent);
+async function ensureBodyMarker(site, fileContent, filePath, markerName, opts = {}) {
+  const detection = await getOrDetectStrategy(site, filePath, fileContent, opts);
   // A JSON-LD schema block is invisible, so a page whose only content is one self-closing component can still take it: the root is wrapped in a fragment, the marker goes
   // before it, and nothing on the page moves (Admizz's breadcrumb schema on its city pages, 8 held on 2026-11-26). Visible blocks (a FAQ, expanded text) keep refusing.
   if (!detection.ok && detection.reason === 'self-closing-root-no-body' && detection.wrap && isJsxFile(filePath) && /SCHEMA$/.test(markerName)) {
@@ -107,11 +107,11 @@ export async function resolveInsertion(site, fileContent, filePath, markerMap, o
     }
     if (isLineConventionField(field)) {
       // An Astro page has no front matter to hold the value: say what stopped the attribute marker (title is an expression, no layout tag, ...).
-      const reason = (isAttrFile(filePath) && explainAttrGap(content, field)) || 'no-front-matter';
+      const reason = (isAttrFile(filePath) && explainAttrGap(content, field)) || explainLineGap(content, options.lineKeys?.[field] || field);
       unresolved.push({ field, markerName, reason, error: `No safe place for "${field}" could be found/annotated in ${filePath} (${reason}).` });
       continue;
     }
-    const result = await ensureBodyMarker(site, content, filePath, markerName);
+    const result = await ensureBodyMarker(site, content, filePath, markerName, { layoutSlotsContent: options.layoutSlotsContent === true });
     if (result.ok) { content = result.content; continue; }
     unresolved.push({ field, markerName, reason: result.reason, error: result.error });
   }

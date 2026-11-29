@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Bot, Building2, Compass, Rocket, ScanSearch, Trash2, UserCheck } from 'lucide-react';
+import { Bot, Building2, Compass, Rocket, ScanSearch, SlidersHorizontal, Trash2, UserCheck } from 'lucide-react';
 import { api } from '../../api.js';
 import Button from '../Button.jsx';
 import Modal from '../Modal.jsx';
@@ -11,6 +11,7 @@ import ApprovalRequests from './ApprovalRequests.jsx';
 import AccessRequests from './AccessRequests.jsx';
 import UnfinishedSignups from './UnfinishedSignups.jsx';
 import SettingsCard from '../settings/SettingsCard.jsx';
+import UsageTab from './UsageTab.jsx';
 import UnderlineTabs from '../settings/UnderlineTabs.jsx';
 import SegmentedTabs from '../SegmentedTabs.jsx';
 import { plural } from '../../lib/workspace.js';
@@ -32,9 +33,10 @@ const TABS = [
   { key: 'instances', label: 'Agent instances', icon: Bot },
   { key: 'industries', label: 'Industry sets', icon: Compass },
   { key: 'crawlers', label: 'AI crawlers', icon: ScanSearch },
+  { key: 'usage', label: 'Usage', icon: SlidersHorizontal },
 ];
 
-export default function PlatformSettings({ onSwitchProject, tab, onTab }) {
+export default function PlatformSettings({ onSwitchProject, tab, onTab, siteId }) {
   const sub = tab === 'signups' ? 'signups' : 'requests';
   const active = ['trial', 'signups'].includes(tab) ? 'getstarted' : TABS.some((t) => t.key === tab) ? tab : TABS[0].key;
   const navigate = useNavigate();
@@ -105,6 +107,7 @@ export default function PlatformSettings({ onSwitchProject, tab, onTab }) {
         {!error && data === null && <div className="px-5 py-8"><div className="h-5 bg-muted rounded-control animate-pulse" /></div>}
         {data && <WorkspacesView workspaces={data.workspaces} actions={actions} />}
       </SettingsCard>}
+      {active === 'usage' && <UsageTab siteId={siteId} />}
       {active === 'instances' && <InstancesView actions={actions} />}
       {active === 'industries' && <IndustrySetsView />}
       {active === 'crawlers' && <CrawlersCompareView onOpen={async (siteId) => { await api.platform.supportView(siteId); await onSwitchProject(siteId); navigate('/ai-visibility?view=crawlers'); }} />}

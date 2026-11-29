@@ -36,9 +36,19 @@ function normHref(href, origin) {
   return h.toLowerCase();
 }
 
+// A JSX/TSX page gets its block as `dangerouslySetInnerHTML={{ __html: "<a href=\"/x\">..." }}` (Zennly's and Admizz's Next.js pages): the HTML sits inside a JS string, so every
+// quote is escaped. The page renders those links fine; reading them needs the escapes undone first. Both readings are scanned, so a plain file is read exactly as before.
+const unescapeJsString = (t) => t.replace(/\\(["'`\\])/g, '$1').replace(/\\n/g, '\n');
+
 export function extractLinks(source) {
+  const raw = String(source ?? '');
+  const out = extractLinksFrom(raw);
+  if (/\\["'`]/.test(raw)) out.push(...extractLinksFrom(unescapeJsString(raw)));
+  return out;
+}
+
+function extractLinksFrom(text) {
   const out = [];
-  const text = String(source ?? '');
   // <a ... href="x" ...>text</a>   (also href='x' and JSX href={"x"})
   const anchorRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
   let m;

@@ -17,6 +17,8 @@ import { planSecurityHeaders } from './lib/host-headers-writer.js';
 import { HEADER_BY_KEY } from '../generators/security-headers.js';
 import { buildMergeValues, spliceMarkers, getMarkerContent, ANALYTICS_PROVIDER_FIELDS } from './lib/marker-merge.js';
 import { resolveInsertion, buildUnresolvedInsertionFailure } from './lib/insertion-engine.js';
+import { layoutSlotsContent } from './lib/layout-slot.js';
+import { isJsxFile } from './lib/structural-detect.js';
 import { loadExpandStructurePrior } from '../design-agent/lib/expand-structure-loader.js';
 import { classifyPageType } from '../design-agent/live-analysis/schema.js';
 import { spliceHashBlock, validateNginxBraces, getHashMarkerContent, ensureHashMarker, locationsDroppingServerHeaders } from './lib/hash-marker-merge.js';
@@ -34,7 +36,7 @@ import { learnSectionSignals } from './lib/section-signals.js';
 import { COMPONENT_TEMPLATE_KEY, siteHasUsableDesignProfile, checkDesignIntegrityGate, resolvePageComponentTemplate, lacksDesignBaseline } from './lib/design-drift.js';
 import { designGateMode } from '../design-agent/lib/design-completeness.js';
 import { checkResponsivePreview, describeResponsiveRegressions } from '../generators/lib/responsive-preview-gate.js';
-import { checkStyleFidelity, styleFidelityMode, describeStyleIssues } from '../generators/lib/style-fidelity-gate.js';
+import { checkStyleFidelity, styleFidelityMode, describeStyleIssues, repairStyleIssues } from '../generators/lib/style-fidelity-gate.js';
 import { resolveStylePageUrl } from '../generators/lib/stage-page-url.js';
 import { discoverPaginationRoutes, matchPaginationRoute } from './lib/pagination-routes.js';
 import { checkSharedTemplateWrite } from './lib/action-scope.js';
@@ -68,6 +70,9 @@ export const meta = {
 // onboarding/migration warm-cache tool) iterates the SAME real set of
 // marker-merge action types this implementer actually handles, rather than
 // keeping its own independent, driftable copy of the list.
+// Visible body blocks that may use an empty page body when the layout slots it (layout-slot.js). FAQ stays out: a layout-driven page declares its own FAQ in front matter.
+const BODY_SLOT_ACTION_TYPES = new Set(['expand-content', 'refresh-content', 'qa-content', 'internal-links']);
+
 export const MARKER_MERGE_TYPES = new Set(['meta-title', 'faq', 'schema', 'internal-links', 'canonical', 'open-graph', 'expand-content', 'refresh-content', 'qa-content', 'analytics-install', 'breadcrumbs']);
 
 // MARKER_FIELD_BY_ACTION_TYPE (imported above, from url-file-map.js — the
@@ -1476,8 +1481,13 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
     const conventions = learnMarkdownConventions(siblings);
     const rendered = renderMarkdownNative(draft.action_type, draft.content, conventions, { fileBody: file.content });
     const htmlFaq = (draft.action_type === 'faq' || draft.action_type === 'qa-content') ? learnHtmlFaqTemplate(siblings) : null;
-    if (!rendered.ok && rendered.reason === 'no-markdown-faq-convention' && htmlFaq) {
-      siblingFaqTemplate = { wrapper: htmlFaq.wrapper, row: htmlFaq.row };
+    // No sibling in THIS folder shows a FAQ (a translated /de/ or /de-ch/ folder): copy the site's BLOG FAQ standard, learned from its other blog posts, instead of the
+    // page-style FAQ template captured from a non-blog page (which is centred and sized for a section, so every such FAQ failed the style check and was abandoned).
+    const blogFaq = (!htmlFaq && !rendered.ok && rendered.reason === 'no-markdown-faq-convention' && (draft.action_type === 'faq' || draft.action_type === 'qa-content'))
+      ? await (await import('../generators/lib/site-faq-learn.js')).learnBlogFaqTemplate(site).catch(() => null) : null;
+    if (!rendered.ok && rendered.reason === 'no-markdown-faq-convention' && (htmlFaq || blogFaq)) {
+      const f = htmlFaq || blogFaq;
+      siblingFaqTemplate = { wrapper: f.wrapper, row: f.row };
     } else if (!rendered.ok) {
       // No sibling post shows how this site writes a FAQ / related-links list, but the site HAS a component template captured from its
       // own real page (verified against the live page by the checks below, held if stale). That is a real design source, so use it
@@ -1654,8 +1664,11 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   const componentField = MARKER_FIELD_BY_ACTION_TYPE[draft.action_type];
   const marker = componentField && markerMap[componentField];
   if (!markdownNative && mode === 'visible' && componentKey && marker && built.values[componentField]) {
+    // Judged where the change will land, exactly like the style check below: a client with a stage site (MOBILISE) carries design on stage that the live page
+    // does not have yet, so rendering the block into the LIVE page measured "layout breaks" the stage page does not have.
+    const layoutPage = await resolveStylePageUrl(site, page).catch(() => ({ url: page, source: 'live' }));
     responsivePreview = await checkResponsivePreview({
-      pageUrl: page, marker, newContentHtml: built.values[componentField],
+      pageUrl: layoutPage.url, marker, newContentHtml: built.values[componentField],
     }).catch((err) => ({ ok: false, reason: 'unreachable', error: err.message }));
 
     // The live page could not be reached to render it: the layout check did
@@ -1694,13 +1707,26 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
     if (!style.ok && ['unreachable', 'browser-unavailable'].includes(style.reason) && styleMode === 'enforce') {
       return { ok: false, reason: 'unreachable', error: 'The style check could not run (the live page was unreachable, or no browser was available), so this was held, not shipped.' };
     }
-    if (style.ok && !style.skip && !style.passed) {
+    // A style failure is something to FIX: when every issue is one a mechanical repair can act on (alignment, a font size or colour the page does use), the block is moved toward the
+    // page's own measured values and put through the SAME check again, up to twice. Only a block that then passes is used; otherwise it is refused with the original evidence.
+    let styleResult = style; let styleRepaired = null;
+    for (let attempt = 0; attempt < 2 && styleResult.ok && !styleResult.skip && !styleResult.passed && styleMode === 'enforce'; attempt++) {
+      const fix = repairStyleIssues(built.values[componentField], styleResult.issues, styleResult.measured);
+      if (!fix?.changed) break;
+      const again = await checkStyleFidelity({ pageUrl: stylePage.url, marker, newContentHtml: fix.html }).catch(() => null);
+      if (!again?.ok) break;
+      styleRepaired = { html: fix.html, applied: [...(styleRepaired?.applied || []), ...fix.applied] };
+      styleResult = again;
+      if (again.passed) { built.values[componentField] = fix.html; console.log(`[style-fidelity] repaired ${page} (${marker}): ${styleRepaired.applied.join('; ')}`); }
+    }
+    if (styleResult !== style && styleResult.ok && !styleResult.passed) styleResult = style; // the repair did not pass: report the ORIGINAL failure, not the repaired one
+    if (styleResult.ok && !styleResult.skip && !styleResult.passed) {
       const summary = describeStyleIssues(style.issues);
       if (styleMode === 'enforce') {
         return {
           ok: false, reason: 'style-fidelity-failed',
           error: `This block would not look like the rest of the page: ${summary}`,
-          issues: style.issues, draftHtml: built.values[componentField], pageUrl: page, marker,
+          issues: style.issues, draftHtml: built.values[componentField], pageUrl: page, marker, repairTried: styleRepaired ? styleRepaired.applied : [],
         };
       }
       console.warn(`[style-fidelity] log mode — ${page} (${marker}): ${summary}`);
@@ -1755,7 +1781,12 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
     lineKeysForInsert = plan.lineKeys;
   }
   // What this site calls its own FAQ and call-to-action sections, learned from its captured pages, in addition to the generic words (section-signals.js).
-  const { content: ensuredContent, unresolved } = await resolveInsertion(site, placedContent, filePath, markerMap, { placement, lineKeys: lineKeysForInsert, signals: placement ? learnSectionSignals(site.url_file_map?.siteRoot?.designProfile) : null });
+  // A page that is only front-matter data (empty body) still has a real body slot when its layout outputs `{{ content }}` (layout-slot.js). Proven here from the layout file
+  // for the visible body fields only; false/null leave the engine exactly as it was.
+  const layoutSlots = BODY_SLOT_ACTION_TYPES.has(draft.action_type) && !isMarkdownFile(filePath) && !isJsxFile(filePath)
+    ? (await layoutSlotsContent(site, placedContent, filePath, { ref: branch }).catch(() => null)) === true
+    : false;
+  const { content: ensuredContent, unresolved } = await resolveInsertion(site, placedContent, filePath, markerMap, { layoutSlotsContent: layoutSlots, placement, lineKeys: lineKeysForInsert, signals: placement ? learnSectionSignals(site.url_file_map?.siteRoot?.designProfile) : null });
 
   // Body sections go above the page's FAQ and Related guides, never below them. Placement moves an empty slot; a slot that could not be
   // moved (it already holds content, or its heading was not found) is refused here rather than shipped under the FAQ.

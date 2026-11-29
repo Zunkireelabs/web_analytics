@@ -1663,9 +1663,9 @@ describe('autoRemediateSafeRecommendations — refusal vs failure classification
 
     const result = await autoRemediateSafeRecommendations(1);
     assert.equal(result.stoppedReason, null);
-    assert.equal(result.attempted, 2, 'only the 2 attempts needed to establish and quarantine the pattern');
-    assert.equal(result.failed, 2);
-    assert.equal(result.quarantined, 5, 'every other candidate shares the same (only) generator and is quarantined too');
+    assert.equal(result.attempted, 3, 'the 2 attempts that establish the quarantine, then ONE probe after 3 skipped items');
+    assert.equal(result.failed, 3);
+    assert.equal(result.quarantined, 4, 'the rest share the same (only) generator and stay quarantined while the probe keeps failing');
     assert.equal(result.shipped, 0);
   });
 
@@ -1675,9 +1675,9 @@ describe('autoRemediateSafeRecommendations — refusal vs failure classification
 
     const result = await autoRemediateSafeRecommendations(1);
     assert.equal(result.stoppedReason, null, 'there is no refusal-streak stop any more');
-    assert.equal(result.attempted, 2);
-    assert.equal(result.refused, 2);
-    assert.equal(result.quarantined, 10);
+    assert.equal(result.attempted, 4, '2 to establish the quarantine, then a probe on every 4th item');
+    assert.equal(result.refused, 4);
+    assert.equal(result.quarantined, 8);
   });
 
   test('a success between refusals does not hide the pattern: the quarantine is by generator and reason', async () => {
@@ -1738,8 +1738,19 @@ describe('live design validation — a page whose design cannot be confirmed is 
     recommendations = Array.from({ length: 12 }, (_, i) => rec(i + 1));
 
     const result = await autoRemediateSafeRecommendations(1);
-    assert.equal(result.refused, 2);
-    assert.equal(result.quarantined, 10);
+    assert.equal(result.refused, 4);
+    assert.equal(result.quarantined, 8);
+  });
+
+  test('a quarantined generator is PROBED, and one probe that succeeds lifts the quarantine so its other items ship', async () => {
+    // items 1,2 fail (quarantine); 3,4,5 skipped; item 6 is the probe and succeeds -> quarantine lifted -> 7..9 are attempted again.
+    generateError = (n) => (n <= 2 ? Object.assign(new Error('upstream exploded'), { status: 500 }) : null);
+    recommendations = Array.from({ length: 9 }, (_, i) => rec(i + 1));
+
+    const result = await autoRemediateSafeRecommendations(1);
+    assert.equal(result.failed, 2);
+    assert.equal(result.quarantined, 3, 'only the three items before the probe were skipped');
+    assert.equal(result.shipped, 4, 'the probe and the three items after the lift all ship');
   });
 });
 

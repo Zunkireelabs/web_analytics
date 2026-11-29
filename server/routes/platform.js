@@ -45,6 +45,54 @@ router.get('/platform/delivery/status', requireAuth, requirePlatformAdmin, async
   } catch (e) { next(e); }
 });
 
+// AI usage per project against its allowance (the AI usage panel). Counted in Nepal time. Read-only; the two writes below set an allowance and start a fresh count.
+// Recording started when migration 278 shipped, so earlier months are empty by design: the panel says so instead of showing zeros as fact.
+const usageSites = async () => {
+  // Every live project, connected to Google or not: a cap can be set before a project has used any AI, and a project with no analytics connection can still use it.
+  const { listSites } = await import('../store/read.js');
+  return (await listSites()).filter(isActiveSite).map((x) => ({ id: x.id, name: x.name }));
+};
+router.get('/platform/usage', requireAuth, requirePlatformAdmin, async (req, res, next) => {
+  try {
+    const { usageOverview } = await import('../store/llm-usage.js');
+    res.json(await usageOverview({ sites: await usageSites(), month: req.query?.month }));
+  } catch (e) { next(e); }
+});
+router.put('/platform/usage/:siteId/limit', requireAuth, requirePlatformAdmin, async (req, res, next) => {
+  try {
+    const siteId = Number(req.params.siteId);
+    if (!Number.isInteger(siteId) || siteId < 1) return res.status(400).json({ error: 'Choose a project.' });
+    const { parseLimitInput, saveUsageLimit } = await import('../store/llm-usage.js');
+    const parsed = parseLimitInput(req.body);
+    if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+    if (!(await usageSites()).some((x) => x.id === siteId)) return res.status(404).json({ error: 'Not found.' });
+    const user = await getUserById(req.userId);
+    await saveUsageLimit(siteId, parsed, user?.email || String(req.userId));
+    await recordAuditEvent(req, { action: 'platform.usage_limit_changed', targetType: 'site', targetId: String(siteId), metadata: { monthlyTokens: parsed.monthlyTokens, atLimit: parsed.atLimit }, success: true });
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+router.post('/platform/usage/:siteId/reset', requireAuth, requirePlatformAdmin, async (req, res, next) => {
+  try {
+    const siteId = Number(req.params.siteId);
+    if (!Number.isInteger(siteId) || siteId < 1) return res.status(400).json({ error: 'Choose a project.' });
+    if (!(await usageSites()).some((x) => x.id === siteId)) return res.status(404).json({ error: 'Not found.' });
+    const { resetUsageCount } = await import('../store/llm-usage.js');
+    const user = await getUserById(req.userId);
+    await resetUsageCount(siteId, user?.email || String(req.userId));
+    await recordAuditEvent(req, { action: 'platform.usage_count_reset', targetType: 'site', targetId: String(siteId), metadata: {}, success: true });
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+
+// What the system has learned from its own failures and is waiting on a person for (see lib/failure-triage.js). Approving trusts the rule from the next classification on.
+router.get('/platform/learned-rules', requireAuth, requirePlatformAdmin, async (req, res, next) => {
+  try { res.json({ rules: await (await import('../lib/failure-triage.js')).listPendingRules() }); } catch (e) { next(e); }
+});
+router.post('/platform/learned-rules/:id/:decision', requireAuth, requirePlatformAdmin, async (req, res, next) => {
+  try { res.json(await (await import('../lib/failure-triage.js')).decideRule(req.params.id, req.params.decision)); } catch (e) { next(e); }
+});
+
 router.get('/platform/workspaces', requireAuth, requirePlatformAdmin, async (req, res, next) => {
   try {
     const workspaces = await listAllWorkspacesForPlatform();

@@ -441,6 +441,17 @@ function insertNewFrontMatterField(fileContent, key, markerName) {
   return newFrontMatter + rest;
 }
 
+/**
+ * Why a LINE field (title, description) could not be annotated, said accurately: the file really has no front matter, or it has one but no `<key>:` line to annotate
+ * (the site reads this field from another key, or the page declares none). The old reason was "no-front-matter" for both, which sent people looking for missing front
+ * matter on files that had it.
+ */
+export function explainLineGap(fileContent, key) {
+  const len = frontMatterLength(fileContent);
+  if (len == null) return 'no-front-matter';
+  return new RegExp(`^${String(key).replace(/[^\w-]/g, '')}\\s*:`, 'm').test(String(fileContent).slice(0, len)) ? 'front-matter-value-not-safe-to-annotate' : `no-${key}-line-in-front-matter`;
+}
+
 // The front-matter block only, `---\n...\n---\n` at the very start of the
 // file — auto-insertion for a LINE marker is restricted to inside this
 // block so it can never mistake an unrelated `title:`-looking string

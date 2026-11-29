@@ -20,6 +20,7 @@ mock.module(resolve('../../github/client.js'), {
     openPullRequest: async (_site, args) => { calls.opened.push(args); return { number: 77, url: 'https://github.com/acme/site/pull/77' }; },
     retargetPullRequest: async (_site, number, base) => { calls.retargeted.push({ number, base }); return { number, base }; },
     listOpenPullRequestsForBranch: async () => existing,
+    pullRequestHasHumanActivity: async () => false, listCommitSubjectsAheadOfBase: async () => null,
     getPullRequest: async () => ({}), getCheckRunsForRef: async () => [],
     defaultBranchName: (site) => site.repo_default_branch || 'main',
     prTargetBranchName: (site) => site.pr_target_branch || site.repo_default_branch || 'main',

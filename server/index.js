@@ -325,6 +325,8 @@ httpServer.listen(port, () => {
   // Reports (never hides) anything the growth and learning system needs that is missing or switched off, with the fix.
   runStartupChecks().catch((err) => console.error('[startup] checks could not run:', err.message));
   if (process.env.DISABLE_CRON !== 'true') startCron();
+  // Failure rules the system learned earlier (lib/failure-triage.js) apply from the first request after a restart, not only after the worker's next triage.
+  import('./lib/failure-triage.js').then((m) => m.loadLearnedRules()).catch((err) => console.error('[failure-triage] could not load learned rules:', err.message));
   // Catch up on anything missed while the machine was off/asleep (non-blocking).
   runStartupCatchup().catch((err) => console.error('[catchup] startup catch-up failed:', err.message));
   // Independent of the DISABLE_CATCHUP-gated call above (staging sets that

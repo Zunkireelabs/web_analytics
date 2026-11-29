@@ -98,3 +98,26 @@ describe('finalizeBatchPr — no draft-backed items still opens a PR when real c
     assert.equal(openPrForBranchCalls.length, 0);
   });
 });
+
+describe('finalizeBatchPr — the delivery hold (no client PR before 16:00)', () => {
+  test('with the hold on, the work is pushed but NO PR is opened and no draft is marked pr_opened', async () => {
+    endBatchPushResult = { ok: true, pushed: 3 };
+    const r = await finalizeBatchPr(SITE, BRANCH, [11, 12, 13], { ...deps(), holdPr: true });
+    assert.deepEqual([r.ok, r.pushed, r.prNumber, r.prUrl, r.held], [true, 3, null, null, true]);
+    assert.equal(openDraftPrCalls.length, 0);
+    assert.equal(markDraftPrOpenedCalls.length, 0);
+    assert.equal(openPrForBranchCalls.length, 0);
+  });
+  test('without the hold (a person\'s own click, or after 16:00) it opens the PR exactly as before', async () => {
+    endBatchPushResult = { ok: true, pushed: 3 };
+    const r = await finalizeBatchPr(SITE, BRANCH, [11, 12, 13], { ...deps() });
+    assert.equal(r.prNumber, 5);
+    assert.equal(openDraftPrCalls.length, 1);
+    assert.equal(r.held, undefined);
+  });
+  test('a push that failed is still reported as a failure under the hold', async () => {
+    endBatchPushResult = { ok: false, error: 'nope' };
+    const r = await finalizeBatchPr(SITE, BRANCH, [11], { ...deps(), holdPr: true });
+    assert.equal(r.ok, false);
+  });
+});

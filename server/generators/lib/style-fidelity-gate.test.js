@@ -266,3 +266,30 @@ describe('checkStyleFidelity — a real browser, fixture pages', () => {
     assert.deepEqual([r2.ok, r2.reason], [false, 'unreachable']);
   });
 });
+
+import { repairStyleIssues, STYLE_REPAIRABLE } from './style-fidelity-gate.js';
+describe('repairStyleIssues: a style failure is repaired toward the page\'s OWN measured values, never invented', () => {
+  const M = { pageSizes: [16, 18, 24, 30], blockSizes: [22, 18], refAlign: 'left', blockAlign: 'center', pageColours: ['17,24,39', '75,85,99'], blockColours: ['17,24,39', '200,30,30'] };
+  test('centred text on a left-aligned page becomes left-aligned (classes and inline), breakpoints kept', () => {
+    const r = repairStyleIssues('<div class="text-center sm:text-center" style="text-align:center"><p>x</p></div>', [{ type: 'alignment-mismatch' }], M);
+    assert.equal(r.changed, true); assert.match(r.html, /class="text-left sm:text-left"/); assert.match(r.html, /text-align:left/); assert.ok(!/center/.test(r.html));
+  });
+  test('a font size the page never uses snaps to the nearest size it does use, in arbitrary, named and inline forms', () => {
+    const r = repairStyleIssues('<h3 class="text-[22px] md:text-[22px]" style="font-size:22px">q</h3><p class="text-lg">a</p>', [{ type: 'off-scale-size' }], M);
+    assert.match(r.html, /text-\[24px\] md:text-\[24px\]/); assert.match(r.html, /font-size:24px/); assert.match(r.html, /class="text-lg"/, 'a size the page uses (18px) is left alone');
+    assert.deepEqual(r.applied, ['22px -> 24px']);
+  });
+  test('a colour the page never uses becomes the nearest colour it does use', () => {
+    const r = repairStyleIssues('<p class="text-[#c81e1e]" style="color:#c81e1e">x</p>', [{ type: 'off-palette-colour' }], M);
+    assert.ok(!/c81e1e/i.test(r.html)); assert.match(r.html, /#111827|#4b5563/i);
+  });
+  test('any issue a mechanical repair cannot fix (no hierarchy, out of the container, mobile overflow) means NO repair is attempted', () => {
+    assert.equal(repairStyleIssues('<p>x</p>', [{ type: 'alignment-mismatch' }, { type: 'out-of-container' }], M), null);
+    assert.equal(repairStyleIssues('<p>x</p>', [{ type: 'no-hierarchy' }], M), null);
+    assert.equal(repairStyleIssues('<p>x</p>', [{ type: 'off-scale-size' }], null), null);
+    assert.deepEqual([...STYLE_REPAIRABLE].sort(), ['alignment-mismatch', 'off-palette-colour', 'off-scale-size']);
+  });
+  test('markup with nothing to change reports changed:false, so the caller does not re-run the check for nothing', () => {
+    assert.equal(repairStyleIssues('<p>plain</p>', [{ type: 'alignment-mismatch' }], M).changed, false);
+  });
+});

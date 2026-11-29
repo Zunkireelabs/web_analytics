@@ -58,13 +58,27 @@ export function wrapWideElements(html) {
   return $('#dp-root').html();
 }
 
+/** Pure. Table cells (and the table) that carry the browser's default line height take the TEMPLATE'S OWN body line height. Only that value, never one invented. */
+export function matchBodyLineHeight(html, baseline) {
+  const ratio = baseline?.tokens?.desktop?.p?.lineHeightRatio;
+  if (!(ratio > 0)) return html;
+  const $ = cheerio.load(`<div id="dp-root">${html}</div>`, null, false);
+  $('#dp-root table, #dp-root td, #dp-root th').each((_, el) => {
+    const st = String($(el).attr('style') || '');
+    if (/line-height/i.test(st)) return;
+    $(el).attr('style', `${st}${st && !st.trim().endsWith(';') ? ';' : ''}line-height:${ratio}`);
+  });
+  return $('#dp-root').html();
+}
+
 /** Pure. Which repairs apply to these deviations. */
 export function repairsFor(deviations = []) {
   const kinds = new Set(deviations.map((d) => d.kind));
   const r = [];
-  if (['foreign-classes', 'font-family', 'text-color', 'link-color', 'font-weight', 'heading-scale', 'body-size', 'line-height', 'table-text-size', 'faq-question-style', 'radius'].some((k) => kinds.has(k))) r.push('adoptSiteClasses');
+  if (['foreign-classes', 'font-family', 'text-color', 'link-color', 'font-weight', 'heading-scale', 'body-size', 'line-height', 'table-text-size', 'faq-question-style', 'radius', 'container-width'].some((k) => kinds.has(k))) r.push('adoptSiteClasses');
+  if (kinds.has('line-height')) r.push('matchBodyLineHeight');
   if (kinds.has('second-h1') || kinds.has('skipped-heading-level')) r.push('fixHeadingLevels');
-  if (kinds.has('mobile-overflow')) r.push('wrapWideElements');
+  if (kinds.has('mobile-overflow') || kinds.has('container-width')) r.push('wrapWideElements');
   return r;
 }
 
@@ -72,6 +86,7 @@ export function applyRepairs(html, repairs, baseline) {
   let out = html;
   for (const name of repairs) {
     if (name === 'adoptSiteClasses') out = adoptSiteClasses(out, baseline);
+    if (name === 'matchBodyLineHeight') out = matchBodyLineHeight(out, baseline);
     if (name === 'fixHeadingLevels') out = fixHeadingLevels(out);
     if (name === 'wrapWideElements') out = wrapWideElements(out);
   }

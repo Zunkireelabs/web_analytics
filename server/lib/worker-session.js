@@ -15,7 +15,9 @@ import { hourInTimezone } from './ship-window.js';
 export const workerSessionTimezone = (env = process.env) => env.WORKER_SESSION_TZ || 'Asia/Kathmandu';
 
 export const SESSION_START_MINUTE = 10 * 60 + 30; // 10:30
-export const SESSION_CUTOFF_MINUTE = 17 * 60;     // 17:00 (was 14:00 until 2026-11-25, then 16:00; the whole day's work, finding, fixing and PRs, runs inside this window and every PR is open by 5 PM)
+// THE DAY (owner's rule, 2026-11-29): the worker writes fixes from 10:30 to 16:00. Nothing opens a pull request on a client's repo before 16:00; at 16:00 each client gets ONE commit,
+// ONE push and ONE pull request holding the whole day's work. From 16:00 to 17:00 people review and merge on stage, and at 17:00 the batches that were merged are promoted to main.
+export const SESSION_CUTOFF_MINUTE = 16 * 60;     // 16:00 = the delivery time (was 17:00 until 2026-11-29)
 /**
  * The cron expression that ticks the session, DERIVED from the window so the two can never disagree. They were two hand-edited numbers:
  * on 2026-11-25 the cut-off in code said 16:00 while the deployed cron line still stopped at 13:55, so no pass could start after 14:00.
@@ -28,13 +30,27 @@ export const workerSessionCron = () => `*/5 ${Math.floor(SESSION_START_MINUTE / 
  *   close          at the cut-off and again 10 and 20 minutes later: every project's day record is closed. A project whose pass is still running is deferred to the
  *                  next run; the last run (CLOSE_FORCE_AFTER_MIN) closes whatever is left.
  */
-export const CONSOLIDATION_LEAD_MIN = 30;
+export const CONSOLIDATION_LEAD_MIN = 0;   // delivery IS the cut-off: the PRs open at 16:00 (a pass still running at 16:00 defers a project to the next close retry)
 export const CLOSE_RETRY_MIN = [0, 10, 20];
 export const CLOSE_FORCE_AFTER_MIN = 20;
 export const deliveryConsolidationCron = () => { const m = SESSION_CUTOFF_MINUTE - CONSOLIDATION_LEAD_MIN; return `${m % 60} ${Math.floor(m / 60)} * * *`; };
 export const deliveryCloseCron = () => `${CLOSE_RETRY_MIN.map((x) => (SESSION_CUTOFF_MINUTE % 60) + x).join(',')} ${Math.floor(SESSION_CUTOFF_MINUTE / 60)} * * *`;
 /** True on the close run that must close everything left (the last of the retries). */
 export const closeIsForced = (timezone, now = new Date()) => minuteOfDay(timezone, now) >= SESSION_CUTOFF_MINUTE + CLOSE_FORCE_AFTER_MIN;
+
+export const DELIVERY_MINUTE = SESSION_CUTOFF_MINUTE;
+export const PROMOTION_MINUTE = 17 * 60;           // 17:00: the batches merged on stage are promoted to main (lib/stage-promotion.js)
+export const stagePromotionCron = () => `${PROMOTION_MINUTE % 60} ${Math.floor(PROMOTION_MINUTE / 60)} * * *`;
+
+/**
+ * True while a client's pull request must NOT be opened yet: before the delivery time, with the worker mode on. DELIVERY_HOLD=off turns the rule off (the old behaviour: a PR
+ * opens at the end of the first pass). Only the autonomous passes ask; a person's own click ("Execute Safe Fixes", "Retry PR") is never held.
+ */
+export function deliveryHeld(timezone = workerSessionTimezone(), now = new Date(), env = process.env) {
+  if (!workerMode(env)) return false;
+  if (String(env.DELIVERY_HOLD || '').toLowerCase() === 'off') return false;
+  return minuteOfDay(timezone, now) < DELIVERY_MINUTE;
+}
 
 export const MIN_GAP_MS = 20 * 60_000;            // a pass that found nothing to do is not repeated for this long
 

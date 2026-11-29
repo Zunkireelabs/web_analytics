@@ -138,6 +138,8 @@ export const SYSTEMIC_FAILURE_LIMIT = 3;
 // second establishes the pattern, and every later member would spend an LLM
 // generation call to reach the same error.
 export const FAMILY_FAILURE_LIMIT = 2;
+// A quarantined generator is still tried on every Nth of its items (a probe): one success lifts the quarantine, so a defect that hits only some pages never hides the rest.
+export const QUARANTINE_PROBE_EVERY = Math.max(2, Number(process.env.QUARANTINE_PROBE_EVERY) || 4);
 
 // Collapses an error message to the stable part that identifies the KIND of
 // problem, so "pokhara has no services.aeo-seo entry in src/_data/locations.js"

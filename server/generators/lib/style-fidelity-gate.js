@@ -351,7 +351,9 @@ export async function checkStyleFidelity({ pageUrl, marker, newContentHtml, laun
     }
     const verdict = judgeStyleFidelity(facts, { kind, mobile });
     if (verdict.status === 'skipped') return { ok: true, skip: true, reason: verdict.reason };
-    return { ok: true, passed: verdict.status === 'passed', issues: verdict.issues, warnings: verdict.warnings, injected: facts.injected };
+    // What the repair needs (repairStyleIssues): the page's own measured sizes, alignment and colours, and what the block used.
+    const measured = { pageSizes: facts.pageSizes || [], blockSizes: facts.blockSizes || [], refAlign: facts.refAlign || null, blockAlign: facts.blockAlign || null, pageColours: facts.pageColours || [], blockColours: facts.blockColours || [] };
+    return { ok: true, passed: verdict.status === 'passed', issues: verdict.issues, warnings: verdict.warnings, injected: facts.injected, measured };
   } catch (err) {
     return { ok: false, reason: 'unreachable', error: err.message };
   } finally {
@@ -362,4 +364,52 @@ export async function checkStyleFidelity({ pageUrl, marker, newContentHtml, laun
 // One honest sentence for a failed verdict, for the draft's error and the person reading it.
 export function describeStyleIssues(issues) {
   return (issues || []).map((i) => i.detail).join(' ');
+}
+
+// ---- REPAIR: a style failure is something to fix, not the end of the item -------------------------------------------------------------------------------------------------
+// The gate says WHAT differs from the page the block lands on; for three of its issue kinds the fix is a mechanical one that only moves the block TOWARD the page's own
+// measured values: its alignment, a font size the page does use, a colour the page does use. Nothing is invented, nothing about the page changes, and the repaired block is
+// put through the SAME gate again (the caller), so a repair that did not work is still a failure with the same evidence.
+export const STYLE_REPAIRABLE = new Set(['alignment-mismatch', 'off-scale-size', 'off-palette-colour']);
+const TAILWIND_PX = { xs: 12, sm: 14, base: 16, lg: 18, xl: 20, '2xl': 24, '3xl': 30, '4xl': 36, '5xl': 48, '6xl': 60 };
+const nearest = (v, list) => list.reduce((best, x) => (best == null || Math.abs(x - v) < Math.abs(best - v) ? x : best), null);
+const hexToRgb = (h) => { const m = /^#?([0-9a-f]{6})$/i.exec(h); return m ? [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16)) : null; };
+const rgbKeyToHex = (k) => { const { r, g, b } = parseKey(k); return `#${[r, g, b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`; };
+
+/** Pure. @returns {{ html:string, changed:boolean, applied:string[] } | null} null when any issue is not one a repair can act on. */
+export function repairStyleIssues(html, issues, measured) {
+  const kinds = new Set((issues || []).map((i) => i.type));
+  if (!kinds.size || [...kinds].some((k) => !STYLE_REPAIRABLE.has(k)) || !measured) return null;
+  let out = String(html); const applied = [];
+  if (kinds.has('alignment-mismatch') && measured.refAlign) {
+    const to = ({ start: 'left', end: 'right' })[measured.refAlign] || measured.refAlign;
+    const before = out;
+    out = out.replace(/(^|[\s"'])((?:(?:sm|md|lg|xl):)?)text-(center|right|left|justify)(?=[\s"'])/g, (m, pre, bp) => `${pre}${bp}text-${to}`)
+      .replace(/text-align\s*:\s*(center|right|left|justify)/gi, `text-align:${to}`);
+    if (out !== before) applied.push(`alignment -> ${to}`);
+  }
+  if (kinds.has('off-scale-size') && measured.pageSizes?.length) {
+    const off = (measured.blockSizes || []).filter((sz) => !measured.pageSizes.some((p) => Math.abs(p - sz) <= 1));
+    for (const sz of off) {
+      const to = nearest(sz, measured.pageSizes); if (to == null) continue;
+      const before = out;
+      out = out.replace(new RegExp(`((?:(?:sm|md|lg|xl):)?)text-\\[${sz}(?:\\.\\d+)?px\\]`, 'g'), (m, bp) => `${bp}text-[${to}px]`)
+        .replace(/((?:(?:sm|md|lg|xl):)?)text-(xs|sm|base|lg|xl|[2-6]xl)(?=[\s"'])/g, (m, bp, name) => (Math.abs(TAILWIND_PX[name] - sz) <= 1 ? `${bp}text-[${to}px]` : m))
+        .replace(new RegExp(`font-size\\s*:\\s*${sz}(?:\\.\\d+)?px`, 'gi'), `font-size:${to}px`);
+      if (out !== before) applied.push(`${sz}px -> ${to}px`);
+    }
+  }
+  if (kinds.has('off-palette-colour') && measured.pageColours?.length) {
+    const page = measured.pageColours.map((k) => ({ k, rgb: [parseKey(k).r, parseKey(k).g, parseKey(k).b] }));
+    for (const key of measured.blockColours || []) {
+      if (inPalette(key, measured.pageColours)) continue;
+      const hex = rgbKeyToHex(key); const rgb = [parseKey(key).r, parseKey(key).g, parseKey(key).b];
+      const near = page.reduce((b, c) => { const d = Math.hypot(c.rgb[0] - rgb[0], c.rgb[1] - rgb[1], c.rgb[2] - rgb[2]); return !b || d < b.d ? { d, hex: rgbKeyToHex(c.k) } : b; }, null);
+      if (!near) continue;
+      const before = out;
+      out = out.replace(new RegExp(`text-\\[${hex}\\]`, 'gi'), `text-[${near.hex}]`).replace(new RegExp(`(color\\s*:\\s*)${hex}`, 'gi'), `$1${near.hex}`);
+      if (out !== before) applied.push(`${hex} -> ${near.hex}`);
+    }
+  }
+  return { html: out, changed: out !== String(html), applied };
 }

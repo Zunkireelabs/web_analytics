@@ -1877,3 +1877,10 @@ describe('a table on a site with none captured is built as the standard table, n
     assert.match(JSON.stringify(r.values), /min-w-full text-sm/);
   });
 });
+
+import { explainLineGap } from './marker-merge.js';
+test('explainLineGap says which front-matter problem it is, not always "no-front-matter"', () => {
+  assert.equal(explainLineGap('# just a heading\n', 'title'), 'no-front-matter');
+  assert.equal(explainLineGap('---\ndescription: "x"\n---\nbody', 'seoTitle'), 'no-seoTitle-line-in-front-matter');
+  assert.equal(explainLineGap('---\ntitle: "x"\n---\nbody', 'title'), 'front-matter-value-not-safe-to-annotate');
+});

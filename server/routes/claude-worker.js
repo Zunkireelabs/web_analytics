@@ -56,7 +56,7 @@ export function makeHandlers({ store = realStore, env = process.env, now = Date.
     async complete(req, res) {
       const workerId = workerIdOf(req); const id = idOf(req);
       if (!workerId || id == null) return bad(res, 'A workerId and a numeric request id are required.');
-      const r = await store.completeRequest(id, workerId, req.body?.text);
+      const r = await store.completeRequest(id, workerId, req.body?.text, req.body?.usage);
       if (r.ok) return res.json({ ok: true });
       return r.error ? bad(res, r.error, 413) : bad(res, 'This request is not held by this worker any more (it may have been given to another).', 409);
     },

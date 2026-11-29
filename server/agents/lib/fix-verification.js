@@ -378,6 +378,10 @@ async function checkRepoFile(row, site) {
 // caller leaves that class of verification to fix-verification.js's existing
 // post-deploy pass, unchanged.
 export function checkContentAgainstExpectation(method, expected, content, pageUrl = null) {
+  // A preview that carries no page text (broken-link-fix previews the files it will edit, not one rendered page) cannot be checked against
+  // an expectation. That is "not checkable here", never a crash: it used to throw "Cannot read properties of undefined (reading 'includes')"
+  // and abandon every broken-link-fix draft before it was approved.
+  if (typeof content !== 'string') return { checkable: false };
   switch (method) {
     case VERIFICATION_METHOD.PAGE_PATTERN: return { checkable: true, ...matchPagePattern(content, expected) };
     case VERIFICATION_METHOD.PAGE_ABSENCE: return { checkable: true, ...matchPageAbsence(content, expected) };

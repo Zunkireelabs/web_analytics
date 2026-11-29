@@ -6,7 +6,7 @@
 // It never changes a threshold, never ships a failed change, never borrows another client's or another template's design, and never turns "could not
 // check" into a pass. In 'log' mode (the default) it records everything and what WOULD have been held, and the existing gates keep enforcing.
 import { classifyChange, touchesSharedFiles } from './classify-change.js';
-import { templateKeyFor, referencePagesFor } from './template.js';
+import { templateKeyFor, referencePagesFor, ownPageTemplate, pickSitePattern } from './template.js';
 import { baselineUsability } from './store.js';
 import { decideProtection } from './decide.js';
 import { repairLoop } from './repair.js';
@@ -48,15 +48,45 @@ export async function protectVisibleChange({ site, change, mode = designProtecti
 
   // 2. which template, and its baseline. No template or no usable baseline => capture is requested and the change WAITS.
   const profile = deps.loadProfile ? await deps.loadProfile(site) : (site?.url_file_map?.siteRoot?.designProfile || null);
-  const template = templateKeyFor(profile, change.pageUrl, { pageType: change.pageType || null });
+  // The baseline for a template, requesting a capture when there is none (never assumed).
+  const resolveBaseline = async (t, { request = true } = {}) => {
+    const r = await store.getBaseline(site.id, t.key);
+    const u = baselineUsability(r);
+    if (request && !u.usable && u.reason !== 'capture-requested') await store.requestBaseline(site.id, t.key).catch(() => {});
+    return { row: r, usability: u };
+  };
+  let template = templateKeyFor(profile, change.pageUrl, { pageType: change.pageType || null });
   let row = null; let usability = { usable: false, reason: 'no-template', detail: 'this page matches no captured template' };
+  // A live page that matches no template is judged against ITSELF (its own live render), instead of waiting for a template that can never exist.
+  // A NEW page has no live render, so it keeps needing a real template.
+  if (!template && !change.newPage) template = ownPageTemplate(change.pageUrl);
   if (template) {
-    row = await store.getBaseline(site.id, template.key);
-    usability = baselineUsability(row);
-    // Nothing usable: ask for a capture (idempotent; an already-requested row is left alone). The change waits as awaiting-baseline meanwhile.
-    if (!usability.usable && usability.reason !== 'capture-requested') await store.requestBaseline(site.id, template.key).catch(() => {});
+    // A template whose sample pages disagree (or whose capture failed) cannot give a baseline: its pages are different page types. Do not keep
+    // re-measuring the same disagreement; judge this page against itself.
+    const canFallBack = !change.newPage && template.source !== 'own-page';
+    ({ row, usability } = await resolveBaseline(template, { request: !canFallBack }));
+    if (canFallBack && (usability.reason === 'unstable' || usability.reason === 'capture-failed')) {
+      const own = ownPageTemplate(change.pageUrl);
+      if (own) { template = own; ({ row, usability } = await resolveBaseline(template)); }
+    } else if (canFallBack && !usability.usable && usability.reason !== 'capture-requested') {
+      await store.requestBaseline(site.id, template.key).catch(() => {});
+    }
   }
   const baseline = usability.usable ? { ...row, usable: true, reason: 'ready' } : { usable: false, reason: usability.reason, detail: usability.detail };
+  // A FAQ / table / related list / breadcrumb the template itself does not show: use the one THIS project already shows on any other page (its classes, its
+  // question style, its cell size). Only when the project shows none anywhere is a standard one built from the template's own body tokens (decide.js).
+  let patternSource = null; let patternSameKind = null;
+  if (cls.format && usability.usable && !row.patterns?.[cls.kind]?.present && typeof store.findSitePatterns === 'function') {
+    const donor = pickSitePattern(await store.findSitePatterns(site.id, cls.kind).catch(() => []), change.pageUrl, { propertyType: site?.property_type });
+    if (donor?.patterns?.[cls.kind]?.present) {
+      const TAGS = { faq: ['details', 'summary'], table: ['table'], 'related-links': ['ul', 'a'], breadcrumbs: ['ol', 'a'] }[cls.kind] || [];
+      const donated = Object.fromEntries(TAGS.filter((t) => donor.patterns.elementClasses?.[t] !== undefined).map((t) => [t, donor.patterns.elementClasses[t]]));
+      row = { ...row, patterns: { ...row.patterns, [cls.kind]: donor.patterns[cls.kind], elementClasses: { ...(row.patterns?.elementClasses || {}), ...donated } },
+        vocabulary: [...new Set([...(row.vocabulary || []), ...(donor.vocabulary || [])])] };
+      baseline.patterns = row.patterns; baseline.vocabulary = row.vocabulary;
+      patternSource = donor.templateKey; patternSameKind = donor.sameCategory;
+    }
+  }
   const patternPresent = cls.format && usability.usable ? Boolean(row.patterns?.[cls.kind]?.present) : null;
 
   // 3. shared files: other pages of this layout must be unchanged, judged from a built preview. Without one the change waits.
@@ -77,10 +107,18 @@ export async function protectVisibleChange({ site, change, mode = designProtecti
     insertMode = 'region';
   }
   // Markup that cannot be rendered from source alone (template syntax, JSX) is NOT a pass: it needs a built preview, so it waits as awaiting-verification.
-  const canRender = usability.usable && change.html != null && renderUrl && patternPresent !== false && !change.unrenderable;
-  const renderOnce = async (html) => (deps.renderCheck || (await import('./render-check.js')).runDesignRenderCheck)({
-    pageUrl: renderUrl, html, mode: insertMode, marker: change.marker || null, baseline: row,
-  });
+  const canRender = usability.usable && change.html != null && renderUrl && !change.unrenderable;
+  const renderOnce = async (html) => {
+    const check = deps.renderCheck || (await import('./render-check.js')).runDesignRenderCheck;
+    const r = await check({ pageUrl: renderUrl, html, mode: insertMode, marker: change.marker || null, baseline: row });
+    // A first insertion has no marker on the live page yet (the implementer creates it when it applies the change). That is not "could not check":
+    // the change is judged where a first insertion really lands, at the end of the body region.
+    if (r?.status === 'no-region' && insertMode === 'marker') {
+      const r2 = await check({ pageUrl: renderUrl, html, mode: 'append', marker: null, baseline: row });
+      if (r2?.status === 'ok') return { ...r2, evidence: { ...(r2.evidence || {}), markerFallback: change.marker || true } };
+    }
+    return r;
+  };
   const decideFor = (render) => decideProtection({ mode, classification: cls, baseline, patternPresent, render, sharedPaths, sharedPreview, renderRequired: change.html != null || Boolean(change.unrenderable) });
 
   let render = canRender ? await renderOnce(change.html) : (change.unrenderable && usability.usable ? { status: 'unrenderable', error: `cannot be rendered from source (${change.unrenderable}); it needs a built preview` } : null);
@@ -94,7 +132,7 @@ export async function protectVisibleChange({ site, change, mode = designProtecti
     else decision = { ...repair.final, reasons: repair.final.reasons };
   }
 
-  const evidence = { template, baseline: { status: usability.reason, sampleUrls: row?.sample_urls || null, confidence: row?.confidence || null }, render: render ? { status: render.status, ...(render.evidence || {}) } : null, repair: repair ? { attempts: repair.attempts, repaired: repair.repaired } : null, sharedPaths, sharedPreview: sharedPreview && { status: sharedPreview.status } };
+  const evidence = { template, patternSource, patternSameKind, baseline: { status: usability.reason, sampleUrls: row?.sample_urls || null, confidence: row?.confidence || null }, render: render ? { status: render.status, ...(render.evidence || {}) } : null, repair: repair ? { attempts: repair.attempts, repaired: repair.repaired } : null, sharedPaths, sharedPreview: sharedPreview && { status: sharedPreview.status } };
   await record(decision, { templateKey: template?.key || null, repaired: repair?.repaired, evidence });
 
   // 6. a held change is QUARANTINED with its content kept (a delivery_items row, never an abandoned draft); siblings are untouched.

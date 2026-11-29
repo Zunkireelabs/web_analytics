@@ -927,6 +927,21 @@ export async function listOpenPullRequestsForBranch(site, branch) {
   return res.json();
 }
 
+// Whether a PERSON has already reviewed or commented on this PR: a review, an inline review comment, or a conversation comment by a non-bot account.
+// Rewriting the PR's commit would orphan review comments (they are tied to a commit sha), so the batch squash (github-ops.js planBatchCommit) only rewrites a PR nobody has
+// touched. Any failure to ask throws; the caller treats that as "yes, touched" (never rewrite on doubt).
+export async function pullRequestHasHumanActivity(site, prNumber) {
+  const base = `/repos/${repoPath(site)}`;
+  const get = async (path) => {
+    const res = await githubRequest(site, 'GET', `${base}${path}?per_page=100`);
+    if (!res.ok) throw new Error(`pullRequestHasHumanActivity failed (${res.status}) on ${path}`);
+    return res.json();
+  };
+  const [reviews, inline, convo] = await Promise.all([get(`/pulls/${prNumber}/reviews`), get(`/pulls/${prNumber}/comments`), get(`/issues/${prNumber}/comments`)]);
+  const human = (x) => x?.user && x.user.type !== 'Bot' && !/\[bot\]$/i.test(x.user.login || '');
+  return reviews.some(human) || inline.some(human) || convo.some(human);
+}
+
 // Commit SUBJECTS on `branch` that are not on the repo's base branch — i.e.
 // exactly what this branch would contribute if a PR were opened for it.
 //

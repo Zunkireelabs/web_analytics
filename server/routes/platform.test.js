@@ -25,7 +25,7 @@ mock.module(resolve('../store/users.js'), {
     getUserByEmail: async () => null, updateUserPassword: async () => null, getUserStatus: async () => 'active',
   },
 });
-mock.module(resolve('../store/read.js'), { namedExports: { getSiteById: async () => null, getSiteStatus: async () => 'active' } });
+mock.module(resolve('../store/read.js'), { namedExports: { getSiteById: async () => null, listSites: async () => [{ id: 8862, name: 'Admizz', status: 'active' }], getSiteStatus: async () => 'active' } });
 mock.module(resolve('../store/admin/audit-log.js'), { namedExports: { recordAuditEvent: async (req, e) => { audit.push(e); } } });
 mock.module(resolve('../store/workspaces.js'), {
   namedExports: {
@@ -73,6 +73,20 @@ mock.module(resolve('../lib/master-agent.js'), {
   },
 });
 
+// AI usage panel: the store and the connected-projects list are stood in for (their own tests cover them); here it is the ROUTES: who may call them, validation, audit.
+let usageCalls;
+mock.module(resolve('../job.js'), { namedExports: { listConnectedSites: async () => [{ id: 8862, name: 'Admizz', status: 'active', repo_owner: 'o', repo_name: 'r' }] } });
+const realUsage = await import(resolve('../store/llm-usage.js') + '?real');
+mock.module(resolve('../store/llm-usage.js'), {
+  namedExports: {
+    ...realUsage,
+    usageOverview: async (o) => { usageCalls.push({ kind: 'overview', ...o }); return { month: '2026-12', projects: [{ siteId: 8862, name: 'Admizz', used: 5 }] }; },
+    parseLimitInput: (b) => (b.monthlyTokens === 'bad' ? { ok: false, error: 'The allowance must be a whole number of tokens, 0 or more.' } : { ok: true, monthlyTokens: b.monthlyTokens ?? null, atLimit: b.atLimit || 'warn' }),
+    saveUsageLimit: async (id, v, who) => { usageCalls.push({ kind: 'save', id, ...v, who }); },
+    resetUsageCount: async (id, who) => { usageCalls.push({ kind: 'reset', id, who }); },
+  },
+});
+
 const router = (await import('./platform.js')).default;
 
 function mockRes() {
@@ -95,7 +109,7 @@ async function call(method, path, { userId, body = {}, params = {} } = {}) {
 }
 
 beforeEach(() => {
-  audit = []; setCalls = []; autoCalls = []; setError = null; autoError = null;
+  audit = []; usageCalls = []; setCalls = []; autoCalls = []; setError = null; autoError = null;
   masterState = { mode: 'shadow', ceiling: null, locked: false, canSwitch: { off: { ok: true }, shadow: { ok: true }, on: { ok: false, reason: 'On needs at least 3 days in Shadow with no failed plans (1 so far).' } },
     readiness: { shadowDays: 1, requiredShadowDays: 3, failedPlans: 0, migrationOk: true, checks: [] }, history: [] };
   setResult = { changed: true, from: 'off', to: 'shadow' };
@@ -244,5 +258,40 @@ describe('PUT /platform/projects/:siteId/autonomy', () => {
     for (const siteId of ['abc', '0', '-2', '1.5']) assert.equal((await call('put', '/platform/projects/:siteId/autonomy', { userId: STAFF, params: { siteId }, body: { enabled: true } })).statusCode, 404, siteId);
     for (const userId of [CLIENT, MEMBER]) assert.equal((await call('put', '/platform/projects/:siteId/autonomy', { userId, params: { siteId: '8862' }, body: { enabled: true } })).statusCode, 404);
     assert.equal(autoCalls.length, 0);
+  });
+});
+
+describe('AI usage panel routes', () => {
+  test('the platform admin reads every project\'s usage; anyone else gets a 404', async () => {
+    const ok = await call('get', '/platform/usage', { userId: STAFF });
+    assert.equal(ok.statusCode, 200); assert.equal(ok.body.projects[0].name, 'Admizz');
+    for (const userId of [CLIENT, MEMBER]) assert.equal((await call('get', '/platform/usage', { userId })).statusCode, 404);
+  });
+  test('saving an allowance stores it, names who did it and writes an audit event', async () => {
+    const res = await call('put', '/platform/usage/:siteId/limit', { userId: STAFF, params: { siteId: '8862' }, body: { monthlyTokens: 2000000, atLimit: 'warn' } });
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(usageCalls.map((c) => c.kind), ['save']);
+    assert.equal(usageCalls[0].id, 8862); assert.equal(usageCalls[0].monthlyTokens, 2000000);
+    assert.deepEqual(audit.map((e) => e.action), ['platform.usage_limit_changed']);
+    assert.equal(audit[0].metadata.monthlyTokens, 2000000);
+  });
+  test('a bad allowance, a bad project id or an unknown project is refused and nothing is written', async () => {
+    assert.equal((await call('put', '/platform/usage/:siteId/limit', { userId: STAFF, params: { siteId: '8862' }, body: { monthlyTokens: 'bad' } })).statusCode, 400);
+    assert.equal((await call('put', '/platform/usage/:siteId/limit', { userId: STAFF, params: { siteId: 'abc' }, body: {} })).statusCode, 400);
+    assert.equal((await call('put', '/platform/usage/:siteId/limit', { userId: STAFF, params: { siteId: '999' }, body: { monthlyTokens: 5 } })).statusCode, 404);
+    assert.equal(usageCalls.filter((c) => c.kind === 'save').length, 0); assert.equal(audit.length, 0);
+  });
+  test('reset starts a fresh count for that project only, and is audited', async () => {
+    const res = await call('post', '/platform/usage/:siteId/reset', { userId: STAFF, params: { siteId: '8862' } });
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(usageCalls.map((c) => [c.kind, c.id]), [['reset', 8862]]);
+    assert.deepEqual(audit.map((e) => e.action), ['platform.usage_count_reset']);
+  });
+  test('a non-admin can neither save nor reset', async () => {
+    for (const userId of [CLIENT, MEMBER]) {
+      assert.equal((await call('put', '/platform/usage/:siteId/limit', { userId, params: { siteId: '8862' }, body: { monthlyTokens: 5 } })).statusCode, 404);
+      assert.equal((await call('post', '/platform/usage/:siteId/reset', { userId, params: { siteId: '8862' } })).statusCode, 404);
+    }
+    assert.equal(usageCalls.length, 0); assert.equal(audit.length, 0);
   });
 });

@@ -90,3 +90,56 @@ describe('checkExpandContentStructuralFit', () => {
     assert.equal(result.ok, true);
   });
 });
+
+describe('a template page whose content is all front-matter data', () => {
+  const NJK = 'src/areas/downsizing-help.njk';
+  const njkSite = { repo_owner: 'o', repo_name: 'r', repo_default_branch: 'main', url_file_map: { pages: { '/downsizing-help/': { file: NJK } } } };
+  const EMPTY = '---\nlayout: v2-page.njk\ntitle: "x"\nhero:\n  title: Downsize\nintro:\n  h2: Help\n---\n';
+  test('a layout that outputs {{ content }} makes the empty body a real slot: expand-content applies', async () => {
+    files[NJK] = EMPTY;
+    const r = await checkExpandContentStructuralFit(njkSite, '/downsizing-help/', { fetchLayout: async () => true });
+    assert.equal(r.ok, true);
+  });
+  test('a layout that does NOT output the body is the honest template-change refusal', async () => {
+    files[NJK] = EMPTY;
+    const r = await checkExpandContentStructuralFit(njkSite, '/downsizing-help/', { fetchLayout: async () => false });
+    assert.deepEqual([r.ok, r.reason], [false, 'data-driven-template-page']);
+    assert.match(r.detail, /does not output the page body/);
+  });
+  test('an unreadable layout proves nothing: not blocked', async () => {
+    files[NJK] = EMPTY;
+    assert.equal(await checkExpandContentStructuralFit(njkSite, '/downsizing-help/', { fetchLayout: async () => null }), null);
+  });
+  test('a FAQ is still refused when the front matter already declares one (the layout renders it and its schema)', async () => {
+    files[NJK] = EMPTY.replace('---\n', '---\nfaqs:\n- q: a\n  a: b\n---\n').replace(/\n---\n$/, '\n---\n');
+    files[NJK] = '---\nlayout: v2-page.njk\nfaqs:\n- q: a\n  a: b\n---\n';
+    const r = await checkExpandContentStructuralFit(njkSite, '/downsizing-help/', { actionType: 'faq', fetchLayout: async () => true });
+    assert.deepEqual([r.ok, r.reason], [false, 'front-matter-faq-already-rendered']);
+    const ok = await checkExpandContentStructuralFit(njkSite, '/downsizing-help/', { actionType: 'expand-content', fetchLayout: async () => true });
+    assert.equal(ok.ok, true);
+  });
+  test('a template page with a real body is NOT refused', async () => {
+    files[NJK] = `---\nlayout: base.njk\ntitle: x\n---\n<main><h1>Title</h1><p>${'Real prose for the page. '.repeat(30)}</p></main>`;
+    const r = await checkExpandContentStructuralFit(njkSite, '/downsizing-help/');
+    assert.equal(r.ok, true);
+  });
+});
+
+describe('a page that is one self-closing template call', () => {
+  const SHAPE = 'const d = { sections: [] };\nexport default function P() { return <GeneratedBlogPost {...d} />; }\n';
+  const s = { repo_owner: 'o', repo_name: 'r', repo_default_branch: 'main', url_file_map: { pages: { '/p': { file: PAGE_PATH } } } };
+  test('is accepted for expand-content when its data object route applies', async () => {
+    files[PAGE_PATH] = SHAPE;
+    assert.equal((await checkExpandContentStructuralFit(s, '/p', { actionType: 'expand-content', dataObject: async () => true })).ok, true);
+  });
+  test('is still refused when no data-object route applies', async () => {
+    files[PAGE_PATH] = SHAPE;
+    const r = await checkExpandContentStructuralFit(s, '/p', { actionType: 'expand-content', dataObject: async () => false });
+    assert.equal(r.ok, false);
+  });
+  test('an explicit page-data-object config for expand-content counts as the route', async () => {
+    files[PAGE_PATH] = SHAPE;
+    const cfgSite = { ...s, url_file_map: { pages: { '/p': { file: PAGE_PATH, adapters: { 'expand-content': { id: 'page-data-object', field: 'extraSections', itemKeys: { heading: 'title', body: 'intro' } } } } } } };
+    assert.equal((await checkExpandContentStructuralFit(cfgSite, '/p', { actionType: 'expand-content' })).ok, true);
+  });
+});

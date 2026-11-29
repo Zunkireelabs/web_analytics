@@ -8,7 +8,7 @@ import { runTopicResearchForAllSites } from './lib/topic-research/index.js';
 import { runDeliveryDayClose, runDeliveryConsolidation, runDeliveryAlerts, runCompetitorGrowthCycleForAllSites, runCompetitorOutcomeLearningForAllSites, runRankTrackingForAllSites, runPosthogIngestForAllSites, runGscScreenRefreshForAllSites } from './job.js';
 import { listConnectedSites, runDailyJobForAllSites, runWeeklyIfDueForAllSites, runExecutiveIfDueForAllSites, runMonthlyIfDueForAllSites, runCompetitorCheckIfDueForAllSites, runCompetitorIntelligenceIfDueForAllSites, runAuthorityIfDueForAllSites, runAiRecommendationIfDueForAllSites, runProspectDiscoveryIfDueForAllSites, runKeywordDemandCheckIfDueForAllSites, runHourlyCatchupForAllSites, runSiteDiscoveryIfDueForAllSites, runSitemapSyncForAllSites, runFixVerificationsForAllSites, runNightlyIssueRecheckForAllSites, runPrStatusPollForAllSites, runGeoAuditIfDueForAllSites, runGrowthQueryDiscoveryIfDueForAllSites, runAnalystFusionForAllSites, runAnalystSyncForAllSites, runGrowthOpportunitiesSyncForAllSites, runKeywordGapDiscoveryRefreshForAllSites, runKeywordGapShipCycleForAllSites, runKeywordScheduleForAllSites, runFixImpactMeasurementsForAllSites, runAnalystOutcomeSweepForAllSites, runFaqOnboardingCoverageForAllSites, runAutoRemediationForAllSites, runAutoRemediationCatchupForAllSites, runAiVisibilityShipForAllSites, queueDesignAgentDerivationsForAllSites, queueDesignProfileRescanForAllSites, checkDesignChangesForAllSites, queueConsistencyScanForAllSites, runTemplateCapabilityRepairForAllSites, refreshBlockedRecommendationsForAllSites, refreshContentGapRecommendationsForAllSites, runDesignProfileRoleCorrectionForAllSites, runContentRepairForAllSites, runTrendRadarIfDueForAllSites, runNewsPostsIfDueForAllSites } from './job.js';
 import { SHIP_HOUR_LOCAL } from './lib/ship-window.js';
-import { deferToWorker, oncePerDay, workerSessionTick, workerSessionTimezone, msUntilWindowOpens, workerSessionCron, deliveryCloseCron, deliveryConsolidationCron, minuteOfDay, SESSION_CUTOFF_MINUTE } from './lib/worker-session.js';
+import { deferToWorker, oncePerDay, workerSessionTick, workerSessionTimezone, msUntilWindowOpens, workerSessionCron, deliveryCloseCron, deliveryConsolidationCron, minuteOfDay, SESSION_CUTOFF_MINUTE, stagePromotionCron } from './lib/worker-session.js';
 import { workerOnline } from './store/llm-requests.js';
 import { runKeywordNarrativeForAllSites } from './agents/keyword-narrative.js';
 import { snapshotCapabilityVisibilityForAllSites } from './agents/lib/analyst-seo-mapping.js';
@@ -594,6 +594,17 @@ export function startCron() {
       console.log(`[nightly-recheck] running first in the worker's day, up to ${Math.round(budgetMs / 60_000)} min, before the fixes`);
       try { await runNightlyIssueRecheckForAllSites({ deadlineAt: Date.now() + budgetMs }); } catch (err) { console.error('[cron] nightly issue re-check error:', err.message); }
     });
+    // THE SYSTEM LEARNS FROM ITS FAILURES (lib/failure-triage.js): once a day, right after the re-check and before the fixes, the worker reads the failure reasons nothing
+    // recognises, says what each one means, and the trusted answers are used by the classifier from then on, so the same failure stops showing up as blocked/retry.
+    const learnFailuresFirst = oncePerDay(workerSessionTimezone(), async () => {
+      try {
+        const { triageFailures, loadLearnedRules } = await import('./lib/failure-triage.js');
+        const { callViaWorker } = await import('./lib/claude-worker-provider.js');
+        await loadLearnedRules();
+        const r = await triageFailures({ ask: (system, user) => callViaWorker({ system, user, generatorId: 'failure-triage', maxTokens: 300 }) });
+        console.log(`[failure-triage] ${r.shapes} unrecognised failure shape(s), ${r.proposed} learned, ${r.trusted} now trusted${r.errors.length ? `, ${r.errors.length} error(s): ${r.errors[0]}` : ''}`);
+      } catch (err) { console.error('[cron] failure triage error:', err.message); }
+    });
     // SATURDAY GATHERING (owner, 2026-11-27): the day before keywords go on the site (Sunday), the Claude worker gathers keywords for every project (its own Search Console
     // queries, the paid volume check when due, and the phrases it researches from each project's pages). Once, on the first tick with the worker online that Saturday.
     const gatherKeywords = oncePerDay(workerSessionTimezone(), async () => {
@@ -604,7 +615,7 @@ export function startCron() {
       await runKeywordDemandCheckIfDueForAllSites();
     });
     cron.schedule(workerSessionCron(), () => locked('worker-session', async () => {
-      await workerSessionTick({ timezone: workerSessionTimezone(), isOnline: workerOnline, runPass: async ({ windowEndsAt }) => { await recheckFirst(); return runAutoRemediationForAllSites({ windowEndsAt }); } });
+      await workerSessionTick({ timezone: workerSessionTimezone(), isOnline: workerOnline, runPass: async ({ windowEndsAt }) => { await recheckFirst(); await learnFailuresFirst(); return runAutoRemediationForAllSites({ windowEndsAt }); } });
       try { if (await workerOnline()) await gatherKeywords(); } catch (err) { console.error('[cron] Saturday keyword gathering error:', err.message); }
       // Discovery that waited for the worker (it needs the laptop open) is retried here, inside the window, for the projects it was blocked for.
       try { if (await workerOnline()) { const r = await (await import('./lib/keyword-discovery-retry.js')).retryBlockedKeywordDiscovery({ run: runKeywordDemandCheckIfDueForAllSites, listSites: listConnectedSites }); if (r.retried?.length) console.log(`[cron] keyword discovery retried for project(s) ${r.retried.join(', ')}`); } } catch (err) { console.error('[cron] keyword discovery retry error:', err.message); }
@@ -627,11 +638,11 @@ export function startCron() {
   }
 
   // DESIGN PROTECTION BASELINES: a visible change whose template has no captured baseline waits as "awaiting-baseline" and a capture is requested (never assumed to
-  // pass). Without something that works the request list, that wait never ends. Every 30 minutes from 07:00 to 16:30 (the worker's clock), a few requests are
+  // pass). Without something that works the request list, that wait never ends. Every 30 minutes from 07:00 to 16:30 (the worker's clock), up to 8 requests (DESIGN_BASELINE_CAPTURES_PER_TICK) are
   // captured from the live site (read only). Off when DESIGN_PROTECTION_MODE=off.
   cron.schedule('*/30 7-16 * * *', () => locked('design-protection-baselines', async () => {
     if (designProtectionMode() === 'off') return;
-    try { const r = await runProtectionBaselineQueue({ limit: 3 }); if (r?.length) console.log(`[design-protection] baselines: ${r.map((x) => `site ${x.siteId} ${x.templateKey} ${x.status}`).join('; ')}`); } catch (err) { console.error('[cron] design-protection baselines error:', err.message); }
+    try { const r = await runProtectionBaselineQueue({ limit: Number(process.env.DESIGN_BASELINE_CAPTURES_PER_TICK) || 8 }); if (r?.length) console.log(`[design-protection] baselines: ${r.map((x) => `site ${x.siteId} ${x.templateKey} ${x.status}`).join('; ')}`); } catch (err) { console.error('[cron] design-protection baselines error:', err.message); }
   }), { timezone: workerSessionTimezone() });
 
   // THE DAY'S CLOSE: when the worker window ends, every active project gets its closed day record (delivered / preserved / no-work /
@@ -1019,7 +1030,7 @@ export function startCron() {
 
   // Stage -> main promotion for clients that review on a stage branch: once a person has merged a batch PR on stage, the agent
   // opens the promotion PR (never merges it). Once a day at 16:00, one cheap query when no client uses a stage branch.
-  const stagePromotionSchedule = process.env.STAGE_PROMOTION_CRON_SCHEDULE || '0 16 * * *'; // once a day at 16:00 (owner decision 2026-11-06), not hourly
+  const stagePromotionSchedule = process.env.STAGE_PROMOTION_CRON_SCHEDULE || (deferToWorker() ? stagePromotionCron() : '0 16 * * *'); // 17:00 Nepal with the worker on (the day's PRs open at 16:00, an hour to merge on stage), else the old 16:00
   if (!cron.validate(stagePromotionSchedule)) {
     console.error(`[cron] invalid STAGE_PROMOTION_CRON_SCHEDULE "${stagePromotionSchedule}" — stage promotion NOT scheduled.`);
   } else {
@@ -1031,7 +1042,7 @@ export function startCron() {
       } catch (err) {
         console.error('[cron] stage promotion error:', err.message);
       }
-    }), { timezone: tz });
+    }), { timezone: process.env.STAGE_PROMOTION_CRON_SCHEDULE || !deferToWorker() ? tz : workerSessionTimezone() });
     console.log(`[cron] stage promotion scheduled "${stagePromotionSchedule}" (${tz})`);
   }
 

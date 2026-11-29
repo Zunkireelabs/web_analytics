@@ -262,7 +262,7 @@ async function recoverBranch(site, branchName, drafts, { apply, log, openPr, fin
  * @param {boolean} [opts.apply] false = dry run, writes nothing anywhere.
  * @param {Function} [opts.openPr] injected openDraftPr(siteId, draftId).
  */
-export async function recoverUnopenedBatchPrs(siteId, { apply = true, log = console.log, openPr } = {}) {
+export async function recoverUnopenedBatchPrs(siteId, { apply = true, log = console.log, openPr, hold = false } = {}) {
   const result = { branches: 0, opened: 0, adopted: 0, abandoned: 0, skipped: 0, details: [] };
   if (typeof openPr !== 'function') throw new Error('recoverUnopenedBatchPrs requires an openPr implementation');
 
@@ -278,6 +278,12 @@ export async function recoverUnopenedBatchPrs(siteId, { apply = true, log = cons
     [siteId],
   );
   if (drafts.length === 0) return result;
+  // Before the day's delivery time a pushed-but-unopened batch is WAITING for its 16:00 PR, not stranded: opening it now is exactly what the hold prevents.
+  if (hold) {
+    log?.(`[pr-recovery] site ${siteId}: ${drafts.length} draft(s) are held for the 16:00 delivery — not opening a PR yet`);
+    result.skipped = drafts.length;
+    return result;
+  }
 
   const site = await getSiteById(siteId);
   if (!site?.repo_owner || !site?.repo_name) return result;

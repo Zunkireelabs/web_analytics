@@ -2,16 +2,18 @@
 
 /**
  * The arguments for ONE request. The writer is deliberately a plain text writer:
- *   --tools ""                  no file, shell or web tools: it can only return text
+ *   --tools ""                  no file, shell or web tools: it can only return text (a request with options.webSearch gets WebSearch and WebFetch only)
  *   --no-session-persistence    nothing is saved to disk
  *   --setting-sources ""        none of the account's settings, hooks or instructions files are loaded
  *   --disable-slash-commands / --strict-mcp-config   no skills, no connectors
  * The system prompt goes in a file (it can be tens of kilobytes) and the user prompt on stdin.
  */
-export function buildClaudeArgs({ systemFile, model = null }) {
+export function buildClaudeArgs({ systemFile, model = null, webSearch = false }) {
   const args = [
     '-p', '--output-format', 'json',
-    '--tools', '',
+    // Text only, EXCEPT a request that asked for web research (finding official sources for a post): that one may search and read pages, and nothing else. Shell, files
+    // and every other tool stay off. The server verifies every URL it gets back (lib/verified-sources.js), so a wrong page found here still never ships.
+    '--tools', webSearch ? 'WebSearch,WebFetch' : '',
     '--no-session-persistence',
     '--setting-sources', '',
     '--disable-slash-commands',
@@ -47,6 +49,18 @@ export function classifyClaudeError(text) {
   return { kind: 'other', retryable: false, cooldownMs: 0 };
 }
 
+// Only the figures Claude Code actually printed; a missing one is left out, never zero.
+function usageFrom(j) {
+  const u = {
+    input: j.usage.input_tokens, output: j.usage.output_tokens,
+    cacheRead: j.usage.cache_read_input_tokens, cacheCreation: j.usage.cache_creation_input_tokens,
+    // Notional on a flat-rate plan, so the server stores it as "reported", never as a bill.
+    costUsd: typeof j.total_cost_usd === 'number' ? j.total_cost_usd : undefined,
+    model: j.modelUsage && typeof j.modelUsage === 'object' ? Object.keys(j.modelUsage)[0] : undefined,
+  };
+  return Object.fromEntries(Object.entries(u).filter(([, v]) => v !== undefined));
+}
+
 /** Reads what `claude -p --output-format json` printed. @returns {{ok:true, text:string, usage?:object} | {ok:false, error:string, retryable:boolean, cooldownMs:number, stop?:boolean, kind:string}} */
 export function parseClaudeOutput({ stdout = '', stderr = '', code = 0, signal = null, timedOut = false } = {}) {
   if (timedOut) return { ok: false, error: 'claude took too long and was stopped', retryable: true, cooldownMs: 0, kind: 'timeout' };
@@ -55,7 +69,7 @@ export function parseClaudeOutput({ stdout = '', stderr = '', code = 0, signal =
   if (j && j.is_error !== true && typeof j.result === 'string') {
     const text = j.result.trim();
     if (!text) return { ok: false, error: 'claude returned an empty answer', retryable: true, cooldownMs: 0, kind: 'empty' };
-    return { ok: true, text, usage: j.usage ? { input: j.usage.input_tokens, output: j.usage.output_tokens } : undefined };
+    return { ok: true, text, usage: j.usage ? usageFrom(j) : undefined };
   }
   const reason = String(j?.result || j?.subtype || stderr || stdout || (signal ? `killed by ${signal}` : `claude exited ${code}`)).trim().slice(0, 400);
   return { ok: false, error: reason, ...classifyClaudeError(reason) };

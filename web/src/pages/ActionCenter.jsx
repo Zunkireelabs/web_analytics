@@ -852,19 +852,19 @@ export default function ActionCenter({ scope, isInternal = false }) {
   // happen without someone acting. Most blocked_kinds mean the server really
   // does refuse the draft, so a blocked item must never wear the "Safe" badge.
   const stateBadge = (item, detailed) => {
+    // The agent works through its own failures (retry, an item it will redo, something already done): nobody is shown "Retry" or "Blocked" for those. Only an item that
+    // truly waits for a person is labelled, and as "Needs input", not "Blocked".
+    const agentOwned = ['retry', 'item_defect', 'already_resolved'].includes(item.lastFailurePolicy);
+    if (item.lifecycle === 'retry' || (item.lifecycle === 'blocked' && agentOwned)) {
+      return <Badge tone="outline" className="shrink-0">{item.lastFailurePolicy === 'already_resolved' ? 'Already done' : 'In progress'}</Badge>;
+    }
     if (LIFECYCLE_META[item.lifecycle] && !item.blockedReason) {
-      // A retry is the platform's own business: a client sees "In progress" and no count.
-      const meta = item.lifecycle === 'retry' && !isInternal ? { label: 'In progress', tone: 'outline' } : LIFECYCLE_META[item.lifecycle];
-      return (
-        <Badge tone={meta.tone} className="shrink-0">
-          {meta.label}{item.lifecycle === 'retry' && isInternal && item.attemptCount > 1 ? ` ${item.attemptCount}×` : ''}
-        </Badge>
-      );
+      return <Badge tone={LIFECYCLE_META[item.lifecycle].tone} className="shrink-0">{LIFECYCLE_META[item.lifecycle].label}</Badge>;
     }
     if (item.blockedReason) {
       const meta = blockedMetaFor(item, isInternal);
       const blue = meta.className === 'blue';
-      return <Badge tone={blue ? 'outline' : 'amber'} className="shrink-0">{detailed ? meta.badge : blue ? 'In progress' : 'Blocked'}</Badge>;
+      return <Badge tone={blue ? 'outline' : 'amber'} className="shrink-0">{detailed ? meta.badge : blue ? 'In progress' : 'Needs input'}</Badge>;
     }
     if (item.riskTier === 'safe') return <Badge tone="green" className="shrink-0">{detailed ? 'Safe · auto-eligible' : 'Safe'}</Badge>;
     return detailed && !isContent ? <Badge tone="amber" className="shrink-0">Manual review required</Badge> : null;

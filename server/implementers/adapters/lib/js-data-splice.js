@@ -532,22 +532,24 @@ const MARKER_END = '/* SEOAI:FAQ:END */';
 const DEFAULT_ITEM_KEYS = { question: 'question', answer: 'answer' };
 const mapItemKeys = (items, keys) => (keys === DEFAULT_ITEM_KEYS ? items : items.map((it) => ({ [keys.question]: it.question, [keys.answer]: it.answer })));
 function renderItemsAsJsObjectLiterals(items, indent, keys = DEFAULT_ITEM_KEYS) {
-  return items.map((qa) => `${indent}{ ${keys.question}: ${JSON.stringify(qa.question)}, ${keys.answer}: ${JSON.stringify(qa.answer)} },`).join('\n');
+  // `extra` (optional, per item): more literal properties the target shape requires, e.g. a section's `id`. Absent for every FAQ caller.
+  return items.map((qa) => `${indent}{ ${keys.question}: ${JSON.stringify(qa.question)}, ${keys.answer}: ${JSON.stringify(qa.answer)}${Object.entries(qa.extra || {}).map(([k, v]) => `, ${k}: ${JSON.stringify(v)}`).join('')} },`).join('\n');
 }
 
-function spliceMarkedArrayComment(content, arrayRange, items, keys) {
+function spliceMarkedArrayComment(content, arrayRange, items, keys, markers = { start: MARKER_START, end: MARKER_END }) {
   const itemsSource = renderItemsAsJsObjectLiterals(items, '      ', keys);
   const interior = content.slice(arrayRange.start, arrayRange.end);
-  if (interior.includes(MARKER_START)) {
-    const blockRe = new RegExp(`${escapeRegExp(MARKER_START)}[\\s\\S]*?${escapeRegExp(MARKER_END)}`);
-    const replacement = `${MARKER_START}\n${itemsSource}\n      ${MARKER_END}`;
+  const MS = markers.start; const ME = markers.end;
+  if (interior.includes(MS)) {
+    const blockRe = new RegExp(`${escapeRegExp(MS)}[\\s\\S]*?${escapeRegExp(ME)}`);
+    const replacement = `${MS}\n${itemsSource}\n      ${ME}`;
     const newInterior = interior.replace(blockRe, replacement);
     return content.slice(0, arrayRange.start) + newInterior + content.slice(arrayRange.end);
   }
   const trimmed = interior.replace(/\s+$/, '');
   const needsComma = trimmed.length > 0 && !trimmed.endsWith(',');
   const insertPoint = arrayRange.start + trimmed.length;
-  const insertion = `${needsComma ? ',' : ''}\n      ${MARKER_START}\n${itemsSource}\n      ${MARKER_END}\n    `;
+  const insertion = `${needsComma ? ',' : ''}\n      ${MS}\n${itemsSource}\n      ${ME}\n    `;
   return content.slice(0, insertPoint) + insertion + content.slice(arrayRange.end);
 }
 
@@ -643,9 +645,9 @@ export function removeArrayItemByField(content, arrayRange, fieldName, matchValu
 // AI-managed region in place if present, otherwise appends. Hand-authored
 // entries are never removed or reordered by data, in either format (see
 // json-array's own comment above for its formatting caveat).
-export function spliceMarkedArray(content, arrayRange, items, format = 'js-export-array', keys = DEFAULT_ITEM_KEYS) {
+export function spliceMarkedArray(content, arrayRange, items, format = 'js-export-array', keys = DEFAULT_ITEM_KEYS, markers = undefined) {
   if (format === 'json-array') return spliceMarkedArrayJson(content, arrayRange, mapItemKeys(items, keys), '    ');
-  return spliceMarkedArrayComment(content, arrayRange, items, keys);
+  return spliceMarkedArrayComment(content, arrayRange, items, keys, markers);
 }
 
 // Inserts a brand-new `fieldName: [...]` property as the object's last
