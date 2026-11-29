@@ -1729,12 +1729,16 @@ export async function finalizeBatchPr(site, branchName, draftIds, {
   dpMarkDraftPrOpened = markDraftPrOpened,
   dpOpenPrForBranch = openPrForBranch,
   dpEndBatchPush = endBatchPush,
+  // The autonomous passes hold the PR until the day's delivery time (worker-session.js deliveryHeld): the work is pushed to the day's batch branch (one commit, squashed
+  // across passes) and the pull request is opened by the 16:00 delivery step, so a client never sees a PR, or a trail of commits, building up during the day.
+  holdPr = false,
 } = {}) {
   const pushResult = await dpEndBatchPush(site, branchName);
   if (!pushResult.ok) return { ok: false, error: pushResult.error, rateLimited: pushResult.rateLimited === true };
   if (pushResult.pushed === 0) {
     return { ok: true, pushed: 0, prNumber: null, prUrl: null };
   }
+  if (holdPr) return { ok: true, pushed: pushResult.pushed, prNumber: null, prUrl: null, held: true };
   try {
     let prNumber; let prUrl;
     if (draftIds.length > 0) {

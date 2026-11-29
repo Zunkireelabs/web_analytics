@@ -90,7 +90,8 @@ describe('the one policy (decideProtection): nothing is assumed to pass', () => 
   });
   test('a FAQ on a template that shows no FAQ anywhere needs input: nothing is invented', () => {
     const d = decideProtection({ mode: 'enforce', classification: visible, baseline: usable, patternPresent: false, render: okRender });
-    assert.deepEqual([d.verdict, d.blocked], ['needs-input', true]);
+    assert.deepEqual([d.verdict, d.blocked, d.reasons[0].code], ['pass', false, 'matches-without-existing-pattern']);
+    assert.equal(decideProtection({ mode: 'enforce', classification: visible, baseline: usable, patternPresent: false, render: { ...okRender, deviations: [{ kind: 'text-color', expected: 'a', actual: 'b', viewport: 'desktop' }] } }).verdict, 'blocked');
     assert.equal(decideProtection({ mode: 'enforce', classification: { ...visible, format: false }, baseline: usable, patternPresent: false, render: okRender }).verdict, 'pass');
   });
   test('the render could not run (unreachable / no body region / error): awaiting-verification, never a pass', () => {
@@ -174,5 +175,19 @@ describe('mode', () => {
     assert.equal(designProtectionMode({ DESIGN_PROTECTION_MODE: 'off' }), 'off');
     assert.equal(designProtectionMode({ DESIGN_PROTECTION_MODE: 'whatever' }), 'log');
     assert.equal(designRepairAttempts({}), 2); assert.equal(designRepairAttempts({ DESIGN_PROTECTION_REPAIR_ATTEMPTS: '9' }), 3); assert.equal(designRepairAttempts({ DESIGN_PROTECTION_REPAIR_ATTEMPTS: '0' }), 0);
+  });
+});
+
+describe('repairs that keep a measured change from being parked', async () => {
+  const { matchBodyLineHeight, repairsFor, applyRepairs } = await import('./repair.js');
+  const base = { tokens: { desktop: { p: { lineHeightRatio: 1.7 } } } };
+  test('table cells take the template\'s own body line height, once, and never override one already set', () => {
+    const out = matchBodyLineHeight('<table><tr><td>a</td><td style="line-height:2">b</td></tr></table>', base);
+    assert.match(out, /<table style="line-height:1.7">/); assert.match(out, /<td style="line-height:1.7">a/); assert.match(out, /<td style="line-height:2">b/);
+    assert.equal(matchBodyLineHeight('<table></table>', { tokens: {} }), '<table></table>', 'no baseline value, nothing invented');
+  });
+  test('container-width and line-height now map to repairs, and a stray inline width is stripped', () => {
+    assert.deepEqual(repairsFor([{ kind: 'container-width' }, { kind: 'line-height' }]), ['adoptSiteClasses', 'matchBodyLineHeight', 'wrapWideElements']);
+    assert.ok(!/width:1100/.test(applyRepairs('<table style="width:1100px"></table>', ['adoptSiteClasses'], { vocabulary: ['x'] })));
   });
 });

@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
+import { recordUsage } from '../../../store/llm-usage.js';
 import { buildExtractionPrompt, parseExtractionResponse } from './extraction-prompt.js';
 import { domainsFromUrls } from './citations.js';
 
@@ -79,9 +80,11 @@ export async function ask(prompt, { country = null } = {}) {
   const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
   const body = buildProbeRequest(prompt, { country });
   let msg = await client.messages.create(body);
+  recordUsage({ provider: 'anthropic', model: MODEL, usage: msg?.usage });
   // A long search turn can pause; hand the partial answer back so Claude finishes it (a few times, never forever).
   for (let i = 0; i < 3 && msg.stop_reason === 'pause_turn'; i += 1) {
     msg = await client.messages.create({ ...body, messages: [...body.messages, { role: 'assistant', content: msg.content }] });
+    recordUsage({ provider: 'anthropic', model: MODEL, usage: msg?.usage });
   }
   const { raw, citedUrls } = answerFromMessage(msg);
   return { raw, model: MODEL, ...(body.tools ? { citedDomains: domainsFromUrls(citedUrls) } : {}) };

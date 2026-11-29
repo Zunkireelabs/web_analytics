@@ -2,8 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <!-- Starts the Claude Code worker when you log in / open the laptop (RunAtLoad) and again at 09:55; it runs until WORKER_RUN_UNTIL (23:30) and then stops.
-       The server only writes fixes between 10:30 and 16:00 Nepal time; outside that the worker answers the analysis and narration calls that arrive. Install: cp to ~/Library/LaunchAgents/ then
+  <!-- Starts the Claude Code worker when you log in / open the laptop (RunAtLoad) and again at 10:30; the script only runs the worker between 10:30 and 17:00 Nepal time (WORKER_RUN_FROM / WORKER_RUN_UNTIL) and does nothing outside that, even with the laptop open. Install: cp to ~/Library/LaunchAgents/ then
        launchctl load ~/Library/LaunchAgents/com.zunkiree.superrank-worker.plist . Remove: launchctl unload it and delete the file. -->
   <key>Label</key><string>com.zunkiree.superrank-worker</string>
   <key>ProgramArguments</key>
@@ -12,13 +11,13 @@
   </array>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>WORKER_RUN_UNTIL</key><string>23:30</string>
+    <key>WORKER_RUN_UNTIL</key><string>17:00</string>
     <key>WORKER_CONCURRENCY</key><string>4</string>
     <key>PATH</key><string>/Users/yukta/.nvm/versions/node/v20.19.4/bin:/Users/yukta/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>StartCalendarInterval</key>
-  <dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>55</integer></dict>
+  <dict><key>Hour</key><integer>10</integer><key>Minute</key><integer>30</integer></dict>
   <key>StandardOutPath</key><string>/Users/yukta/.superrank-worker/worker.log</string>
   <key>StandardErrorPath</key><string>/Users/yukta/.superrank-worker/worker.log</string>
 </dict>

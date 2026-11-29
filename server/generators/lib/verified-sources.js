@@ -80,7 +80,8 @@ export async function verifySource(candidate, { fetchPage = analyzePageUrl, extr
   return { ok: true, source: { label, url: url.href } };
 }
 
-const PROPOSE_SYSTEM = 'You find authoritative sources for a finished blog post. For the most important factual claims in the post, give the exact page that ' +
+const PROPOSE_SYSTEM = 'You find authoritative sources for a finished blog post. You can search the web and open pages: use that to FIND each page and READ it, and give ' +
+  'only a page you opened that really states the claim. For the most important factual claims in the post, give the exact page that ' +
   'states them: official government, regulator, university or intergovernmental pages are best. Give ONLY URLs you are confident really exist and really ' +
   'state the claim; if you are not sure of a URL, leave it out. Never invent a URL, never guess a path, prefer fewer sources over doubtful ones. ' +
   'Respond with ONLY a JSON array: [{"url": "https://...", "claim": "the sentence from the post this page supports"}].';
@@ -95,7 +96,7 @@ export async function buildVerifiedSources(sections, topic, { extraDomains = [],
     if (!post) return [];
     const proposed = propose
       ? await propose(post, topic)
-      : await callLLMForJson(PROPOSE_SYSTEM, `Topic: ${topic}\n\nPost:\n${post.slice(0, 9000)}`, { task: 'content', maxTokens: 900 }).catch(() => null);
+      : await callLLMForJson(PROPOSE_SYSTEM, `Topic: ${topic}\n\nPost:\n${post.slice(0, 9000)}`, { task: 'content', maxTokens: 900, webSearch: true, workerWaitMs: 8 * 60_000 }).catch(() => null);
     if (!Array.isArray(proposed)) return [];
     const seen = new Set();
     const kept = [];

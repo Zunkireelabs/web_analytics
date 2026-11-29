@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import UsageCard from './UsageCard.jsx';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Activity, Target, ChevronDown, ChevronsUpDown, Lock, LogOut, Settings as SettingsIcon } from 'lucide-react';
 import { usePosthogState, connectPosthogPath } from '../lib/posthog-state.jsx';
@@ -197,6 +198,7 @@ export default function Sidebar({
           )}
 
           <div className="border-t border-border-canvas px-3 pt-2 pb-3">
+            {isPlatformAdmin && <UsageCard siteId={siteId} siteName={currentSite?.name} />}
             <div className="relative" ref={menuRef}>
               {menuOpen && (
                 <div role="menu" className="absolute left-0 right-0 bottom-full mb-1.5 z-50 bg-white rounded-card overflow-hidden text-sm"

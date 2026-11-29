@@ -23,13 +23,18 @@ export function cycleDateIn(timezone, now = new Date()) {
   return `${get('year')}-${get('month')}-${get('day')}`;
 }
 
-// How an attempt's outcome and retry policy become an item's state. A 'failed' attempt is "blocked"; whether trying again can help is
-// carried by retry_policy, never inferred from the state name.
+// How an attempt's outcome and retry policy become an item's state. 'blocked' is reserved for what a person must do (needs_human, never): a failure the
+// agent owns stays 'selected', i.e. still in the worker's queue (a retry, or an item the autonomous recovery cycles re-analyse and redo), and an
+// already-resolved one is 'skipped'. The failure itself is not lost: blocked_kind, blocked_reason and retry_policy are stored either way.
 export function itemStateFor({ outcome, retryPolicy = null }) {
   if (outcome === 'shipped') return 'shipped';
   if (outcome === 'superseded') return 'skipped';
   if (outcome === 'returned') return 'skipped';
-  if (outcome === 'failed') return retryPolicy === 'already_resolved' ? 'skipped' : 'blocked';
+  if (outcome === 'failed') {
+    if (retryPolicy === 'already_resolved') return 'skipped';
+    if (retryPolicy === 'retry' || retryPolicy === 'item_defect') return 'selected';
+    return 'blocked';
+  }
   return 'selected';
 }
 
@@ -156,7 +161,7 @@ export async function recordItemOutcome(siteId, { recommendationId, findingId, d
   try {
     const cycle = await getOrOpenCycle(siteId, { timezone, now, query });
     const state = skipReason ? 'skipped' : itemStateFor({ outcome, retryPolicy });
-    const blocked = state === 'blocked';
+    const blocked = state === 'blocked' || (outcome === 'failed' && !skipReason && state === 'selected'); // keep the failure's kind and reason for an item the agent still owns
     const entry = { at: new Date(now || Date.now()).toISOString(), outcome: skipReason ? 'skipped' : outcome, failureClass: failureClass ?? null, retryPolicy: retryPolicy ?? null, skipReason, reason: reason ? String(reason).slice(0, 300) : null };
     await query(
       `INSERT INTO delivery_items (cycle_id, site_id, recommendation_id, finding_id, draft_id, content_draft_id, generator_id, page, state, blocked_kind, blocked_reason, retry_policy, skip_reason, attempts, history)

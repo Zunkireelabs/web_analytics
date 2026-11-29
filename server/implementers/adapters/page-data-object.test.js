@@ -337,3 +337,213 @@ describe('page-data-object dataFile mode (imported data module, nested items pat
     assert.doesNotMatch(CITY_DATA.slice(arrayRange.start, arrayRange.end), /Counselling/);
   });
 });
+
+// ---- internal links into `sections` (Admizz's generated blog posts: <GeneratedBlogPost {...post} />) ----------------------------------------------------------
+import { buildRelatedGuidesBody, linksSectionRange, canHandleInternalLinks } from './page-data-object.js';
+
+const POST_FIXTURE = `import GeneratedBlogPost from "@/components/GeneratedBlogPost";
+
+const post = {
+  "title": "NOC for Study Abroad",
+  "sections": [
+    {
+      "heading": "What is the NOC?",
+      "body": "The NOC is a certificate. See [the portal](https://noc.moest.gov.np)."
+    },
+    {
+      "heading": "Sources",
+      "body": "- [Ministry portal](https://noc.moest.gov.np)"
+    }
+  ],
+  "faqItems": [
+    { "question": "Is it online?", "answer": "Yes." }
+  ],
+  "path": "/how-to-get-your-noc"
+};
+
+export default function Page() {
+  return <GeneratedBlogPost {...post} />;
+}
+`;
+const NOSRC_FIXTURE = POST_FIXTURE.replace(/,\n    \{\n      "heading": "Sources",\n      "body": "- \[Ministry portal\]\(https:\/\/noc\.moest\.gov\.np\)"\n    \}/, '');
+const SITE = { id: 8862, url_file_map: { pages: { '/how-to-get-your-noc': { file: 'src/app/how-to-get-your-noc/page.tsx' } } } };
+const draft = (suggestions) => ({ action_type: 'internal-links', content: { page: '/how-to-get-your-noc', suggestions } });
+const SUGG = [
+  { targetUrl: '/study-in-australia', anchorText: 'studying in Australia' },
+  { targetUrl: 'https://admizzeducation.com/ielts-preparation', anchorText: 'IELTS preparation' },
+];
+const fetcher = (content) => async () => ({ content, sha: 'x' });
+
+describe('page-data-object: internal links', () => {
+  test('buildRelatedGuidesBody writes a Markdown list, skips targets already linked, dedupes, and refuses unsafe targets', () => {
+    const b = buildRelatedGuidesBody([...SUGG, { targetUrl: '/study-in-australia', anchorText: 'again' }, { targetUrl: 'javascript:x', anchorText: 'bad' }, { targetUrl: '/has space', anchorText: 'bad2' }], POST_FIXTURE);
+    assert.deepEqual([b.ok, b.count], [true, 2]);
+    assert.equal(b.body, '- [studying in Australia](/study-in-australia)\n- [IELTS preparation](https://admizzeducation.com/ielts-preparation)');
+    assert.equal(buildRelatedGuidesBody([{ targetUrl: 'https://noc.moest.gov.np', anchorText: 'portal' }], POST_FIXTURE).ok, false, 'already linked from the page');
+    assert.equal(buildRelatedGuidesBody([{ targetUrl: '/a', anchorText: 'A [x]' }], '').body, '- [A x](/a)', 'brackets in an anchor cannot break the link');
+  });
+
+  test('the section lands BEFORE the closing Sources section, as one managed object, and the result is still a valid data object', async () => {
+    const r = await computeChange(SITE, draft(SUGG), fetcher(POST_FIXTURE), 'main');
+    assert.equal(r.ok, true, r.error);
+    const out = r.newContent;
+    const iRel = out.indexOf('"Related guides"'); const iSrc = out.indexOf('"heading": "Sources"');
+    assert.ok(iRel > out.indexOf('What is the NOC?') && iRel < iSrc, 'after the hand-written section, before Sources');
+    assert.ok(out.includes('/* SEOAI:INTERNALLINKS:START */') && !/SEOAI:FAQ/.test(out.slice(0, out.indexOf('"faqItems"'))), 'its own marker name, never the FAQ one');
+    assert.match(out, /\{ heading: "Related guides", body: "- \[studying in Australia\]\(\/study-in-australia\)\\n- \[IELTS preparation\]\(https:\/\/admizzeducation\.com\/ielts-preparation\)" \},/);
+    // the hand-written sections, the Sources section and faqItems are byte-for-byte what they were
+    for (const keep of ['"heading": "What is the NOC?"', '"body": "- [Ministry portal](https://noc.moest.gov.np)"', '{ "question": "Is it online?", "answer": "Yes." }']) assert.ok(out.includes(keep), keep);
+    // no hole in the array (a doubled comma would make an undefined element the template would crash on)
+    const sectionsBlock = out.slice(out.indexOf('"sections": ['), out.indexOf('"faqItems"'));
+    assert.ok(!/,\s*,/.test(sectionsBlock.replace(/\/\*[\s\S]*?\*\//g, '')), 'no doubled comma');
+    const objectSource = out.slice(out.indexOf('const post = ') + 13, out.indexOf('};') + 1);
+    const evaluated = new Function(`return (${objectSource})`)();
+    assert.deepEqual(evaluated.sections.map((s) => s.heading), ['What is the NOC?', 'Related guides', 'Sources']);
+  });
+
+  test('without a Sources section the managed section goes at the end of `sections`', async () => {
+    const r = await computeChange(SITE, draft(SUGG), fetcher(NOSRC_FIXTURE), 'main');
+    assert.equal(r.ok, true, r.error);
+    const objectSource = r.newContent.slice(r.newContent.indexOf('const post = ') + 13, r.newContent.indexOf('};') + 1);
+    assert.deepEqual(new Function(`return (${objectSource})`)().sections.map((s) => s.heading), ['What is the NOC?', 'Related guides']);
+  });
+
+  test('applying again REPLACES the managed section in place (idempotent), never stacks a second one', async () => {
+    const first = await computeChange(SITE, draft(SUGG), fetcher(POST_FIXTURE), 'main');
+    const second = await computeChange(SITE, draft([{ targetUrl: '/study-in-uk', anchorText: 'studying in the UK' }]), fetcher(first.newContent), 'main');
+    assert.equal(second.ok, true, second.error);
+    assert.equal((second.newContent.match(/Related guides/g) || []).length, 1);
+    assert.equal((second.newContent.match(/SEOAI:INTERNALLINKS:START/g) || []).length, 1);
+    assert.ok(second.newContent.includes('study-in-uk') && !second.newContent.includes('ielts-preparation'));
+  });
+
+  test('when every suggested target is already linked it says so (counted as done), and a file with no `sections` array is refused honestly', async () => {
+    const done = await computeChange(SITE, draft([{ targetUrl: 'https://noc.moest.gov.np', anchorText: 'portal' }]), fetcher(POST_FIXTURE), 'main');
+    assert.deepEqual([done.ok, done.reason], [false, 'already-linked']);
+    const none = await computeChange(SITE, draft(SUGG), fetcher(POST_FIXTURE.replace('"sections"', '"parts"')), 'main');
+    assert.deepEqual([none.ok, none.reason], [false, 'no-insertion-marker']);
+  });
+
+  test('linksSectionRange keeps the splice before a LAST Sources section only', () => {
+    const c = 'x = [ { "heading": "A" }, { "heading": "Sources", "body": "b" } ]';
+    const arr = { start: c.indexOf('[') + 1, end: c.lastIndexOf(']') };
+    const r = linksSectionRange(c, arr);
+    assert.ok(r.end < c.indexOf('"Sources"') && c.slice(r.start, r.end).trim().endsWith('},') && !c.slice(r.start, r.end).includes('Sources'), 'ends right after the comma that precedes Sources, so no doubled comma can form');
+    const mid = 'x = [ { "heading": "Sources", "body": "b" }, { "heading": "Z" } ]';
+    const arr2 = { start: mid.indexOf('[') + 1, end: mid.lastIndexOf(']') };
+    assert.deepEqual(linksSectionRange(mid, arr2), arr2, 'a Sources section that is not last is left alone: append at the end');
+  });
+
+  test('the adapter takes a page ONLY when the marker route cannot (self-closing root) and a `sections` array exists', async () => {
+    assert.equal(await canHandleInternalLinks(SITE, '/how-to-get-your-noc', fetcher(POST_FIXTURE), 'main'), true);
+    const jsxBody = 'export default function P() { return (<main><h1>x</h1><p>real body</p></main>); }';
+    assert.equal(await canHandleInternalLinks(SITE, '/how-to-get-your-noc', fetcher(jsxBody), 'main'), false, 'a page with a JSX body keeps its markers');
+    assert.equal(await canHandleInternalLinks(SITE, '/how-to-get-your-noc', fetcher(POST_FIXTURE.replace('"sections"', '"parts"')), 'main'), false);
+    assert.equal(await canHandleInternalLinks(SITE, '/unmapped', fetcher(POST_FIXTURE), 'main'), false);
+    assert.equal(await canHandleInternalLinks(SITE, '/how-to-get-your-noc', async () => { throw new Error('boom'); }, 'main'), false, 'never throws into the caller');
+  });
+});
+
+// ---- expand-content into the page's own data object -------------------------------------------------------------------------------------------------------------------------
+import { readExpandConfig, expandItemsFromDraft, expandSectionRange, addEmptyArrayField, canHandleExpandContent } from './page-data-object.js';
+
+describe('page-data-object: expand-content', () => {
+  const POST = `const post = {
+  slug: "x",
+  sections: [
+    { heading: "Intro", body: "Hand written." },
+    { heading: "Sources", body: "- a" },
+  ],
+};
+export default function P() { return <GeneratedBlogPost {...post} />; }
+`;
+  const NEPAL = `const nepalData = {
+  countryName: "Nepal",
+  sources: [],
+};
+export default function P() { return <NepalVariantTemplate data={nepalData} />; }
+`;
+  const site = (cfg) => ({ id: 1, repo_default_branch: 'main', url_file_map: { pages: { '/p': { file: 'src/app/p/page.tsx', ...(cfg ? { adapters: { 'expand-content': cfg } } : {}) } } } });
+  const draft = (sections) => ({ action_type: 'expand-content', content: { page: '/p', sections } });
+  const fetchOf = (src) => async () => ({ content: src });
+  const SECS = [{ heading: 'Visa costs', body: 'Plain paragraph.\n\nSecond one.' }];
+
+  test('default route: managed region lands in `sections`, above the closing Sources section, hand-written text untouched', async () => {
+    const r = await computeChange(site(), draft(SECS), fetchOf(POST), 'main');
+    assert.equal(r.ok, true, r.error);
+    const out = r.newContent;
+    assert.ok(out.indexOf('Hand written.') < out.indexOf('SEOAI:EXPAND:START'));
+    assert.ok(out.indexOf('SEOAI:EXPAND:END') < out.indexOf('heading: "Sources"'));
+    assert.match(out, /heading: "Visa costs", body: "Plain paragraph\.\\n\\nSecond one\."/);
+  });
+
+  test('re-applying replaces the region in place (idempotent), never stacks a second one', async () => {
+    const first = await computeChange(site(), draft(SECS), fetchOf(POST), 'main');
+    const second = await computeChange(site(), draft([{ heading: 'Other', body: 'Changed.' }]), fetchOf(first.newContent), 'main');
+    assert.equal((second.newContent.match(/SEOAI:EXPAND:START/g) || []).length, 1);
+    assert.ok(!second.newContent.includes('Visa costs'));
+    assert.match(second.newContent, /heading: "Other"/);
+  });
+
+  test('sits above a managed Related guides section', async () => {
+    const withLinks = POST.replace('{ heading: "Sources"', '/* SEOAI:INTERNALLINKS:START */\n      { heading: "Related guides", body: "- [a](/a)" },\n      /* SEOAI:INTERNALLINKS:END */\n    { heading: "Sources"');
+    const r = await computeChange(site(), draft(SECS), fetchOf(withLinks), 'main');
+    assert.equal(r.ok, true, r.error);
+    assert.ok(r.newContent.indexOf('SEOAI:EXPAND:END') < r.newContent.indexOf('SEOAI:INTERNALLINKS:START'));
+  });
+
+  test('explicit extraSections route writes id/title/intro and creates the property when the page has none', async () => {
+    const cfg = { id: 'page-data-object', field: 'extraSections', itemKeys: { heading: 'title', body: 'intro' }, idKey: 'id' };
+    const r = await computeChange(site(cfg), draft(SECS), fetchOf(NEPAL), 'main');
+    assert.equal(r.ok, true, r.error);
+    assert.match(r.newContent, /extraSections: \[/);
+    assert.match(r.newContent, /\{ title: "Visa costs", intro: "Plain paragraph\. Second one\.", id: "visa-costs" \}/);
+    const split = await computeChange(site({ ...cfg, paragraphs: true }), draft(SECS), fetchOf(NEPAL), 'main');
+    assert.match(split.newContent, /intro: "Plain paragraph\.\\n\\nSecond one\."/);
+    const again = await computeChange(site(cfg), draft([{ heading: 'Visa costs', body: 'New.' }]), fetchOf(r.newContent), 'main');
+    assert.equal((again.newContent.match(/extraSections: \[/g) || []).length, 1);
+    assert.equal((again.newContent.match(/SEOAI:EXPAND:START/g) || []).length, 1);
+  });
+
+  test('dataFile mode writes into the exported object of an imported data module (Admizz city pages)', async () => {
+    const MODULE = 'export const birgunjData: CityLandingData = {\n  city: "Birgunj",\n  faq: { items: [] },\n};\n';
+    const PAGE = 'import { birgunjData } from "@/data/cities/birgunj";\nexport default function P() { return <CityLandingTemplate data={birgunjData} />; }\n';
+    const cfg = { id: 'page-data-object', field: 'extraSections', itemKeys: { heading: 'heading', body: 'body' }, idKey: 'id', paragraphs: true, dataFile: 'src/data/cities/birgunj.ts', exportName: 'birgunjData' };
+    const files = { 'src/app/p/page.tsx': PAGE, 'src/data/cities/birgunj.ts': MODULE };
+    const r = await computeChange(site(cfg), draft(SECS), async (_s, path) => ({ content: files[path] }), 'main');
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.filePath, 'src/data/cities/birgunj.ts');
+    assert.match(r.newContent, /extraSections: \[/);
+    assert.match(r.newContent, /SEOAI:EXPAND:START/);
+    assert.ok(r.newContent.includes('faq: { items: [] },'));
+    assert.equal(__testables.targetFilePath(site(cfg), '/p', 'expand-content'), 'src/data/cities/birgunj.ts');
+    const bad = await computeChange(site({ ...cfg, exportName: 'nope' }), draft(SECS), async (_s, path) => ({ content: files[path] }), 'main');
+    assert.equal(bad.reason, 'no-insertion-marker');
+    assert.equal((await computeChange(site({ ...cfg, dataFile: '../x.ts' }), draft(SECS), async () => ({ content: '' }), 'main')).reason, 'invalid-config');
+  });
+
+  test('refuses what the data object cannot hold: HTML, a table, no sections array on the default route, bad config', async () => {
+    assert.equal((await computeChange(site(), draft([{ heading: 'A', body: '<p>x</p>' }]), fetchOf(POST), 'main')).reason, 'draft-not-ready');
+    assert.equal((await computeChange(site(), draft([{ heading: 'A', body: 'x', table: [{ a: 1 }] }]), fetchOf(POST), 'main')).reason, 'draft-not-ready');
+    assert.equal((await computeChange(site(), draft(SECS), fetchOf(NEPAL), 'main')).reason, 'no-insertion-marker');
+    assert.equal((await computeChange(site({ id: 'page-data-object', field: 'a b' }), draft(SECS), fetchOf(POST), 'main')).reason, 'invalid-config');
+  });
+
+  test('the produced file still parses as the same object (balanced, no stray comma)', async () => {
+    const r = await computeChange(site(), draft(SECS), fetchOf(POST), 'main');
+    const obj = r.newContent.slice(r.newContent.indexOf('const post = ') + 13, r.newContent.indexOf('};') + 1);
+    const evaled = new Function(`return (${obj});`)();
+    assert.deepEqual(evaled.sections.map((s) => s.heading), ['Intro', 'Visa costs', 'Sources']);
+  });
+
+  test('pure helpers', () => {
+    assert.deepEqual(readExpandConfig(undefined), { ok: true, field: 'sections', keys: { heading: 'heading', body: 'body' }, idKey: null, keepParagraphs: true, dataFile: null, exportName: null });
+    assert.equal(readExpandConfig({ paragraphs: 'yes' }).ok, false);
+    assert.equal(readExpandConfig({ idKey: 'title', itemKeys: { heading: 'title', body: 'intro' } }).ok, false);
+    assert.equal(expandItemsFromDraft([{ heading: 'A', body: 'x' }, { heading: 'a', body: 'dup' }]).items.length, 1);
+    assert.equal(expandItemsFromDraft([]).ok, false);
+    assert.equal(typeof canHandleExpandContent, 'function');
+    assert.ok(addEmptyArrayField('const o = {\n  a: 1\n};', { start: 10, end: 19 }, 'extraSections').includes('a: 1,\n    extraSections: [],'));
+    assert.deepEqual(expandSectionRange('xx', { start: 0, end: 2 }), { start: 0, end: 2 });
+  });
+});

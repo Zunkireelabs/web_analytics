@@ -7,13 +7,14 @@
 //   pass                 visible, and every check measured a match
 //   awaiting-baseline    no usable captured baseline for this exact template: it is being captured; the item waits (transient)
 //   awaiting-verification a check could not run (page unreachable, no body region, shared file needs a build preview): not a pass, not evidence; retried
-//   needs-input          the template has no existing pattern of this kind to copy (a FAQ, table, related list, breadcrumb): nothing is invented
+//   needs-input          (no longer produced by decideProtection: a missing pattern is styled from the template's own body tokens and measured; kept for old rows)
 //   blocked              measured to differ from the template (or damage something outside the change)
 // `blocked` (the flag) is mode-aware: only 'enforce' holds. `wouldBlock` is true in every mode, so the log period measures false positives.
 
-export const REPAIRABLE_KINDS = new Set(['foreign-classes', 'font-family', 'text-color', 'link-color', 'font-weight', 'heading-scale', 'body-size', 'line-height', 'table-text-size', 'faq-question-style', 'radius', 'second-h1', 'skipped-heading-level', 'mobile-overflow']);
-// Never repaired by rewriting the change: they say the change reached outside itself or the template cannot hold it.
-export const NOT_REPAIRABLE_KINDS = new Set(['outside-changed', 'container-width', 'unrelated-pages-changed']);
+export const REPAIRABLE_KINDS = new Set(['foreign-classes', 'font-family', 'text-color', 'link-color', 'font-weight', 'heading-scale', 'body-size', 'line-height', 'table-text-size', 'faq-question-style', 'radius', 'second-h1', 'skipped-heading-level', 'mobile-overflow', 'container-width']);
+// Never repaired by rewriting the change: they say the change reached outside itself. (container-width IS repairable: the repair strips the block's own inline
+// widths and scroll-wraps wide tables, and the same render check must then measure it inside the template's column before anything ships.)
+export const NOT_REPAIRABLE_KINDS = new Set(['outside-changed', 'unrelated-pages-changed']);
 
 export function decideProtection({ mode = 'log', classification, baseline = null, patternPresent = null, render = null, sharedPaths = [], sharedPreview = null, renderRequired = true } = {}) {
   const base = (verdict, reasons = [], extra = {}) => {
@@ -24,9 +25,10 @@ export function decideProtection({ mode = 'log', classification, baseline = null
 
   if (!baseline?.usable) return base('awaiting-baseline', [{ code: `baseline-${baseline?.reason || 'missing'}`, detail: baseline?.detail || null }], { transient: true });
 
-  if (classification.format && patternPresent === false) {
-    return base('needs-input', [{ code: 'no-existing-pattern', detail: `this template shows no ${classification.kind} anywhere to copy the format from, so none is invented` }]);
-  }
+  // No existing pattern of this kind to copy: the change is NOT parked waiting for a person. It is still measured in full (typography, colour, weight,
+  // width, radii, classes the site already uses, nothing outside it changed, mobile overflow) against the template's own body tokens, and a measurable
+  // difference is repaired like any other. The absence is kept in the decision so the log shows which passes had no pattern to copy.
+  const noPattern = classification.format && patternPresent === false;
 
   if (sharedPaths.length) {
     if (!sharedPreview || sharedPreview.status === 'none') return base('awaiting-verification', [{ code: 'shared-file-needs-build-preview', detail: `changes ${sharedPaths.slice(0, 3).join(', ')}, which many pages use; it cannot be judged without a built preview` }], { transient: true });
@@ -45,5 +47,6 @@ export function decideProtection({ mode = 'log', classification, baseline = null
     const repairable = found.every((d) => REPAIRABLE_KINDS.has(d.kind)) && !found.some((d) => NOT_REPAIRABLE_KINDS.has(d.kind));
     return base('blocked', found.map((d) => ({ code: d.kind, detail: d.detail || `${d.expected} → ${d.actual} (${d.viewport})`, viewport: d.viewport || null })), { repairable });
   }
+  if (noPattern) return { verdict: 'pass', reasons: [{ code: 'matches-without-existing-pattern', detail: `this template shows no ${classification.kind} to copy; styled from its own body tokens, and every check measured a match at 1440 and 390 px` }], wouldBlock: false, blocked: false, repairable: false };
   return { verdict: 'pass', reasons: [{ code: 'matches', detail: 'every check measured a match at 1440 and 390 px' }], wouldBlock: false, blocked: false, repairable: false };
 }

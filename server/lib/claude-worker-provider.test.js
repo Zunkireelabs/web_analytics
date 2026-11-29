@@ -72,3 +72,13 @@ describe('a call through the queue', () => {
   });
   test('workerUnavailable carries what the platform reads as a provider fault', () => assert.equal(isProviderFault(workerUnavailable('x')), true));
 });
+
+test('a call that asks for web research says so in the queued request, and an ordinary call does not', async () => {
+  let queued;
+  const on = { LLM_WORKER_MODE: 'on' };
+  const run = (extra) => callViaWorker({ system: 'S', user: 'U', ...extra }, { env: on, enqueue: async (r) => { queued = r; return 1; }, wait: async () => ({ ok: true, text: 'x' }) });
+  await run({ webSearch: true });
+  assert.equal(queued.options.webSearch, true);
+  await run({});
+  assert.equal('webSearch' in queued.options, false);
+});

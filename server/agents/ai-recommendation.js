@@ -1,4 +1,5 @@
 import { getSiteById, getSearchPerformanceRange } from '../store/read.js';
+import { withUsageContext } from '../store/llm-usage.js';
 import { analyzePageUrl } from './lib/page-content.js';
 import { resolveOwnDomain, knownDomain, filterOwnDomainPages } from './lib/site-domain.js';
 import { filterByScope } from './lib/site-scope.js';
@@ -50,6 +51,8 @@ const MAX_TRACKED_PROMPTS = 30; // total prompt-universe cap, independent of how
 // volume this run is BATCH_SIZE × configured-provider-count × 2 calls
 // (ask+extract), so enabling more providers is an explicit lever an
 // operator can dial this back for, not a silent cost multiplier.
+// A refusal to be paid, not a transient error: DataForSEO 402 / 40200, OpenAI "spend limit" / insufficient_quota, Anthropic credit balance.
+export const isBillingError = (msg) => /payment required|\b402\b|40200|spend limit|insufficient_quota|exceeded your current quota|credit balance|billing/i.test(String(msg || ''));
 const BATCH_SIZE = Number(process.env.AI_RECOMMENDATION_BATCH_SIZE) || 15;
 const HIGH_INTENT_SOURCES = new Set(['service', 'top-query']);
 
@@ -316,14 +319,29 @@ export async function run({ siteId, start, end }) {
     // A provider that fronts several engines (dataforseo-ai: ChatGPT, Gemini, AI Overviews) answers every enabled
     // engine through askAll; calling ask() alone only ever used the first engine in AI_CITATION_ENGINES. Each engine's
     // answer is its own row (model says which engine), and one engine failing never hides the others.
-    const probesFor = async (prompt) => {
+    const probesFor = (prompt) => withUsageContext({ siteId, generatorId: 'ai-visibility', source: 'probe' }, () => probesForInner(prompt));
+    const probesForInner = async (prompt) => {
       const opts = { siteId, locationCode, languageCode, country };
       if (typeof provider.askAll !== 'function') return [await provider.ask(prompt.prompt_text, opts)];
       const all = await provider.askAll(prompt.prompt_text, opts);
-      for (const r of all) if (r.error) console.warn(`[agents] ai-recommendation: ${provider.id}/${r.engine} failed for prompt ${prompt.id}:`, r.error);
+      for (const r of all) {
+        if (!r.error) continue;
+        if (isBillingError(r.error)) billingHalt(r.error);
+        else console.warn(`[agents] ai-recommendation: ${provider.id}/${r.engine} failed for prompt ${prompt.id}:`, r.error);
+      }
       return all.filter((r) => !r.error); // an empty answer ("no AI Overview shown") is kept: it is itself the measurement
     };
-    const results = (await Promise.all(batch.map(async (prompt) => {
+    // Circuit breaker: a payment / spend-limit refusal is not a per-prompt bug, it fails every remaining prompt the same way.
+    // The first prompt runs alone; if it hits billing, the rest of this provider's batch is skipped (still queued: nothing is
+    // recorded for them, so rotation offers them again) and ONE line says why, instead of a failure line per prompt per engine.
+    let halted = null;
+    const billingHalt = (msg) => {
+      if (halted) return;
+      halted = String(msg).slice(0, 160);
+      console.warn(`[agents] ai-recommendation: ${provider.id} PAUSED, provider billing/spend limit (${halted}). Remaining prompts stay queued and resume once the provider is funded.`);
+    };
+    const runPrompt = async (prompt) => {
+      if (halted) return [];
       let probes;
       try {
         // siteId and the site's market go to every provider, and each uses what it can: openai and anthropic ask from
@@ -331,7 +349,8 @@ export async function run({ siteId, start, end }) {
         // be attributed to a project in the spend ledger, and uses the location to ask in the client's own market.
         probes = await probesFor(prompt);
       } catch (err) {
-        console.warn(`[agents] ai-recommendation: ${provider.id} probe failed for prompt ${prompt.id}:`, err.message);
+        if (isBillingError(err.message)) billingHalt(err.message);
+        else console.warn(`[agents] ai-recommendation: ${provider.id} probe failed for prompt ${prompt.id}:`, err.message);
         return [];
       }
       return Promise.all(probes.map(async (probe) => {
@@ -356,8 +375,12 @@ export async function run({ siteId, start, end }) {
           return null;
         }
       }));
-    }))).flat();
-    return { providerId: provider.id, checked: results.filter(Boolean) };
+    };
+    const [first, ...rest] = batch;
+    const firstResult = first ? await runPrompt(first) : [];
+    const restResults = await Promise.all(rest.map(runPrompt));
+    const results = [firstResult, ...restResults].flat();
+    return { providerId: provider.id, checked: results.filter(Boolean), pausedForBilling: Boolean(halted) };
   }));
 
   // Pooled across every configured provider — for exactly one configured
@@ -369,7 +392,9 @@ export async function run({ siteId, start, end }) {
     return {
       meta, status: 'insufficient-data', facts: null, narrative: null,
       requiredDataSources: meta.dataSources,
-      message: 'Every real AI probe failed this run (across every configured provider) — could not check any prompt.',
+      message: perProviderResults.some((p) => p.pausedForBilling)
+        ? `AI probes paused: ${perProviderResults.filter((p) => p.pausedForBilling).map((p) => p.providerId).join(', ')} refused payment or hit a spend limit. Prompts stay queued and are checked again once the provider is funded.`
+        : 'Every real AI probe failed this run (across every configured provider) — could not check any prompt.',
       generatedAt: new Date().toISOString(),
     };
   }

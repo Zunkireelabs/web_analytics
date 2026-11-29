@@ -137,7 +137,7 @@ export async function checkPreconditions(ctx = {}) {
 // TSX-contract checks register themselves the same way.
 // ---------------------------------------------------------------------------
 
-const PROSE_ACTION_TYPES = new Set(['expand-content', 'qa-content', 'faq', 'direct-answer']);
+const PROSE_ACTION_TYPES = new Set(['expand-content', 'qa-content', 'faq', 'direct-answer', 'internal-links']);
 
 // Wraps the existing structural-fit check rather than reimplementing it, so
 // there is one answer to "does this page have a prose region" and it cannot
@@ -149,9 +149,9 @@ export const structuralFitCheck = {
   appliesTo: (ctx) => PROSE_ACTION_TYPES.has(ctx.actionType) && Boolean(ctx.site && ctx.pageUrl),
   async run(ctx) {
     const { checkExpandContentStructuralFit } = await import('../../generators/lib/expand-content-structural-fit.js');
-    const fit = await checkExpandContentStructuralFit(ctx.site, ctx.pageUrl);
+    const fit = await checkExpandContentStructuralFit(ctx.site, ctx.pageUrl, { actionType: ctx.actionType });
     if (fit == null) return null;
-    return fit.ok ? { ok: true } : { ok: false, reason: 'no-prose-region', detail: fit.detail };
+    return fit.ok ? { ok: true } : { ok: false, reason: 'no-prose-region', detail: String(fit.detail).replace(/expand-content/g, ctx.actionType) };
   },
 };
 

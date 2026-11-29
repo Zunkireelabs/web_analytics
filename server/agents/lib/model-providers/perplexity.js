@@ -1,4 +1,5 @@
 import OpenAI from 'openai';
+import { recordUsage } from '../../../store/llm-usage.js';
 import { buildExtractionPrompt, parseExtractionResponse } from './extraction-prompt.js';
 import { domainsFromUrls } from './citations.js';
 
@@ -44,6 +45,7 @@ export async function ask(prompt) {
     max_tokens: 600,
     messages: [{ role: 'user', content: prompt }],
   });
+  recordUsage({ provider: 'perplexity', model: MODEL, usage: res?.usage });
   const citations = res.citations || [];
   const searchResults = res.search_results || [];
   const urls = citations.length ? citations : searchResults.map((r) => r?.url);

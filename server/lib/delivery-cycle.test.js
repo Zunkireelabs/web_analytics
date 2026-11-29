@@ -14,7 +14,9 @@ describe('item states', () => {
   test('shipped stays shipped, failed is blocked, an already-resolved failure is not a block', () => {
     assert.equal(itemStateFor({ outcome: 'shipped' }), 'shipped');
     assert.equal(itemStateFor({ outcome: 'failed', retryPolicy: 'needs_human' }), 'blocked');
-    assert.equal(itemStateFor({ outcome: 'failed', retryPolicy: 'retry' }), 'blocked');
+    assert.equal(itemStateFor({ outcome: 'failed', retryPolicy: 'retry' }), 'selected'); // the agent still owns it
+    assert.equal(itemStateFor({ outcome: 'failed', retryPolicy: 'item_defect' }), 'selected');
+    assert.equal(itemStateFor({ outcome: 'failed', retryPolicy: 'never' }), 'blocked');
     assert.equal(itemStateFor({ outcome: 'failed', retryPolicy: 'already_resolved' }), 'skipped');
     assert.equal(itemStateFor({ outcome: 'superseded' }), 'skipped');
   });

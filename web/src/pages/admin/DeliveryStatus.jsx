@@ -63,6 +63,35 @@ function SiteCard({ site }) {
   );
 }
 
+// Rules the system proposed after reading its own failures. "Already done" answers hide an item from view, so they wait here for a person.
+function LearnedRules() {
+  const [rules, setRules] = useState(null);
+  const [error, setError] = useState(null);
+  const load = () => api.platform.learnedRules().then((r) => setRules(r.rules)).catch((e) => setError(e.message || 'Could not load the learned rules.'));
+  useEffect(() => { load(); }, []);
+  const decide = (id, decision) => api.platform.decideLearnedRule(id, decision).then(load).catch((e) => setError(e.message || 'Could not save that decision.'));
+  if (!rules?.length && !error) return null;
+  return (
+    <Tray className="mt-3">
+      <TrayCard title="Learned from failures" subtitle="The worker read failures nothing recognised. Approve a rule and the same failure stops showing as blocked.">
+        {error && <Row><span className="text-[#b42318]">{error}</span></Row>}
+        {(rules || []).map((r) => (
+          <Row key={r.id}>
+            <div className="flex items-start gap-3">
+              <div className="flex-1">
+                <div className="text-fg font-medium">{r.summary}</div>
+                <div className="text-faint text-[12px] mt-0.5">{r.policy?.replace('_', ' ')} · seen {r.seen}× · {r.shape}</div>
+              </div>
+              <button type="button" className="h-7 px-2.5 rounded-full text-xs font-medium bg-fg text-white" onClick={() => decide(r.id, 'approve')}>Approve</button>
+              <button type="button" className="h-7 px-2.5 rounded-full text-xs font-medium bg-white text-text border border-border" onClick={() => decide(r.id, 'reject')}>Reject</button>
+            </div>
+          </Row>
+        ))}
+      </TrayCard>
+    </Tray>
+  );
+}
+
 export default function DeliveryStatus() {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
@@ -92,6 +121,7 @@ export default function DeliveryStatus() {
               </TrayCard>
             </Tray>
           )}
+          <LearnedRules />
           <Tray className="mt-3" cols={2}>
             {data.sites.map((s) => <SiteCard key={s.siteId} site={s} />)}
           </Tray>

@@ -75,13 +75,13 @@ async function upsertRow(siteId, filePath, templateIdentity, detection) {
 // (`{ok, fileKind, insertBeforeOffset, containerDescription}` or
 // `{ok:false, reason, error}`), plus `source` (`'template-identity'` |
 // `'file-cache'` | `'fresh'`) so callers/tests can tell which path answered.
-export async function getOrDetectStrategy(site, filePath, fileContent) {
+export async function getOrDetectStrategy(site, filePath, fileContent, opts = {}) {
   const templateIdentity = resolveTemplateIdentity(fileContent, filePath);
 
   if (templateIdentity) {
     const templateRow = await getTemplateRow(site.id, templateIdentity, filePath);
     if (templateRow) {
-      const trusted = detectWithTrustedContainer(fileContent, filePath, templateRow.file_kind, templateRow.container_description);
+      const trusted = detectWithTrustedContainer(fileContent, filePath, templateRow.file_kind, templateRow.container_description, opts);
       if (trusted.ok) {
         await upsertRow(site.id, filePath, templateIdentity, trusted);
         return { ...trusted, source: 'template-identity' };
@@ -101,7 +101,7 @@ export async function getOrDetectStrategy(site, filePath, fileContent) {
     // real savings this cache path provides is skipping the
     // template-identity re-resolution/DB round trip on every call, and
     // giving a stable audit trail of "this row hasn't needed to change."
-    const fresh = detectInsertionPoint(fileContent, filePath);
+    const fresh = detectInsertionPoint(fileContent, filePath, opts);
     if (fresh.ok && structuralSignature(fresh) === existing.structural_signature) {
       return { ...fresh, source: 'file-cache' };
     }
@@ -114,7 +114,7 @@ export async function getOrDetectStrategy(site, filePath, fileContent) {
     return fresh; // detection now fails outright — report honestly, leave the stale row for now (nothing else references file_path incorrectly since it's keyed by this exact file)
   }
 
-  const fresh = detectInsertionPoint(fileContent, filePath);
+  const fresh = detectInsertionPoint(fileContent, filePath, opts);
   if (fresh.ok) await upsertRow(site.id, filePath, templateIdentity, fresh);
   return { ...fresh, source: 'fresh' };
 }

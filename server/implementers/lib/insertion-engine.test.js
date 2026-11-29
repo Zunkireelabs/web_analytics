@@ -24,6 +24,18 @@ after(async () => {
   await pool.end();
 });
 
+describe('an empty-body page whose layout outputs {{ content }}', () => {
+  const page = '---\nlayout: v2-page.njk\ntitle: x\nhero:\n  title: T\n---\n';
+  test('is refused by default, and takes the marker once the layout slot is proven', async () => {
+    const refused = await resolveInsertion(site, page, 'src/areas/empty-body-a.njk', { expand: 'EXPAND' });
+    assert.equal(refused.unresolved.length, 1);
+    const ok = await resolveInsertion(site, page, 'src/areas/empty-body-b.njk', { expand: 'EXPAND' }, { layoutSlotsContent: true });
+    assert.deepEqual(ok.unresolved, []);
+    assert.equal(hasMarker(ok.content, 'EXPAND'), true);
+    assert.ok(ok.content.startsWith(page), 'the front matter is untouched, the marker is only appended after it');
+  });
+});
+
 describe('marker already present', () => {
   test('no-op — nothing to create, nothing unresolved', async () => {
     const file = '<html><body><main><!-- SEOAI:FAQ:START --><!-- SEOAI:FAQ:END --></main></body></html>';

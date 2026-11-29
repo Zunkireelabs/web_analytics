@@ -71,6 +71,13 @@ async function resolveImplementerForApplyInner(site, draft, renderModeOverride) 
 
   const adapterConfig = resolveAdapter(site, page, draft.action_type);
 
+  // Internal links on a page that is one self-closing template call (no JSX body, so no marker can be placed): written into the page's own data object instead of refused.
+  // Only when the marker route truly cannot work and the data object has a `sections` array; everything else keeps its normal route.
+  if (!adapterConfig && (draft.action_type === 'internal-links' || draft.action_type === 'expand-content') && page) {
+    const pdo = await getAdapter('page-data-object');
+    if (pdo?.canHandleInternalLinks && await pdo.canHandleInternalLinks(site, page)) return { implementer: pdo, implementerId: `adapter:${pdo.meta.id}` };
+  }
+
   if (adapterConfig && draft.action_type === 'faq') {
     let mode = renderModeOverride || null;
     if (!mode) {

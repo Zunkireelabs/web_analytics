@@ -45,6 +45,17 @@ export async function saveBaseline(siteId, templateKey, { status, tokens = null,
   return rows[0];
 }
 
+/**
+ * Every ready baseline of THIS project that shows `kind` (faq, table, related-links, breadcrumbs), newest first. Never another project's.
+ * The caller picks among them (template.js pickSitePattern): a site often has one FAQ style on its blog and another on its pages.
+ */
+export async function findSitePatterns(siteId, kind, { query = defaultQuery } = {}) {
+  const { rows } = await query(
+    `SELECT template_key, patterns, vocabulary, sample_urls FROM design_baselines
+      WHERE site_id = $1 AND status = 'ready' AND patterns -> $2::text ->> 'present' = 'true' ORDER BY captured_at DESC NULLS LAST LIMIT 25`, [siteId, kind]);
+  return rows.map((r) => ({ templateKey: r.template_key, patterns: r.patterns, vocabulary: r.vocabulary || [], sampleUrls: r.sample_urls || [] }));
+}
+
 export async function listRequestedBaselines({ limit = 10 } = {}, { query = defaultQuery } = {}) {
   const { rows } = await query(`SELECT * FROM design_baselines WHERE status = 'requested' ORDER BY requested_at LIMIT $1`, [limit]);
   return rows;

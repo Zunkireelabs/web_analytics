@@ -1,4 +1,5 @@
 import { query } from '../db.js';
+import { usageRow, insertUsageRow } from './llm-usage.js';
 
 // The queue behind the Claude Code worker (migration 267). The server enqueues what a generator would have sent to an AI API; a worker on a laptop
 // claims it, writes the text and sends it back; the server carries on exactly as if the API had answered. Nothing here knows what the text is for.
@@ -77,14 +78,23 @@ export async function claimRequests(workerId, limit = 1) {
   return rows.map((r) => ({ id: r.id, siteId: r.site_id, generatorId: r.generator_id, system: r.system_text, user: r.user_text, options: r.options || {} }));
 }
 
+// The worker's token counts, filed under the project and generator the request was for (store/llm-usage.js). Never fails the answer being handed over.
+async function recordWorkerUsage(id, usage) {
+  const { rows } = await query('SELECT site_id, generator_id FROM llm_requests WHERE id = $1', [id]);
+  if (!rows[0]) return;
+  const row = usageRow({ provider: 'claude-worker', model: usage.model, usage, costUsd: usage.costUsd, costBasis: 'reported', source: 'worker', siteId: rows[0].site_id, generatorId: rows[0].generator_id }, {});
+  if (row) await insertUsageRow(row);
+}
+
 /** Records the worker's text. Only the worker that holds the claim can answer it. Returns false when it no longer holds it. */
-export async function completeRequest(id, workerId, text) {
+export async function completeRequest(id, workerId, text, usage = null) {
   if (typeof text !== 'string') return { ok: false, error: 'text must be a string' };
   if (text.length > MAX_RESPONSE_CHARS) return { ok: false, error: `the answer is ${text.length} characters, more than the ${MAX_RESPONSE_CHARS} the server accepts` };
   const { rowCount } = await query(
     `UPDATE llm_requests SET status = 'done', response_text = $3, completed_at = now() WHERE id = $1 AND worker_id = $2 AND status = 'claimed'`,
     [id, workerId, text],
   );
+  if (rowCount > 0 && usage && typeof usage === 'object') await recordWorkerUsage(id, usage).catch(() => {});
   return { ok: rowCount > 0 };
 }
 

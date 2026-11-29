@@ -101,3 +101,11 @@ describe('platform output never counts as the site\'s design', () => {
     assert.ok(!out.includes('>a<') && !out.includes('>b<') && out.includes('mid'));
   });
 });
+
+import { ownPageTemplate, urlsForTemplateKey as urlsForKey } from './template.js';
+test('own-page template: identity from the page path, and the key maps back to that one page', () => {
+  const t = ownPageTemplate('https://x.test/services/moving/?utm=1#a');
+  assert.deepEqual([t.key, t.source, t.memberUrls], ['page:/services/moving', 'own-page', ['/services/moving']]);
+  assert.deepEqual(urlsForKey({}, 'page:/services/moving'), ['/services/moving']);
+  assert.equal(ownPageTemplate(null), null);
+});

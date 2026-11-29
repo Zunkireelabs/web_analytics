@@ -1,6 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { protectVisibleChange, describeProtection } from './protect.js';
+import { pickSitePattern } from './template.js';
 
 const PROFILE = { layoutGroups: { groups: [{ id: 'g1', sample: '/blog/a', members: ['/blog/a', '/blog/b', '/blog/c'] }] } };
 const site = (id = 8864, profile = PROFILE) => ({ id, url_file_map: { siteRoot: { designProfile: profile } } });
@@ -77,14 +78,62 @@ describe('protectVisibleChange', () => {
     const s2 = fakeStore({ ...BASELINE_ROW, status: 'unstable', disagreements: [{ field: 'p.fontSize' }] }); const r2 = await run(change(), { store: s2 });
     assert.deepEqual([r2.reason, s2.calls.requested.length], ['baseline-unstable', 1]);
   });
-  test('a page that matches no captured template has no baseline to assume', async () => {
+  test('a live page that matches no captured template is judged against ITSELF (its own page baseline), not parked forever', async () => {
     const store = fakeStore(); const r = await run(change({ pageUrl: 'https://x.test/mystery/page' }), { store });
+    assert.equal(r.verdict, 'pass'); assert.deepEqual(store.calls.got, [[8864, 'page:/mystery/page']]);
+    assert.equal(store.calls.decisions[0].templateKey, 'page:/mystery/page');
+    const s2 = fakeStore(null); const r2 = await run(change({ pageUrl: 'https://x.test/mystery/page' }), { store: s2 });
+    assert.deepEqual([r2.verdict, r2.reason, s2.calls.requested], ['awaiting-baseline', 'baseline-missing', [[8864, 'page:/mystery/page']]]);
+  });
+  test('no page URL at all still has no baseline to assume', async () => {
+    const store = fakeStore(); const r = await run(change({ pageUrl: null }), { store });
     assert.deepEqual([r.verdict, r.reason], ['awaiting-baseline', 'baseline-no-template']); assert.equal(store.calls.got.length, 0);
   });
-  test('a FAQ on a template with no FAQ to copy needs input; the check does not render it', async () => {
-    const store = fakeStore({ ...BASELINE_ROW, patterns: { ...BASELINE_ROW.patterns, faq: { present: false } } });
+  test('a template whose samples disagree (unstable) falls back to the page itself, and the unstable group is not re-requested', async () => {
+    const rows = { 'group:g1': { ...BASELINE_ROW, status: 'unstable', disagreements: [{ field: 'h2.fontSize' }] }, 'page:/blog/b': BASELINE_ROW };
+    const store = fakeStore(); store.getBaseline = async (id, key) => { store.calls.got.push([id, key]); return rows[key] || null; };
     const r = await run(change(), { store });
-    assert.deepEqual([r.verdict, r.reason, r.ok], ['needs-input', 'no-existing-pattern', false]);
+    assert.equal(r.verdict, 'pass'); assert.deepEqual(store.calls.requested, []); assert.equal(store.calls.decisions[0].templateKey, 'page:/blog/b');
+  });
+  test('a FAQ on a template with no FAQ to copy is still rendered and measured against the template body tokens; it passes only if it matches', async () => {
+    const store = fakeStore({ ...BASELINE_ROW, patterns: { ...BASELINE_ROW.patterns, faq: { present: false } } });
+    let rendered = false;
+    const r = await run(change(), { store, render: async () => { rendered = true; return OK; } });
+    assert.deepEqual([r.verdict, r.reason, r.ok, rendered], ['pass', 'matches-without-existing-pattern', true, true]);
+    const bad = await run(change(), { store, render: { ...OK, deviations: [{ kind: 'text-color', expected: 'a', actual: 'b', viewport: 'desktop' }] } });
+    assert.equal(bad.verdict, 'blocked');
+  });
+  test('a FAQ the template lacks but the SAME project shows on another page uses THAT page\'s pattern (classes, question style); nothing invented', async () => {
+    const store = fakeStore({ ...BASELINE_ROW, patterns: { ...BASELINE_ROW.patterns, faq: { present: false } } });
+    const donor = { sampleUrls: ['/blog/z'], templateKey: 'group:g9', vocabulary: ['site-faq'], patterns: { faq: { present: true, classes: ['site-faq'], questionStyle: { fontSize: 18 } }, elementClasses: { details: 'site-faq__item', summary: 'site-faq__q' } } };
+    const asked = []; store.findSitePatterns = async (id, kind) => { asked.push([id, kind]); return [donor]; };
+    let seen = null;
+    const r = await run(change(), { store, render: async (a) => { seen = a.baseline; return OK; } });
+    assert.deepEqual([r.verdict, r.reason, asked], ['pass', 'matches', [[8864, 'faq']]]);
+    assert.equal(seen.patterns.faq.questionStyle.fontSize, 18); assert.equal(seen.patterns.elementClasses.details, 'site-faq__item'); assert.ok(seen.vocabulary.includes('site-faq'));
+    assert.equal(r.evidence.patternSource, 'group:g9');
+  });
+  test('a blog FAQ is copied from the project\'s BLOG FAQ, a page FAQ from its PAGE FAQ, even when the other is newer', async () => {
+    const mk = (key, url, size) => ({ templateKey: key, sampleUrls: [url], vocabulary: [], patterns: { faq: { present: true, questionStyle: { fontSize: size } }, elementClasses: {} } });
+    const cands = [mk('type:service:services', '/services/a', 22), mk('group:g2', '/blog/some-post', 18)]; // newest first: the page FAQ is newer
+    const blog = pickSitePattern(cands, 'https://x.test/blog/another'); const page = pickSitePattern(cands, 'https://x.test/services/b');
+    assert.deepEqual([blog.templateKey, blog.sameCategory, page.templateKey, page.sameCategory], ['group:g2', true, 'type:service:services', true]);
+    const onlyPage = pickSitePattern([cands[0]], 'https://x.test/blog/another');
+    assert.deepEqual([onlyPage.templateKey, onlyPage.sameCategory], ['type:service:services', false], 'none of its own kind: the other kind\'s is used, and says so');
+    assert.equal(pickSitePattern([], 'https://x.test/blog/x'), null);
+  });
+  test('a project that shows no FAQ anywhere gets a standard one styled from its own body tokens', async () => {
+    const store = fakeStore({ ...BASELINE_ROW, patterns: { ...BASELINE_ROW.patterns, faq: { present: false } } });
+    store.findSitePatterns = async () => [];
+    const r = await run(change(), { store });
+    assert.deepEqual([r.verdict, r.reason, r.evidence.patternSource], ['pass', 'matches-without-existing-pattern', null]);
+  });
+  test('a first insertion (no marker on the live page yet) is judged at the end of the body region instead of waiting', async () => {
+    const calls = [];
+    const r = await run(change(), { render: async (a) => { calls.push(a.mode); return a.mode === 'marker' ? { status: 'no-region', error: 'no FAQ marker' } : OK; } });
+    assert.equal(r.verdict, 'pass'); assert.deepEqual(calls, ['marker', 'append']);
+    const none = await run(change(), { render: { status: 'no-region', error: 'x' } });
+    assert.equal(none.verdict, 'awaiting-verification', 'a page with no body region at all still cannot be checked');
   });
   test('a measured design break is blocked in enforce, only recorded in log, and the item is quarantined with its content kept (not abandoned)', async () => {
     const bad = { ...OK, deviations: [{ kind: 'outside-changed', detail: 'nav changed', viewport: 'desktop' }] };
@@ -100,8 +149,8 @@ describe('protectVisibleChange', () => {
   test('waiting verdicts are quarantined as retryable; needs-input as needs_human', async () => {
     const q = []; await run(change(), { store: fakeStore(null), quarantined: q });
     assert.equal(q[0][1].retryPolicy, 'retry'); assert.equal(q[0][1].failureClass, 'design-protection:awaiting-baseline');
-    const q2 = []; await run(change(), { store: fakeStore({ ...BASELINE_ROW, patterns: { faq: { present: false } } }), quarantined: q2 });
-    assert.equal(q2[0][1].retryPolicy, 'needs_human');
+    const q2 = []; await run(change(), { store: fakeStore({ ...BASELINE_ROW, patterns: { faq: { present: false } } }), render: { ...OK, outside: [{ kind: 'outside-changed', detail: 'nav' }] }, quarantined: q2 });
+    assert.equal(q2[0][1].retryPolicy, 'item_defect');
   });
   test('the render could not run: awaiting-verification, not a pass', async () => {
     const r = await run(change(), { render: { status: 'unreachable', error: 'timeout' } });

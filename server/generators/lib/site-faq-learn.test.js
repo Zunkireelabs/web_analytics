@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { pickFaqSourcePages, learnSiteFaqTemplate, clearSiteFaqCache, sectionAroundFaq, pickFaqSourceFiles, learnRepoFaqTemplate, clearRepoFaqCache } from './site-faq-learn.js';
+import { pickFaqSourcePages, learnSiteFaqTemplate, clearSiteFaqCache, sectionAroundFaq, pickFaqSourceFiles, learnRepoFaqTemplate, clearRepoFaqCache, pickBlogFaqSourcePages, learnBlogFaqTemplate, clearBlogFaqCache } from './site-faq-learn.js';
 
 const PRICING = '<html><body><section class="faq-x"><div class="faq-x__in"><h2 class="faq-x__h">Frequently asked questions</h2><div class="faq-x__l"><details><summary>One?</summary><p>Answer one.</p></details><details><summary>Two?</summary><p>Answer two.</p></details></div></div></section></body></html>';
 
@@ -95,4 +95,26 @@ test('the repo FAQ answer is keyed by branch and blog folder, and "nothing found
   let asked = 0;
   await learnRepoFaqTemplate(site, { ...deps({ getFileContent: async () => { asked += 1; return { content: html }; } }), ref: 'stage' });
   assert.ok(asked > 0, 'stage is not answered from the main entry');
+});
+
+const POST = (q) => `<html><body><article><div class="box"><h3 class="h">Frequently asked questions</h3><div class="rows"><div><p class="q">${q}?</p><p class="a">Answer to ${q}.</p></div><div><p class="q">Second ${q}?</p><p class="a">Second answer.</p></div></div></div></article></body></html>`;
+describe('the BLOG FAQ standard, learned from the site\'s own blog posts', () => {
+  test('only blog posts are sources: not listings, pages or files, spread across the list', () => {
+    const pages = ['https://s.example/', 'https://s.example/pricing', 'https://s.example/blog/', 'https://s.example/blog/page/2/', 'https://s.example/blog/a/', 'https://s.example/de-ch/blog/b/', 'https://s.example/blog/c.png', 'https://s.example/blog/d/?x=1'];
+    assert.deepEqual(pickBlogFaqSourcePages(pages), ['https://s.example/blog/a/', 'https://s.example/de-ch/blog/b/']);
+    const many = Array.from({ length: 100 }, (_, i) => `https://s.example/blog/p${i}/`);
+    assert.equal(pickBlogFaqSourcePages(many).length, 24);
+  });
+  test('the form most blog posts share is the standard, so a post with no FAQ of its own copies the blog\'s', async () => {
+    clearBlogFaqCache();
+    const fetchHtml = async (u) => (u.includes('odd') ? '<html><body><p>none</p></body></html>' : POST(u.split('/').filter(Boolean).pop()));
+    const t = await learnBlogFaqTemplate({ id: 5 }, { listPages: async () => ['https://s.example/blog/a/', 'https://s.example/blog/b/', 'https://s.example/blog/c/', 'https://s.example/blog/odd/'], fetchHtml });
+    assert.match(t.wrapper, /<h3 class="h">Frequently asked questions<\/h3>/); assert.match(t.wrapper, /\{\{ROWS\}\}/);
+    assert.match(t.row, /\{\{QUESTION\}\}/); assert.match(t.learnedFrom, /^blog:/);
+  });
+  test('a site whose posts carry no FAQ (or too few) has no blog standard, and nothing is invented', async () => {
+    clearBlogFaqCache();
+    const none = await learnBlogFaqTemplate({ id: 6 }, { listPages: async () => ['https://s.example/blog/a/'], fetchHtml: async () => POST('only') });
+    assert.equal(none, null);
+  });
 });

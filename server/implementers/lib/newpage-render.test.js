@@ -785,3 +785,22 @@ test('a $ in a FAQ question or answer is written as typed, and cannot pull the t
   assert.match(out, /It is \$&amp; for \$' and \$\$5\./);
   assert.doesNotMatch(out, /\{\{(ANSWER|QUESTION|ROWS)\}\}/);
 });
+
+describe('blog front matter against a site with a fixed category list and an object `cover`', () => {
+  const content = { title: 'T', metaDescription: 'D', category: 'Insights', featuredImage: { url: 'https://images.pexels.com/x.jpg', alt: 'a', photographer: 'P' }, sections: [{ heading: 'H', body: 'B' }] };
+  const opts = { fieldNames: { description: 'excerpt' }, allowedCategories: ['AEO Know-How', 'News'], frontMatterDefaults: { author: 'superrank-team', category: 'AEO Know-How', cover: { kind: 'agent' } } };
+  test('a category the site does not use is dropped, so the site\'s own default applies', () => {
+    const b = renderBlogOutlineBody(content, {}, opts);
+    assert.match(b, /category: "AEO Know-How"/); assert.doesNotMatch(b, /Insights/);
+  });
+  test('a category the site does use (any letter case) is kept as the site spells it', () => {
+    assert.match(renderBlogOutlineBody({ ...content, category: 'news' }, {}, opts), /category: "News"/);
+  });
+  test('the image goes under featuredImage and `cover` stays the artwork object', () => {
+    const b = renderBlogOutlineBody(content, {}, opts);
+    assert.match(b, /featuredImage: "https:\/\/images\.pexels\.com\/x\.jpg"/); assert.match(b, /cover:\n  kind: "agent"/);
+  });
+  test('with no category list known (no siblings read) the draft category is used as before', () => {
+    assert.match(renderBlogOutlineBody(content, {}, { fieldNames: {} }), /category: "Insights"/);
+  });
+});

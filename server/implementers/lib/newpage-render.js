@@ -136,7 +136,11 @@ export function renderFaqBlock(items, template = null) {
   return `<!-- SEOAI:FAQ:START -->\n\n## Frequently asked questions\n\n${items.map((i) => `### ${String(i.question).replace(/\s+/g, ' ').trim()}\n\n${String(i.answer).trim()}`).join('\n\n')}\n\n<!-- SEOAI:FAQ:END -->`;
 }
 
-export function renderBlogOutlineBody(content, site, { permalink = null, layout = null, fieldNames = {}, frontMatterDefaults = null, sourcesInFrontMatter = false, bodyStyle = null, faqTemplate = null } = {}) {
+export function renderBlogOutlineBody(content, site, { permalink = null, layout = null, fieldNames = {}, frontMatterDefaults = null, sourcesInFrontMatter = false, bodyStyle = null, faqTemplate = null, allowedCategories = null } = {}) {
+  // A draft's category counts only when it is one the site's own posts use; otherwise it is left out and the site's own default (frontMatterDefaults) applies.
+  const category = Array.isArray(allowedCategories) && allowedCategories.length
+    ? (allowedCategories.find((c) => String(c).toLowerCase() === String(content.category || '').toLowerCase()) || null)
+    : content.category;
   // `fieldNames` maps a canonical field onto whatever THIS directory's
   // existing posts call it (newcontent-contract.js). The defaults below are
   // only what gets used when no sibling could be read — they are not a
@@ -161,7 +165,7 @@ export function renderBlogOutlineBody(content, site, { permalink = null, layout 
     // only when the draft carries one, via blog-outline.js's params.category.
     // The Eleventy blog already reads front-matter `category` for the card
     // label and the /blog/insights/ filter.
-    ['category', content.category],
+    ['category', category],
     // Optional — only present when blog-outline.js's Pexels search
     // (generators/lib/pexels-client.js) found a match; omitted otherwise via
     // frontMatter()'s existing null/empty skip, same as every other field

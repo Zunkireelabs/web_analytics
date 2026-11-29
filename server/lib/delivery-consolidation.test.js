@@ -105,11 +105,11 @@ describe('the day close uses the preserved delivery, and waits for a pass that i
 });
 
 describe('the deadline steps follow the window', () => {
-  test('consolidation at 16:30, close at 17:00/17:10/17:20 (Nepal), the last one forced', () => {
-    assert.equal(deliveryConsolidationCron(), '30 16 * * *');
-    assert.equal(deliveryCloseCron(), '0,10,20 17 * * *');
-    assert.equal(closeIsForced(TZ, new Date('2026-11-25T11:15:00Z')), false); // 17:00
-    assert.equal(closeIsForced(TZ, new Date('2026-11-25T11:25:00Z')), false); // 17:10
-    assert.equal(closeIsForced(TZ, new Date('2026-11-25T11:35:00Z')), true);  // 17:20
+  test('delivery at 16:00 (the cut-off), close retries at 16:00/16:10/16:20 (Nepal), the last one forced', () => {
+    assert.equal(deliveryConsolidationCron(), '0 16 * * *');
+    assert.equal(deliveryCloseCron(), '0,10,20 16 * * *');
+    assert.equal(closeIsForced(TZ, new Date('2026-11-25T10:15:00Z')), false); // 16:00
+    assert.equal(closeIsForced(TZ, new Date('2026-11-25T10:25:00Z')), false); // 16:10
+    assert.equal(closeIsForced(TZ, new Date('2026-11-25T10:35:00Z')), true);  // 16:20
   });
 });

@@ -75,6 +75,7 @@ import { recheckRecommendation, CAPABILITY_GAP_BLOCK_PREFIX } from '../agents/li
 import { verifyRecommendation, VERIFICATION_DECISION } from '../generators/lib/verification-layer.js';
 import { getGenerator } from '../generators/registry.js';
 import { recoverUnopenedBatchPrs } from './batch-pr-recovery.js';
+import { deliveryHeld } from './worker-session.js';
 import { repairOpenBatchPrBuilds, buildRepairMode } from './pr-build-repair-pass.js';
 import { checkOpenBatchBranches, staleBatchMode } from './stale-batch-guard.js';
 // capabilityGapDetector was previously exercised only via
@@ -755,6 +756,7 @@ export async function reconcileSite(siteId, { idleHours = IDLE_RECLAIM_HOURS, ap
     apply,
     log,
     openPr: async (id, draftId) => (await import('../routes/action-center.js')).openDraftPr(id, draftId),
+    hold: deliveryHeld(), // before 16:00 a pushed batch is waiting for the day's delivery, not stranded
   });
   // Pass 0b — read the build of every PR the agent has open and repair what failed (lib/pr-build-repair.js). PR_BUILD_REPAIR=log (the default) only
   // reports; a dry run of the reconciler (apply: false) never writes either. Best-effort: it must not stop the passes below.

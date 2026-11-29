@@ -1,4 +1,5 @@
 import { applyBlogDay, blogDayMode } from '../../lib/blog-day.js';
+import { deliveryHeld } from '../../lib/worker-session.js';
 import { makePageSourceResolver } from '../../implementers/lib/page-source-resolver.js';
 import { listOpenRecommendations, closeRecommendation, blockRecommendation } from '../../store/recommendations.js';
 import { getDraft, getDraftedFindingIds, getPendingDraftFilePaths, submitDraftForApproval, updateDraft, markDraftAbandoned, recordMergeFailure, requeueUnpushedBatchDraft } from '../../store/drafts.js';
@@ -21,7 +22,7 @@ import { buildPageMetrics } from './growth-scoring.js';
 import { buildSiteCtrCurve } from './site-ctr-curve.js';
 import { loadIndustryMap } from '../../lib/industry-intelligence.js';
 import { loadGrowthStage } from '../../lib/growth-stage.js';
-import { classifyShipFailure, failureFamilyKey, FAILURE_KIND, SYSTEMIC_FAILURE_LIMIT, FAMILY_FAILURE_LIMIT, REFUSAL_FAMILY_LIMIT, REFUSAL_KIND, classifyRefusal, countsAgainstGenerator, refusalReasonOf, refusalFamilyKey } from './failure-policy.js';
+import { classifyShipFailure, failureFamilyKey, FAILURE_KIND, SYSTEMIC_FAILURE_LIMIT, FAMILY_FAILURE_LIMIT, QUARANTINE_PROBE_EVERY, REFUSAL_FAMILY_LIMIT, REFUSAL_KIND, classifyRefusal, countsAgainstGenerator, refusalReasonOf, refusalFamilyKey } from './failure-policy.js';
 import { getQueryPageMetrics } from '../../store/read.js';
 import { draftShipState, SHIP_STATE } from '../../lib/draft-ship-state.js';
 import { classifyAbandonReason, RETRY_POLICY, structuredApplyFailure } from '../../lib/attempt-classification.js';
@@ -599,6 +600,15 @@ export async function autoRemediateSafeRecommendations(siteId, {
   //      broke it is fixed.
   const familyFailureCounts = new Map(); // familyKey -> count, this run only
   const quarantinedGenerators = new Map(); // generatorId -> reason, this run only
+  // A quarantine saves budget; it must never hide work that would succeed. A quarantined generator is still PROBED: every QUARANTINE_PROBE_EVERY-th item of it is attempted
+  // anyway, and one success lifts the quarantine (its failure tallies reset), so a bug that only hits some pages stops costing the generator's other pages.
+  const quarantineSkipCounts = new Map(); // generatorId -> items skipped since the quarantine (or the last probe)
+  const liftQuarantine = (generatorId) => {
+    if (!quarantinedGenerators.delete(generatorId)) return;
+    for (const m of [familyFailureCounts, refusalFamilyCounts]) for (const k of [...m.keys()]) if (String(k).startsWith(`${generatorId}`)) m.delete(k);
+    quarantineSkipCounts.delete(generatorId);
+    console.log(`[auto-remediation] ${generatorId}: a probe succeeded, so it is no longer quarantined this run.`);
+  };
   const quarantineNotes = [];
   const refusalFamilyCounts = new Map(); // generator+reason -> refusals this run
   const refusalReasons = []; // every refusal this run with its classified kind, for the run summary
@@ -660,7 +670,11 @@ export async function autoRemediateSafeRecommendations(siteId, {
   // A mutable work queue: quarantine backfilling appends to it in place, so
   // the loop below stays a single straightforward pass over `workQueue`
   // rather than needing its own nested retry logic.
-  const workQueue = [...queue];
+  // ON A BLOG DAY THE BLOGS RUN FIRST. The day's queue holds the blogs plus any high-priority fixes; ordered by score alone, a run of failing fixes (28 Nov: Zunkiree's
+  // internal-links and FAQ drafts) used up the run's failure budget and its time, and the blogs behind them were "not reached". Stable: blogs keep their order, so do the fixes.
+  const workQueue = blogDayMode() === 'blog'
+    ? [...queue].sort((a, b) => Number(b.rec?.recommendation_type === 'blog-outline') - Number(a.rec?.recommendation_type === 'blog-outline'))
+    : [...queue];
   // ACCOUNTABILITY: every item the selection chose must end the loop either attempted or with a recorded reason a person can act on.
   // `settled` holds the ids that did (attempted, or skipped/closed/blocked with the reason stored); the sweep after the loop records the rest.
   const settled = new Set();
@@ -673,7 +687,11 @@ export async function autoRemediateSafeRecommendations(siteId, {
     // next-best deferred candidate so "up to 60" still means 60 whenever
     // enough eligible work exists. Not counted as failed (it never ran) and
     // does not touch either streak counter.
-    if (quarantinedGenerators.has(rec.recommendation_type)) {
+    const skipsSoFar = quarantineSkipCounts.get(rec.recommendation_type) || 0;
+    const isProbe = quarantinedGenerators.has(rec.recommendation_type) && skipsSoFar >= QUARANTINE_PROBE_EVERY - 1;
+    if (isProbe) quarantineSkipCounts.set(rec.recommendation_type, 0);
+    if (quarantinedGenerators.has(rec.recommendation_type) && !isProbe) {
+      quarantineSkipCounts.set(rec.recommendation_type, skipsSoFar + 1);
       quarantined++;
       settled.add(rec.id);
       await recordItemOutcome(siteId, { recommendationId: rec.id, findingId: null, generatorId: rec.recommendation_type, page: rec.page, skipReason: 'generator-quarantined', reason: `${rec.recommendation_type} was quarantined for the rest of this run after repeated failures: ${quarantinedGenerators.get(rec.recommendation_type) || 'see the run summary'}` }, { timezone: workerSessionTimezone() }).catch(() => {});
@@ -871,11 +889,13 @@ export async function autoRemediateSafeRecommendations(siteId, {
       // abandon every genuinely new draft in it. Count it and move on.
       if (approved.alreadyShipped) {
         shipped++;
+        liftQuarantine(rec.recommendation_type);
         recordOutcome(siteId, rec.recommendation_type, 'shipped', { recommendationId: rec.id, draftId: approved.id }).catch(() => {});
         consecutiveSystemicFailures = 0;
         continue;
       }
       pending.push({ rec, draft: approved });
+      liftQuarantine(rec.recommendation_type); // a real commit landed: the probe worked, so this generator is no longer held back
       //
       // shipped++ and recordOutcome('shipped', ...) now happen after this
       // loop, once the batch's PR is actually confirmed open (see the
@@ -1033,7 +1053,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
           }
         }
       }
-      console.warn(`[auto-remediation] ${clientLabel} ${isRefusal ? 'declined to draft' : 'could not auto-fix'} recommendation ${rec.id} (${rec.recommendation_type}), leaving it open:`, err.message);
+      console.warn(`[auto-remediation] ${clientLabel} ${isRefusal ? 'declined to draft' : 'could not auto-fix'} recommendation ${rec.id} (${rec.recommendation_type}), leaving it open:`, err.message, ...(!isRefusal && err instanceof TypeError ? [`\n${String(err.stack || '').split('\n').slice(1, 5).join('\n')}`] : []));
     }
   }
 
@@ -1175,7 +1195,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
   // endBatchPush call is what clears beginBatchPush's state, and skipping
   // it on a fully-failed/fully-refused run would leave that state stuck.
   if (batching) {
-    const finalization = await finalizeBatchPr(site, branchName, pending.map((p) => p.draft.id));
+    const finalization = await finalizeBatchPr(site, branchName, pending.map((p) => p.draft.id), { holdPr: deliveryHeld() });
     if (!finalization.ok) {
       // A TRANSIENT batch failure must not be terminal. This one call fails
       // the whole batch at once by design — one shared push, one shared PR —
@@ -1294,7 +1314,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
         shipped++;
         markQueueItemShipped(id).catch(() => {});
       }
-      console.log(`[auto-remediation] ${clientLabel}: batch pushed and PR opened: ${finalization.prUrl} (${finalization.pushed} commit(s), ${pending.length} recommendation(s), ${shippedFileEditsQueueIds.length} file-edits item(s)).`);
+      console.log(`[auto-remediation] ${clientLabel}: batch pushed and ${finalization.held ? 'its PR is held until the 16:00 delivery' : `PR opened: ${finalization.prUrl}`} (${finalization.pushed} commit(s), ${pending.length} recommendation(s), ${shippedFileEditsQueueIds.length} file-edits item(s)).`);
     }
   }
 

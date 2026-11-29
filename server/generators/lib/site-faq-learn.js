@@ -1,7 +1,7 @@
 // The site's own FAQ design, learned from its OTHER pages when its blog posts carry none. A site can have a well-designed FAQ on its pricing or home page and none in its
 // blog posts (SuperRank: `faq-x__h` "Frequently asked questions" on /pricing, nothing in its articles). Learning only from the blog posts then drew every blog FAQ as a plain
 // section, in no design of the site's. The pages come from the site's page inventory; the first one carrying a FAQ block the learner (html-faq-learn.js) can read wins.
-import { faqBlockTemplate } from './html-faq-learn.js';
+import { faqBlockTemplate, learnHtmlFaqTemplate } from './html-faq-learn.js';
 
 const TTL_MS = 6 * 60 * 60 * 1000;
 const cache = new Map(); // siteId -> { at, promise }
@@ -54,6 +54,49 @@ export function learnSiteFaqTemplate(site, { listPages = defaultListPages, fetch
   })().catch(() => null);
   const entry = { at: now, promise, found: false };
   cache.set(site.id, entry);
+  promise.then((t) => { entry.found = Boolean(t); });
+  return promise;
+}
+
+// ---- The BLOG FAQ standard, learned from the site's own blog posts -------------------------------------------------------------------------------------------------------
+// A site often has one FAQ style on its blog and another on its pages. A blog post whose own folder shows no FAQ (a translated /de/ or /de-ch/ folder, a new section) must copy
+// the site's BLOG FAQ, not the page-style FAQ: every blog FAQ then matches. The form most blog posts that carry a FAQ share wins (learnHtmlFaqTemplate: at least two, more than half).
+const blogCache = new Map();
+export const clearBlogFaqCache = () => blogCache.clear();
+
+/** Pure. Blog-like published pages, spread across the list so no one folder dominates; never files or query strings. */
+export function pickBlogFaqSourcePages(pages, { max = 24 } = {}) {
+  const seen = new Set(); const out = [];
+  for (const raw of pages || []) {
+    let u; try { u = new URL(raw); } catch { continue; }
+    if (!/^https?:$/.test(u.protocol) || u.search || NOT_A_PAGE.test(u.pathname) || !BLOG_LIKE.test(u.pathname.replace(/\/+$/, '') + '/')) continue;
+    if (!/\/(blogs?|articles?|insights|news|posts?)\/[^/]+/i.test(u.pathname) || /\/(blogs?|articles?|news)\/(page\/\d+|all|category|tag)\b/i.test(u.pathname)) continue; // the section index and listings are not posts
+    const key = `${u.host}${u.pathname.replace(/\/+$/, '')}`;
+    if (seen.has(key)) continue;
+    seen.add(key); out.push(u.href);
+  }
+  if (out.length <= max) return out;
+  const step = out.length / max;
+  return Array.from({ length: max }, (_, i) => out[Math.floor(i * step)]);
+}
+
+/** { wrapper, row, learnedFrom } or null (no blog form that most FAQ-carrying posts share). Kept per site for hours. */
+export function learnBlogFaqTemplate(site, { listPages = defaultListPages, fetchHtml = defaultFetchHtml, now = Date.now(), force = false } = {}) {
+  if (!site?.id) return Promise.resolve(null);
+  const hit = blogCache.get(site.id);
+  if (!force && hit && now - hit.at < (hit.found ? TTL_MS : 30 * 60 * 1000)) return hit.promise;
+  const promise = (async () => {
+    const pages = pickBlogFaqSourcePages(await listPages(site.id));
+    const htmls = [];
+    for (let i = 0; i < pages.length; i += 6) {
+      // eslint-disable-next-line no-await-in-loop
+      htmls.push(...await Promise.all(pages.slice(i, i + 6).map(async (url) => { try { return await fetchHtml(url); } catch { return null; } })));
+    }
+    const t = learnHtmlFaqTemplate(htmls.filter(Boolean));
+    return t ? { wrapper: t.wrapper, row: t.row, learnedFrom: `blog:${t.learnedFrom} posts` } : null;
+  })().catch(() => null);
+  const entry = { at: now, promise, found: false };
+  blogCache.set(site.id, entry);
   promise.then((t) => { entry.found = Boolean(t); });
   return promise;
 }

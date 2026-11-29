@@ -121,3 +121,22 @@ describe('modelForRequest: light model for mechanical jobs only', () => {
     assert.equal(modelForRequest({ generatorId: 'faq' }, { model: null, lightGenerators: ['faq'] }), 'haiku');
   });
 });
+
+import { test as webTest } from 'node:test';
+import assertWeb from 'node:assert/strict';
+import { buildClaudeArgs as buildArgsWeb, parseClaudeOutput as parseClaudeOutputWeb } from '../../tools/claude-code-worker/lib.mjs';
+
+webTest('web tools are on ONLY for a request that asked for them; every other request stays text-only', () => {
+  const tools = (a) => a[a.indexOf('--tools') + 1];
+  assertWeb.equal(tools(buildArgsWeb({ systemFile: 's' })), '');
+  assertWeb.equal(tools(buildArgsWeb({ systemFile: 's', webSearch: false })), '');
+  assertWeb.equal(tools(buildArgsWeb({ systemFile: 's', webSearch: true })), 'WebSearch,WebFetch');
+  assertWeb.ok(buildArgsWeb({ systemFile: 's', webSearch: true }).includes('--strict-mcp-config'));
+});
+
+webTest('the worker keeps cache tokens, the reported cost and the model, and leaves out what Claude Code did not print', () => {
+  const full = parseClaudeOutputWeb({ stdout: JSON.stringify({ is_error: false, result: 'ok', total_cost_usd: 0.012, modelUsage: { 'claude-haiku-4-5': {} }, usage: { input_tokens: 10, output_tokens: 4, cache_read_input_tokens: 900, cache_creation_input_tokens: 30 } }) });
+  assertWeb.deepEqual(full.usage, { input: 10, output: 4, cacheRead: 900, cacheCreation: 30, costUsd: 0.012, model: 'claude-haiku-4-5' });
+  const bare = parseClaudeOutputWeb({ stdout: JSON.stringify({ is_error: false, result: 'ok', usage: { input_tokens: 1, output_tokens: 2 } }) });
+  assertWeb.deepEqual(bare.usage, { input: 1, output: 2 });
+});

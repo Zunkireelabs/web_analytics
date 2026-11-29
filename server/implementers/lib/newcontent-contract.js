@@ -152,9 +152,16 @@ async function readFrontMatter(readFile, site, path, ref) {
   // A `cover:` block holding ONLY `kind: x` (the site's own minimal artwork shape, e.g. Astro's `{ kind: 'agent' }`): the one object value a new post may
   // reuse as written, because a real post already ships it and it needs no other field. Anything richer (heading, rows, words) belongs to one post.
   const kindOnly = /^cover\s*:\s*\r?\n[ \t]+kind\s*:\s*["']?([A-Za-z0-9_-]+)["']?[ \t]*(?:\r?\n(?![ \t])|(?![\s\S]))/m.exec(block);
-  return { keys, layout: declared ? declared[1].trim() : null, values, coverKind: kindOnly ? kindOnly[1] : null, bodySig: bodySignature(raw) };
-
-  return { keys, layout: declared ? declared[1].trim() : null, values };
+  // Top-level keys whose value is a nested block (`cover:` followed by indented lines). Such a field is structured data the site's template draws (Superrank's card artwork), never a
+  // place to put an image URL, however its name reads (2026-11-29: a photo URL written into `cover` stopped the build, Superrank PR #20).
+  const objectKeys = [];
+  const lines = block.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(?:#.*)?$/.exec(lines[i]);
+    if (m && /^[ \t]+\S/.test(lines[i + 1] || '')) objectKeys.push(m[1]);
+  }
+  for (const k of objectKeys) delete values[k]; // the scalar reader above runs across the newline and would take `kind: pills` as the value of `cover:`
+  return { keys, layout: declared ? declared[1].trim() : null, values, objectKeys, coverKind: kindOnly ? kindOnly[1] : null, bodySig: bodySignature(raw) };
 
 }
 
@@ -179,9 +186,11 @@ function contractFromSamples(samples, { schemaValidated = false } = {}) {
     : null;
 
   const observed = new Set(samples.flatMap((s) => s.keys));
+  const objectValued = new Set(samples.flatMap((s) => s.objectKeys || []));
   const fieldNames = {};
   for (const [canonical, aliases] of Object.entries(FIELD_ALIASES)) {
-    const used = aliases.find((alias) => observed.has(alias));
+    // An object-valued key cannot hold a scalar field such as an image URL or its alt text.
+    const used = aliases.find((alias) => observed.has(alias) && !objectValued.has(alias));
     if (used) fieldNames[canonical] = used;
   }
 
@@ -228,7 +237,10 @@ function contractFromSamples(samples, { schemaValidated = false } = {}) {
   // How the existing posts' BODIES are built (their wrapper, and whether their headings/paragraphs carry classes): a new post is built the same way. Null when fewer than 3 posts
   // could be read, and the renderer then does what it always did.
   const bodyStyle = bodyStyleFromSignatures(samples.map((s) => s.bodySig));
-  return { layout, unknown: false, fieldNames, requiredKeys, siblingConstants, declaresSources: observed.has('sources'), schemaValidated, sampled: samples.length, bodyStyle };
+  // The categories the site's own posts use. A draft's category is only trusted when it is one of them (see renderBlogOutlineBody): a site whose build accepts a fixed list
+  // rejects any other label, and the draft's label is the model's wording, not the site's.
+  const categoryValues = [...new Set(samples.map((s) => s.values?.category).filter(Boolean))];
+  return { layout, unknown: false, fieldNames, requiredKeys, siblingConstants, declaresSources: observed.has('sources'), schemaValidated, sampled: samples.length, bodyStyle, categoryValues };
 }
 
 // ---------------------------------------------------------------------------

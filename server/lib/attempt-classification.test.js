@@ -119,6 +119,18 @@ test('an issue another draft already fixed is resolved, not retried', () => {
   assert.equal(isAutoRetryable(retryPolicy), false);
 });
 
+test('"already on staging" and "already links to every target" are done, not failures', () => {
+  for (const reason of [
+    'Already on staging: the staging site already has this fix; it reaches live when staging is promoted to main.',
+    'Already on staging: staging already has FAQ schema and visible FAQs on this page.',
+    'Auto-ship failed: This page already links to every suggested target, so nothing was added.',
+  ]) {
+    const { retryPolicy, recognised } = classifyAbandonReason(reason);
+    assert.equal(retryPolicy, RETRY_POLICY.ALREADY_RESOLVED, reason);
+    assert.equal(recognised, true);
+  }
+});
+
 test('an anchor that no longer matches is a real defect in the item', () => {
   // 7 + 6 live rows. The page changed after the draft was written; this WILL
   // recur identically until the item is regenerated, so it counts.

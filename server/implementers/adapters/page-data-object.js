@@ -1,6 +1,7 @@
 import { getFileContent } from '../../github/client.js';
 import { pushDraftBranch, getOrInitBatchBranch, baseBranch, batchBranchConflictError } from '../lib/github-ops.js';
 import { resolveAdapter, resolveFile } from '../lib/url-file-map.js';
+import { detectInsertionPoint, isJsxFile } from '../lib/structural-detect.js';
 import {
   scanBalanced, findArrayFieldRange, findObjectFieldRange, spliceMarkedArray, parseManagedFaqItems,
   dedupeAndValidateFaqItems, diffFaqItems,
@@ -85,7 +86,12 @@ export function readDataFileConfig(config) {
 }
 
 // Where a draft for this page is written, for the PR/rollback steps that only need the path.
-export function targetFilePath(site, page) {
+export function targetFilePath(site, page, actionType = 'faq') {
+  if (actionType === 'expand-content') {
+    const e = readExpandConfig(resolveAdapter(site, page, 'expand-content'));
+    if (e.ok && e.dataFile) return e.dataFile;
+    return resolveFile(site, page);
+  }
   const cfg = readDataFileConfig(resolveAdapter(site, page, 'faq'));
   if (cfg.ok && cfg.mode === 'dataFile') return cfg.dataFile;
   return resolveFile(site, page);
@@ -125,9 +131,210 @@ function findPageDataObjectRange(content) {
   return { range: { start: braceStart, end }, varName, error: null };
 }
 
+// ---- INTERNAL LINKS into the page's own data object ------------------------------------------------------------------------------------------------------------------------
+// A page whose whole body is one self-closing template call (`<GeneratedBlogPost {...post} />`) has no JSX to put a link block in, so the marker route refuses it. Its content is
+// the data object's `sections` ({ heading, body } with a Markdown body the template renders in the site's own style), so the links are written there as ONE managed
+// "Related guides" section: the template's own renderer, no template change, nothing hand-written touched. It goes before the post's closing "Sources" section when
+// there is one (references stay last), at the end of `sections` otherwise, and re-applying replaces it in place.
+const LINKS_SECTION_HEADING = 'Related guides';
+const LINKS_KEYS = { question: 'heading', answer: 'body' };
+// Its own marker name, so it can never be mistaken for (or replaced by) the FAQ adapter's managed region on a page that has both.
+const LINKS_MARKERS = { start: '/* SEOAI:INTERNALLINKS:START */', end: '/* SEOAI:INTERNALLINKS:END */' };
+const CLOSING_SECTION = /\{\s*["']?heading["']?\s*:\s*["'](?:sources?|references?)["']/gi;
+
+/** Pure. The array range to splice into: the whole `sections` interior, or only what precedes a final Sources/References section. */
+export function linksSectionRange(content, sectionsRange) {
+  const interior = content.slice(sectionsRange.start, sectionsRange.end);
+  let last = null; let m; CLOSING_SECTION.lastIndex = 0;
+  while ((m = CLOSING_SECTION.exec(interior))) last = m;
+  if (!last) return sectionsRange;
+  const open = sectionsRange.start + last.index;
+  const close = scanBalanced(content, open + 1, '{', '}');
+  if (close === -1 || content.slice(close + 1, sectionsRange.end).replace(/[\s,]/g, '') !== '') return sectionsRange; // not the last element: append at the end instead
+  const before = content.slice(sectionsRange.start, open).replace(/\s+$/, '');
+  return { start: sectionsRange.start, end: sectionsRange.start + before.length };
+}
+
+const clean = (v) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '');
+const mdSafeAnchor = (v) => clean(v).replace(/[\[\]]/g, '');
+
+/** Pure. Markdown list for the suggestions not already linked from the file; { ok:false } when nothing is left to add. */
+export function buildRelatedGuidesBody(suggestions, fileContent) {
+  const have = (url) => new RegExp(`\\]\\(\\s*${String(url).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*[)\\s"]`, 'i').test(fileContent) || new RegExp(`href=["'{]\\s*${String(url).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i').test(fileContent);
+  const seen = new Set(); const lines = [];
+  for (const sg of suggestions || []) {
+    const url = clean(sg?.targetUrl); const anchor = mdSafeAnchor(sg?.anchorText);
+    if (!url || !anchor || /\s/.test(url) || !/^(https?:\/\/|\/)/.test(url) || seen.has(url.toLowerCase())) continue;
+    seen.add(url.toLowerCase());
+    if (have(url)) continue;
+    lines.push(`- [${anchor}](${url})`);
+  }
+  return lines.length ? { ok: true, body: lines.join('\n'), count: lines.length } : { ok: false };
+}
+
+async function computeLinksChange(site, draft, fetchFile, beforeRef) {
+  const page = draft.content?.page || draft.input?.page;
+  if (!page) return { ok: false, reason: 'draft-not-ready', error: 'Draft has no page URL' };
+  const filePath = resolveFile(site, page);
+  if (!filePath) return { ok: false, reason: 'no-file-mapping', error: `No url_file_map file mapping for ${page}` };
+  const file = await fetchFile(site, filePath, beforeRef);
+  if (!file) return { ok: false, reason: 'file-not-found', error: `${filePath} does not exist on branch "${beforeRef}".` };
+  const { range: objRange, error: objError } = findPageDataObjectRange(file.content);
+  if (!objRange) return { ok: false, reason: 'no-insertion-marker', error: `${filePath}: ${objError}` };
+  const sections = findArrayFieldRange(file.content, objRange, 'sections');
+  if (!sections) return { ok: false, reason: 'no-insertion-marker', error: `${filePath}'s data object has no "sections" array for the related-guides section to be written into.` };
+  const built = buildRelatedGuidesBody(draft.content?.suggestions, file.content.replace(/\/\* SEOAI:INTERNALLINKS:START \*\/[\s\S]*?\/\* SEOAI:INTERNALLINKS:END \*\//, ''));
+  if (!built.ok) return { ok: false, reason: 'already-linked', error: 'This page already links to every suggested target, so nothing was added.' };
+  const range = linksSectionRange(file.content, sections);
+  const item = { question: LINKS_SECTION_HEADING, answer: built.body };
+  const newContent = spliceMarkedArray(file.content, range, [item], 'js-export-array', LINKS_KEYS, LINKS_MARKERS);
+  return {
+    ok: true, filePath, oldContent: file.content, newContent,
+    changedRegions: [{ field: 'sections', markerName: 'AI-managed', before: '(previously AI-added section)', after: `${LINKS_SECTION_HEADING}: ${built.count} link(s)` }],
+  };
+}
+
+/**
+ * Whether internal links for this page go through this adapter: only when the marker route CANNOT work (the page's root is one self-closing template call) AND the page's data
+ * object has a `sections` array to write into. Pages that take markers keep taking markers. Never throws: null/false means "use the normal route".
+ */
+export async function canHandleInternalLinks(site, page, fetchFile = getFileContent, ref = baseBranch(site)) {
+  try {
+    const filePath = resolveFile(site, page);
+    if (!filePath || !isJsxFile(filePath)) return false;
+    const file = await fetchFile(site, filePath, ref);
+    if (!file?.content) return false;
+    if (detectInsertionPoint(file.content, filePath).reason !== 'self-closing-root-no-body') return false;
+    const { range } = findPageDataObjectRange(file.content);
+    return Boolean(range && findArrayFieldRange(file.content, range, 'sections'));
+  } catch { return false; }
+}
+
+// ---- EXPANDED CONTENT into the page's own data object --------------------------------------------------------------------------------------------------------------------
+// expand-content drafts are `{ heading, body }` sections. A page that is one self-closing template call has no JSX body to hold them, but its data object already has a list
+// of sections the template renders in the site's own style, so the draft goes there: no template change, no new markup, nothing hand-written touched.
+//   default            -> `sections: [{ heading, body }]` (Admizz GeneratedBlogPost; the body is the post's own Markdown)
+//   explicit per page  -> url_file_map adapters['expand-content'] = { "id": "page-data-object", "field": "extraSections",
+//                          "itemKeys": { "heading": "title", "body": "intro" }, "idKey": "id", "paragraphs": false,
+//                          "dataFile": "src/data/cities/birgunj.ts", "exportName": "birgunjData" /* only when the object is exported from a data module */ }   (Admizz NepalVariantTemplate renders `extraSections` through its own GuideBlock)
+// `paragraphs` says whether the template splits the body on blank lines into separate paragraphs. Absent/false = it prints the body in ONE paragraph, so the blank lines
+// are collapsed to a single space rather than shipping text that renders run together. `sections` (Markdown) always keeps its paragraph breaks.
+// The explicit form is opt-in per page, like every other mode here: whether a template renders that field is a fact about the template, so it is never inferred.
+// The AI-managed region has its own marker, sits ABOVE a managed "Related guides" section and any closing Sources/References section, and re-applying replaces it in place.
+const EXPAND_MARKERS = { start: '/* SEOAI:EXPAND:START */', end: '/* SEOAI:EXPAND:END */' };
+const FIELD_RE = /^[A-Za-z_$][\w$]*$/;
+const HTML_TAG = /<\/?[a-z][^>]*>/i;
+
+/** Pure. Validates the per-page config; the default is the `sections` route. */
+export function readExpandConfig(config) {
+  const field = config?.field === undefined ? 'sections' : config.field;
+  const keys = config?.itemKeys === undefined ? { heading: 'heading', body: 'body' } : config.itemKeys;
+  const idKey = config?.idKey === undefined ? null : config.idKey;
+  if (typeof field !== 'string' || !FIELD_RE.test(field)) return { ok: false, error: '"field" must be a plain property name, e.g. "extraSections".' };
+  if (!keys || !FIELD_RE.test(keys.heading || '') || !FIELD_RE.test(keys.body || '') || keys.heading === keys.body) return { ok: false, error: '"itemKeys" must name two different properties, e.g. { "heading": "title", "body": "intro" }.' };
+  if (idKey !== null && (typeof idKey !== 'string' || !FIELD_RE.test(idKey) || idKey === keys.heading || idKey === keys.body)) return { ok: false, error: '"idKey" must be a third plain property name, e.g. "id".' };
+  if (config?.paragraphs !== undefined && typeof config.paragraphs !== 'boolean') return { ok: false, error: '"paragraphs" must be true or false.' };
+  // Opt-in, like the FAQ route's dataFile mode: the page's content object is exported from a data module (Admizz's city pages) instead of declared in the page file.
+  let dataFile = null; let exportName = null;
+  if (config?.dataFile !== undefined) {
+    const d = readDataFileConfig({ dataFile: config.dataFile, exportName: config.exportName });
+    if (!d.ok) return { ok: false, error: d.error };
+    dataFile = d.dataFile; exportName = d.exportName;
+  }
+  return { ok: true, field, keys, idKey, keepParagraphs: field === 'sections' || config?.paragraphs === true, dataFile, exportName };
+}
+
+/** Pure. { ok, items } from a draft's sections, or { ok:false, error }. Plain text / light Markdown only: HTML and tables have no representation in these fields. */
+export function expandItemsFromDraft(sections, { idKey = null, keepParagraphs = true } = {}) {
+  const list = Array.isArray(sections) ? sections : [];
+  const items = []; const seen = new Set();
+  for (const sec of list) {
+    const heading = clean(sec?.heading); let body = typeof sec?.body === 'string' ? sec.body.replace(/\r\n/g, '\n').trim() : '';
+    if (!keepParagraphs) body = body.replace(/\s*\n+\s*/g, ' ');
+    if (!heading || !body) continue;
+    if (sec.table) return { ok: false, error: `Section "${heading}" carries a table, which the page's data object cannot hold; the draft was not applied.` };
+    if (HTML_TAG.test(heading) || HTML_TAG.test(body)) return { ok: false, error: `Section "${heading}" contains HTML; this route writes plain text or Markdown only, so the draft was not applied.` };
+    const key = heading.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const item = { question: heading, answer: body };
+    if (idKey) item.extra = { [idKey]: `${heading.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'section'}` };
+    items.push(item);
+  }
+  return items.length ? { ok: true, items } : { ok: false, error: 'The draft has no usable section (each needs a heading and a body).' };
+}
+
+/** Pure. The exported `const <exportName> = {...}` object of a data module. */
+export function findExportedObjectRange(content, { exportName, dataFile }) {
+  const decl = new RegExp(`const\\s+${exportName}\\s*(?::\\s*[\\w.<>[\\], ]+)?\\s*=\\s*\\{`).exec(content);
+  if (!decl) return { range: null, error: `no "const ${exportName} = {...}" declaration in ${dataFile}.` };
+  const braceStart = decl.index + decl[0].length - 1;
+  const end = scanBalanced(content, braceStart + 1, '{', '}');
+  return end === -1 ? { range: null, error: `could not find the closing brace of ${exportName}.` } : { range: { start: braceStart, end }, error: null };
+}
+
+/** Pure. `field: []` appended as the object's last property, comma-safe, so the managed region can then be spliced in with the same marker every later apply replaces. */
+export function addEmptyArrayField(content, objRange, field) {
+  const interior = content.slice(objRange.start + 1, objRange.end);
+  const trimmed = interior.replace(/\s+$/, '');
+  const at = objRange.start + 1 + trimmed.length;
+  return `${content.slice(0, at)}${trimmed.length && !trimmed.endsWith(',') ? ',' : ''}\n    ${field}: [],${content.slice(at)}`;
+}
+
+/** Pure. Where the expanded region goes inside `sections`: before a managed Related guides section and before a closing Sources/References section. */
+export function expandSectionRange(content, sectionsRange) {
+  const r = linksSectionRange(content, sectionsRange);
+  const interior = content.slice(r.start, r.end);
+  const at = interior.indexOf(LINKS_MARKERS.start);
+  if (at < 0) return r;
+  const before = interior.slice(0, at).replace(/\s+$/, '');
+  return { start: r.start, end: r.start + before.length };
+}
+
+async function computeExpandChange(site, draft, fetchFile, beforeRef) {
+  const page = draft.content?.page || draft.input?.page;
+  if (!page) return { ok: false, reason: 'draft-not-ready', error: 'Draft has no page URL' };
+  const cfg = readExpandConfig(resolveAdapter(site, page, 'expand-content'));
+  if (!cfg.ok) return { ok: false, reason: 'invalid-config', error: cfg.error };
+  const filePath = cfg.dataFile || resolveFile(site, page);
+  if (!filePath) return { ok: false, reason: 'no-file-mapping', error: `No url_file_map file mapping for ${page}` };
+  const built = expandItemsFromDraft(draft.content?.sections, { idKey: cfg.idKey, keepParagraphs: cfg.keepParagraphs });
+  if (!built.ok) return { ok: false, reason: 'draft-not-ready', error: built.error };
+  const file = await fetchFile(site, filePath, beforeRef);
+  if (!file) return { ok: false, reason: 'file-not-found', error: `${filePath} does not exist on branch "${beforeRef}".` };
+  const { range: objRange, error: objError } = cfg.dataFile ? findExportedObjectRange(file.content, cfg) : findPageDataObjectRange(file.content);
+  if (!objRange) return { ok: false, reason: 'no-insertion-marker', error: `${filePath}: ${objError}` };
+  const locate = (text) => (cfg.dataFile ? findExportedObjectRange(text, cfg).range : findPageDataObjectRange(text).range);
+  const arrayRange = findArrayFieldRange(file.content, objRange, cfg.field);
+  const keys = { question: cfg.keys.heading, answer: cfg.keys.body };
+  let newContent;
+  if (arrayRange) {
+    newContent = spliceMarkedArray(file.content, cfg.field === 'sections' ? expandSectionRange(file.content, arrayRange) : arrayRange, built.items, 'js-export-array', keys, EXPAND_MARKERS);
+  } else if (cfg.field !== 'sections') {
+    // The template is declared (by config) to render this field; the page's object just does not carry it yet. Adding the property is a data edit, not a template change.
+    const withField = addEmptyArrayField(file.content, objRange, cfg.field);
+    const created = findArrayFieldRange(withField, locate(withField), cfg.field);
+    newContent = spliceMarkedArray(withField, created, built.items, 'js-export-array', keys, EXPAND_MARKERS);
+  } else {
+    return { ok: false, reason: 'no-insertion-marker', error: `${filePath}'s data object has no "sections" array for the expanded content to be written into.` };
+  }
+  return {
+    ok: true, filePath, oldContent: file.content, newContent,
+    changedRegions: [{ field: cfg.field, markerName: 'AI-managed', before: '(previously AI-added sections)', after: built.items.map((i) => i.question).join(' | ') }],
+  };
+}
+
+/**
+ * Whether expanded content for this page goes through this adapter by default: same condition as internal links (the marker route cannot work because the page is one
+ * self-closing template call, and the data object has a `sections` array). An explicit adapters['expand-content'] config bypasses this and is resolved by the caller.
+ */
+export const canHandleExpandContent = (...args) => canHandleInternalLinks(...args);
+
 export async function computeChange(site, draft, fetchFile = getFileContent, beforeRef = baseBranch(site)) {
+  if (draft.action_type === 'expand-content') return computeExpandChange(site, draft, fetchFile, beforeRef);
+  if (draft.action_type === 'internal-links') return computeLinksChange(site, draft, fetchFile, beforeRef);
   if (draft.action_type !== 'faq') {
-    return { ok: false, reason: 'invalid-config', error: `page-data-object does not support action type "${draft.action_type}" — only "faq" has an equivalent in a page's own data object.` };
+    return { ok: false, reason: 'invalid-config', error: `page-data-object does not support action type "${draft.action_type}" — only "faq", "internal-links" and "expand-content" have an equivalent in a page's own data object.` };
   }
 
   const page = draft.content?.page || draft.input?.page;
@@ -211,13 +418,13 @@ export async function apply(site, draft) {
 
 export async function mergeToStage(site, draft) {
   const page = draft.content?.page || draft.input?.page;
-  const filePath = targetFilePath(site, page);
+  const filePath = targetFilePath(site, page, draft.action_type);
   return openPrWithSnapshot(site, draft, filePath);
 }
 
 export async function rollback(site, draft) {
   const page = draft.content?.page || draft.input?.page;
-  const filePath = targetFilePath(site, page);
+  const filePath = targetFilePath(site, page, draft.action_type);
   return rollbackFromSnapshot(site, draft, filePath);
 }
 

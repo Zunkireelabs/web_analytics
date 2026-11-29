@@ -401,7 +401,7 @@ function lastFooterIndex(body) {
   return -1;
 }
 function hasFrontMatterLayout(fileContent) {
-  const fm = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(fileContent);
+  const fm = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(fileContent);
   return !!fm && /^layout:\s*\S/m.test(fm[1]);
 }
 
@@ -430,7 +430,7 @@ function detectLayoutFragmentContainer(fileContent, { minText = MIN_CONTAINER_TE
   if (!hasFrontMatterLayout(fileContent) || hasFullDocumentWrapper(fileContent)) {
     return { ok: false, reason: 'not-a-layout-fragment', error: 'This file has no front-matter `layout:` reference, or it wraps its own full <html> document — not a layout-slotted content fragment.' };
   }
-  const frontMatterMatch = /^---\r?\n[\s\S]*?\r?\n---\r?\n/.exec(fileContent);
+  const frontMatterMatch = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(fileContent);
   const bodyStart = frontMatterMatch ? frontMatterMatch[0].length : 0;
   const body = stripMarkerComments(fileContent.slice(bodyStart));
   // The fragment carries its own footer (a page that includes `_footer.njk` itself): the end of the file is BELOW that footer, so a visible block
@@ -502,7 +502,11 @@ function detectAstroPrebuiltBody(fileContent, filePath) {
 // "unsupported framework" wall. Only a file that fails EVERY real detector
 // returns `{ok: false}` — genuinely no safe structural answer exists yet,
 // not merely "this extension isn't on a list."
-export function detectInsertionPoint(fileContent, filePath) {
+//
+// `opts.layoutSlotsContent` is set ONLY by a caller that has read the page's declared layout and seen it output the page body (layout-slot.js): the body is then a real
+// slot of the existing design, so an EMPTY body (a page whose whole content is front-matter data the layout renders) is a valid place for a marker, with no template change.
+export function detectInsertionPoint(fileContent, filePath, opts = {}) {
+  const fragmentMinText = opts.layoutSlotsContent ? 0 : MIN_CONTAINER_TEXT;
   const attempts = [];
 
   if (isJsxFile(filePath)) attempts.push(() => detectJsxContainer(fileContent));
@@ -516,7 +520,7 @@ export function detectInsertionPoint(fileContent, filePath) {
     // fragment with no <main>/<article> of its own has nothing further in
     // its OWN file at all, so EOF here is genuinely safe (see
     // detectLayoutFragmentContainer's comment).
-    attempts.push(() => detectLayoutFragmentContainer(fileContent));
+    attempts.push(() => detectLayoutFragmentContainer(fileContent, { minText: fragmentMinText }));
     attempts.push(() => detectBeforeFooterContainer(fileContent));   // last resort: only reached when everything above failed
     attempts.push(() => detectAstroPrebuiltBody(fileContent, filePath));   // last resort for an Astro page whose <main> only renders a prebuilt body
   }
@@ -570,7 +574,7 @@ export function detectInsertionPoint(fileContent, filePath) {
 // in THIS file, that's reported honestly (`trusted-*-not-found`) so the
 // caller falls back to full independent detection rather than inserting in
 // the wrong place.
-export function detectWithTrustedContainer(fileContent, filePath, fileKind, containerDescription) {
+export function detectWithTrustedContainer(fileContent, filePath, fileKind, containerDescription, opts = {}) {
   if (fileKind === 'jsx') {
     const tagMatch = /^<([A-Za-z][\w.-]*)>$/.exec(containerDescription || '');
     if (!tagMatch) return { ok: false, reason: 'trusted-strategy-not-applicable', error: 'No trusted tag name to anchor to for this JSX strategy.' };
@@ -580,7 +584,7 @@ export function detectWithTrustedContainer(fileContent, filePath, fileKind, cont
     return detectMarkdownContainer(fileContent, { minText: 1 });
   }
   if (fileKind === 'html-fragment') {
-    return detectLayoutFragmentContainer(fileContent, { minText: 1 });
+    return detectLayoutFragmentContainer(fileContent, { minText: opts.layoutSlotsContent ? 0 : 1 });
   }
   if (fileKind === 'html-before-footer') {
     return detectBeforeFooterContainer(fileContent, { minText: 1 });

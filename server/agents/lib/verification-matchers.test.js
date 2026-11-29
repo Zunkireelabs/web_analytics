@@ -78,3 +78,20 @@ describe('meta-title: whole title and whole description, after normalisation', (
     assert.equal(matchMetaTags('x', {}).present, null);
   });
 });
+
+describe('links inside a JSX string (dangerouslySetInnerHTML), the way Next.js pages receive the block', () => {
+  const tsx = 'export default function P() { return (<div>{/* SEOAI:INTERNALLINKS:START */}<ul dangerouslySetInnerHTML={{ __html: "\\n  <li><a href=\\"https://zennly.io/nepal/\\" class=\\"underline\\">Nepal</a></li>\\n  <li><a href=\\"/businesses\\">booking and operations software</a></li>" }} />{/* SEOAI:INTERNALLINKS:END */}</div>); }';
+  const expected = { origin: 'https://zennly.io', links: [{ href: 'https://zennly.io/nepal/', anchor: 'Nepal' }, { href: 'https://zennly.io/businesses', anchor: "booking and operations software" }] };
+  test('finds both links through the escaped quotes', () => {
+    const r = matchLinksPresent(tsx, expected);
+    assert.equal(r.present, true);
+    assert.equal(r.evidence.found, 2);
+  });
+  test('still needs the right target AND anchor: a wrong anchor is not a hit', () => {
+    const r = matchLinksPresent(tsx, { origin: 'https://zennly.io', links: [{ href: 'https://zennly.io/nepal/', anchor: 'Pokhara' }] });
+    assert.equal(r.present, false);
+  });
+  test('a plain HTML file is read exactly as before', () => {
+    assert.equal(matchLinksPresent('<p><a href="/nepal/">Nepal</a></p>', { origin: 'https://zennly.io', links: [{ href: 'https://zennly.io/nepal/', anchor: 'Nepal' }] }).present, true);
+  });
+});

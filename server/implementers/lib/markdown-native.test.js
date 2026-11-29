@@ -162,3 +162,26 @@ test('a captured template stands in only for the two "no sibling convention" ref
   assert2.equal(canUseCapturedTemplateInstead('no-markdown-faq-convention', false), false);
   for (const r of ['page-has-own-faq', 'empty', 'no-markdown-table-convention', 'unsupported']) assert2.equal(canUseCapturedTemplateInstead(r, true), false, r);
 });
+
+describe('planMarkdownTitleField with a person-configured title key', async () => {
+  const { planMarkdownTitleField } = await import('./markdown-native.js');
+  const { ensureMarkers } = await import('./marker-merge.js');
+  const post = '---\ntemplateEngineOverride: "njk, md"\ntitle: "Was ist Orca? Die Orchestrierungsschicht erklärt"\ndescription: "d"\n---\n\nBody';
+  test('the configured key is ADDED (seeded with the current title) when the post lacks it, so the marker has a line to land on', () => {
+    const plan = planMarkdownTitleField(post, [], { title: 'seoTitle' });
+    assert.equal(plan.ok, true); assert.equal(plan.changed, true);
+    assert.match(plan.content, /^title: "Was ist Orca\? Die Orchestrierungsschicht erklärt"$/m);
+    assert.match(plan.content, /^seoTitle: "Was ist Orca\? Die Orchestrierungsschicht erklärt"$/m);
+    const r = ensureMarkers(plan.content, { title: 'TITLE' }, 'src/de-ch/blog/x.md', { lineKeys: plan.lineKeys });
+    assert.deepEqual(r.inserted, ['TITLE']); assert.match(r.content, /^seoTitle: .*# SEOAI:TITLE/m); assert.ok(!/^title: .*SEOAI/m.test(r.content), 'the visible headline is never marked');
+  });
+  test('a post that already has the key, or a configured key of "title" itself, is left exactly as it was', () => {
+    const has = post.replace('description: "d"', 'description: "d"\nseoTitle: "Existing"');
+    assert.equal(planMarkdownTitleField(has, [], { title: 'seoTitle' }).changed, false);
+    assert.equal(planMarkdownTitleField(post, [], { title: 'title' }).changed, false);
+  });
+  test('quotes in the current title are escaped, not broken', () => {
+    const q = '---\ntitle: \'Der "Weg" zur KI\'\n---\nBody';
+    assert.match(planMarkdownTitleField(q, [], { title: 'seoTitle' }).content, /^seoTitle: "Der \\"Weg\\" zur KI"$/m);
+  });
+});

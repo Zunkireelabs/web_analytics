@@ -1,6 +1,7 @@
 import OpenAI from 'openai';
 import { buildExtractionPrompt, parseExtractionResponse } from './extraction-prompt.js';
 import { domainsFromUrls } from './citations.js';
+import { recordUsage } from '../../../store/llm-usage.js';
 
 // Dedicated OpenAI client for the AI Recommendation Agent's real prompt
 // probes — deliberately NOT routed through server/llm.js's callLLM().
@@ -109,6 +110,7 @@ export async function ask(prompt, { country = null } = {}) {
   if (webSearchEnabled()) {
     try {
       const res = await client.responses.create(request.responses);
+      recordUsage({ provider: 'openai', model: `${MODEL}+web-search`, usage: res?.usage });
       const raw = textFromResponse(res);
       if (raw) {
         const { citedUrls, sourceUrls } = citationsFromResponse(res);
@@ -120,6 +122,7 @@ export async function ask(prompt, { country = null } = {}) {
     }
   }
   const res = await client.chat.completions.create(request.chat);
+  recordUsage({ provider: 'openai', model: MODEL, usage: res?.usage });
   return { raw: res.choices[0]?.message?.content?.trim() || '', model: MODEL };
 }
 

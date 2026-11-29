@@ -196,7 +196,7 @@ export async function resolveTargetAndBody(site, draft, repoDeps = {}) {
     // draft that already carries an image (an Insights post's Pexels photo under
     // `featuredImage: 'insights-only'`) keeps it: the cover is for posts without one.
     const cover = content.featuredImage ? null : buildGradientCover(site, { slug: filePath.split('/').pop().replace(/\.[^.]+$/, '') });
-    const boBody = renderBlogOutlineBody(cover ? { ...content, featuredImage: cover.featuredImage } : content, site, { faqTemplate, permalink, layout, fieldNames: contract.fieldNames, frontMatterDefaults: { ...(contract.siblingConstants || {}), ...(frontMatterDefaultsFor(site, 'blog-outline') || {}) }, sourcesInFrontMatter: Boolean(contract.declaresSources), bodyStyle: contract.bodyStyle || null });
+    const boBody = renderBlogOutlineBody(cover ? { ...content, featuredImage: cover.featuredImage } : content, site, { faqTemplate, permalink, layout, fieldNames: contract.fieldNames, allowedCategories: contract.categoryValues, frontMatterDefaults: { ...(contract.siblingConstants || {}), ...(frontMatterDefaultsFor(site, 'blog-outline') || {}) }, sourcesInFrontMatter: Boolean(contract.declaresSources), bodyStyle: contract.bodyStyle || null });
     const boIncomplete = incompleteFrontMatter(boBody, contract, 'blog-outline');
     if (boIncomplete) return boIncomplete;
     return {

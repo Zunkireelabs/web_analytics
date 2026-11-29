@@ -238,8 +238,23 @@ export async function loadSiblingMarkdown(site, filePath, { getRepoTree, getFile
 //  - otherwise refuse: changing the visible headline is not a meta fix.
 // Any `# SEOAI:TITLE` marker sitting on `title:` is removed so it can never be written there again.
 export function planMarkdownTitleField(fileContent, siblingTexts = [], configuredLineKeys = null) {
-  if (configuredLineKeys?.title) return { ok: true, content: fileContent, lineKeys: configuredLineKeys, changed: false };
   const src = String(fileContent || '');
+  if (configuredLineKeys?.title) {
+    // A person decided where the title fix goes (e.g. `seoTitle`). A post that does not declare that key yet gets it added, seeded with the post's current title, so the
+    // visible headline is never touched and the fix has a field to land in. (Zunkiree's /de/ and /de-ch/ posts: the pattern says seoTitle, the posts had none, so every
+    // title fix was refused as "no-front-matter".)
+    const key = String(configuredLineKeys.title).replace(/[^\w-]/g, '');
+    const fmc = /^---\r?\n([\s\S]*?)\r?\n---/.exec(src);
+    if (key && key !== 'title' && fmc && !new RegExp(`^${key}\\s*:`, 'm').test(fmc[1])) {
+      const titleLine = /^title:[ \t]*(.*?)(\r?)$/m.exec(fmc[1]);
+      if (titleLine) {
+        const value = titleLine[1].trim().replace(/[ \t]+#[ \t]*SEOAI:TITLE[ \t]*$/, '').replace(/^(["'])(.*)\1$/, '$2').replace(/"/g, '\\"');
+        const block = fmc[1].replace(titleLine[0], `${titleLine[0]}\n${key}: "${value}"`);
+        return { ok: true, content: src.replace(fmc[0], `---\n${block}\n---`), lineKeys: configuredLineKeys, changed: true };
+      }
+    }
+    return { ok: true, content: fileContent, lineKeys: configuredLineKeys, changed: false };
+  }
   const fm = /^---\n([\s\S]*?)\n---/.exec(src);
   if (!fm) return { ok: true, content: src, lineKeys: configuredLineKeys, changed: false }; // no front matter: not this case
   const block = fm[1];

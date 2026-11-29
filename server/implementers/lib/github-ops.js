@@ -1,7 +1,7 @@
 import { validatePageDesignIntegrity } from './page-design-integrity-gate.js';
 import {
   getBranchSha, createBranch, commitFilesAtomic, createCommitObject, updateRef, getCommitMessage,
-  openPullRequest, retargetPullRequest, listOpenPullRequestsForBranch, defaultBranchName, prTargetBranchName, mergeBranchFromBase, getFileContent,
+  openPullRequest, retargetPullRequest, listOpenPullRequestsForBranch, pullRequestHasHumanActivity, listCommitSubjectsAheadOfBase, defaultBranchName, prTargetBranchName, mergeBranchFromBase, getFileContent,
   beginFileOverlay, endFileOverlay, recordFileOverlayWrites, compareCommits,
 } from '../../github/client.js';
 import { safeMessage } from '../../lib/errors.js';
@@ -322,14 +322,24 @@ async function planBatchCommit(site, branchName, currentTipSha, newEntries) {
   if (!trueBase || currentTipSha === trueBase) return defaultPlan; // first commit of the day — nothing to squash
 
   const openPrs = await listOpenPullRequestsForBranch(site, branchName).catch(() => null);
-  if (openPrs === null || openPrs.length > 0) return defaultPlan; // a PR is open, or we couldn't tell — never rewrite
+  if (openPrs === null) return defaultPlan; // we couldn't tell whether a PR is open — never rewrite on doubt
+  // A PR being open is NOT a reason to leave a trail of commits (owner's rule: one commit per client per day, however many runs). It is a reason to be careful only when a person has
+  // already reviewed or commented, because rewriting would orphan their comments. An untouched PR just updates to the one rewritten commit. Not knowing counts as touched.
+  if (openPrs.length > 0) {
+    const touched = await Promise.all(openPrs.map((pr) => pullRequestHasHumanActivity(site, pr.number).then(Boolean).catch(() => true)));
+    if (touched.some(Boolean)) return defaultPlan;
+  }
 
   const prefix = 'Action Center: batch — ';
   const priorMessage = await getCommitMessage(site, currentTipSha).catch(() => null);
   if (priorMessage == null || !priorMessage.startsWith(prefix)) return defaultPlan; // not our own commit — refuse to guess
 
-  const priorEntries = priorMessage.slice(prefix.length).split('; ').filter(Boolean);
-  return { parentSha: trueBase, message: buildBatchCommitMessage([...priorEntries, ...newEntries]), forced: true };
+  // Every commit already stacked on the branch is folded in with all its entries (a branch that already holds several runs' commits keeps every draft's reference).
+  const subjects = await listCommitSubjectsAheadOfBase(site, branchName, { base: baseBranch(site) }).catch(() => null);
+  if (Array.isArray(subjects) && subjects.length > 1 && !subjects.every((s) => s.startsWith(prefix))) return defaultPlan; // a commit that is not ours is in the stack: refuse to absorb it
+  const sources = Array.isArray(subjects) && subjects.length > 1 ? subjects : [priorMessage];
+  const priorEntries = sources.flatMap((m) => m.slice(prefix.length).split('; ')).filter(Boolean);
+  return { parentSha: trueBase, message: buildBatchCommitMessage([...new Set(priorEntries), ...newEntries]), forced: true };
 }
 
 // Builds and pushes the ONE commit accumulated since beginBatchPush as ONE

@@ -139,6 +139,13 @@ export const api = {
     workspaces: () => req('/platform/workspaces'),
     // Every client's day: the closed record, what is blocked and why, who merged what, and the alerts (platform admins only).
     deliveryStatus: () => req('/platform/delivery/status'),
+    // AI usage per project against its allowance; set an allowance; start a fresh count (platform admins only).
+    usage: (month) => req(`/platform/usage${month ? `?month=${encodeURIComponent(month)}` : ''}`),
+    saveUsageLimit: (siteId, body) => req(`/platform/usage/${encodeURIComponent(siteId)}/limit`, { method: 'PUT', body: JSON.stringify(body) }),
+    resetUsage: (siteId) => req(`/platform/usage/${encodeURIComponent(siteId)}/reset`, { method: 'POST' }),
+    // What the system learned from its failures and waits on a person for; approve or reject one (platform admins only).
+    learnedRules: () => req('/platform/learned-rules'),
+    decideLearnedRule: (id, decision) => req(`/platform/learned-rules/${encodeURIComponent(id)}/${decision}`, { method: 'POST' }),
     // Agent instances, read only: one row per project, and one project's counts and statuses (never its content).
     instances: () => req('/platform/instances'),
     // AI crawler visits for every client, side by side (platform admins only).

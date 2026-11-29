@@ -377,6 +377,15 @@ const RULES = [
     policy: RETRY_POLICY.ALREADY_RESOLVED,
     summary: 'Another change already fixed this — there is nothing left to apply.',
   },
+  {
+    // "Already on staging: ..." (a stage-branch client whose staging site already carries the fix; it reaches live when staging is
+    // promoted) and "This page already links to every suggested target, so nothing was added." Both are answers, not failures: the
+    // work is done, so they must not wear the "blocked / agent logic is wrong" label or be retried.
+    match: (r) => /^already on stag(e|ing)\b/i.test(r) || /already links to every suggested target/i.test(r) || /nothing was added/i.test(r) && /already links/i.test(r),
+    failureClass: null,
+    policy: RETRY_POLICY.ALREADY_RESOLVED,
+    summary: 'This is already done (on staging, or the page already has everything suggested), so there is nothing to add.',
+  },
 
   // ---- Waiting on a human ----------------------------------------------
   {
@@ -558,6 +567,29 @@ const RULES = [
   },
 ];
 
+// The shape of a failure reason: file paths, URLs and numbers replaced, so "the same failure on a different page" is one shape.
+// lib/failure-triage.js learns a rule per shape (with the Claude worker) and hands the trusted ones here with setLearnedRules.
+export function failureShape(reason) {
+  return String(reason || '')
+    .replace(/\bhttps?:\/\/\S+/gi, '<url>')
+    .replace(/[\w.-]*\/[\w./-]+/g, '<path>')
+    .replace(/\d+/g, '#')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160);
+}
+
+// Trusted learned rules, [{ shape, policy, summary }]. Consulted only AFTER every written rule has failed to match, and only
+// for policies that cannot hide a real problem (retry / needs_human); 'already_resolved' is applied only once a person approves it.
+const LEARNED_POLICIES = new Set([RETRY_POLICY.RETRY, RETRY_POLICY.NEEDS_HUMAN, RETRY_POLICY.ALREADY_RESOLVED]);
+let learnedRules = new Map();
+export function setLearnedRules(rules) {
+  learnedRules = new Map();
+  for (const r of Array.isArray(rules) ? rules : []) {
+    if (r && r.shape && LEARNED_POLICIES.has(r.policy)) learnedRules.set(r.shape, r);
+  }
+}
+
 // reason -> { failureClass, retryPolicy, summary }.
 //
 // An unrecognized reason is ITEM_DEFECT, matching classifyFailure's
@@ -576,6 +608,15 @@ export function classifyAbandonReason(reason, { legacy = false } = {}) {
     if (rule.match(text)) {
       return { failureClass: rule.failureClass, retryPolicy: rule.policy, summary: rule.summary, recognised: true };
     }
+  }
+  const learned = learnedRules.get(failureShape(text));
+  if (learned) {
+    return {
+      failureClass: learned.policy === RETRY_POLICY.NEEDS_HUMAN ? FAILURE_CLASS.INVALID_INPUT : null,
+      retryPolicy: learned.policy,
+      summary: learned.summary || 'The system has seen this failure before and knows how to handle it.',
+      recognised: true,
+    };
   }
   // `recognised: false` says out loud that NO rule matched. The policy stays ITEM_DEFECT so the per-item cap still converges
   // (an unknown failure must not retry forever), but ITEM_DEFECT here means "stop retrying", NOT "we proved the content is

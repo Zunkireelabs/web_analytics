@@ -452,3 +452,27 @@ describe('deriveNewContentContract — a required cover no post shows in minimal
     assert.equal((await deriveNewContentContract(SITE, dir, depsFor(files))).siblingConstants.cover, undefined);
   });
 });
+
+// 2026-11-29, Superrank PR #20: a generated post put a photo URL into `cover` (the site's card-artwork OBJECT) and a model-chosen "Insights" category, and the Astro
+// content schema stopped the build.
+describe('an object-valued field is never an image field, and a draft category must be one the site uses', () => {
+  const post = (extra = '') => `---\ntitle: "A"\nexcerpt: "B"\ndate: 2026-10-19\nauthor: sara-novak\ncategory: AEO Know-How\ncover:\n  kind: pills\n  heading: "H"\n${extra}---\nBody\n`;
+  const files = {
+    'src/content.config.ts': 'export const collections = {};',
+    'src/content/blog/a.md': post(), 'src/content/blog/b.md': post(), 'src/content/blog/c.md': post().replace('AEO Know-How', 'Thought Leadership'),
+  };
+  const site = { id: 1, repo_owner: 'o', repo_name: 'r', repo_default_branch: 'main' };
+  test('`cover:` holding a nested block is not chosen as the featured-image field', async () => {
+    const c = await deriveNewContentContract(site, { dir: 'src/content/blog', extension: '.md' }, depsFor(files));
+    assert.notEqual(c.fieldNames.featuredImage, 'cover');
+  });
+  test('a scalar `image:` field is still found when no object field competes', async () => {
+    const f = { ...files, 'src/content/blog/a.md': post().replace(/cover:[\s\S]*?\n---/, 'image: "x.jpg"\n---'), 'src/content/blog/b.md': post().replace(/cover:[\s\S]*?\n---/, 'image: "y.jpg"\n---'), 'src/content/blog/c.md': post().replace(/cover:[\s\S]*?\n---/, 'image: "z.jpg"\n---') };
+    const c = await deriveNewContentContract(site, { dir: 'src/content/blog', extension: '.md' }, depsFor(f));
+    assert.equal(c.fieldNames.featuredImage, 'image');
+  });
+  test('the categories the site\'s posts use are reported', async () => {
+    const c = await deriveNewContentContract(site, { dir: 'src/content/blog', extension: '.md' }, depsFor(files));
+    assert.deepEqual([...c.categoryValues].sort(), ['AEO Know-How', 'Thought Leadership']);
+  });
+});
