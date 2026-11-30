@@ -11,8 +11,8 @@ import { statePill, ringOf, cardRows, formatTokens, monthLabel, emptyNote, parse
 // routes (/platform/usage/...), which audit each change.
 const ACTIONS = [
   { value: 'warn', label: 'Warn only (default)', live: true },
-  { value: 'pause-blogs', label: 'Pause blogs (coming soon)', live: false },
-  { value: 'pause-all', label: 'Pause all AI work (coming soon)', live: false },
+  { value: 'pause-blogs', label: 'Pause blogs', live: true },
+  { value: 'pause-all', label: 'Pause all AI work', live: true },
 ];
 
 function Row({ label, value }) {
@@ -122,7 +122,7 @@ export default function UsageSettings({ isOpen, onClose, data, startSiteId, onCh
                   <select id="usage-act" value="warn" onChange={() => {}} className="block h-8 rounded-control border border-input bg-white px-2 text-[13px]">
                     {ACTIONS.map((a) => <option key={a.value} value={a.value} disabled={!a.live}>{a.label}</option>)}
                   </select>
-                  <span className="block text-[12px] text-faint">For now it only warns here and in the sidebar. Nothing stops work.</span>
+                  <span className="block text-[12px] text-faint">Warn only just shows the state here and in the sidebar. Pause blogs stops blog work for this project, and Pause all stops every AI call for it, once its usage reaches the cap. Reset the count to resume.</span>
                 </div>
                 <div className="rounded-control bg-muted px-3.5 py-3 space-y-2">
                   <div className="text-[13px] font-medium text-fg-strong">Reset</div>

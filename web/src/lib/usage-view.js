@@ -70,18 +70,22 @@ export function orderProjects(projects) {
 
 export const resetNote = 'Starts a fresh count from now for this project, for example after you raise the cap. Nothing is deleted: the earlier usage stays in the history and the month total still includes it.';
 
-const PROVIDER_LABELS = { 'claude-worker': 'Claude worker', anthropic: 'Claude API', openai: 'OpenAI', perplexity: 'Perplexity' };
+// The worker runs on the laptop's Claude subscription; the Anthropic API is a paid service. They are different money, so they are never added together.
+const PROVIDER_LABELS = { 'claude-worker': 'Claude worker', anthropic: 'Claude API (Anthropic)', openai: 'OpenAI', perplexity: 'Perplexity' };
 /** The AI behind a provider id, in plain words. */
 export const providerLabel = (id) => PROVIDER_LABELS[id] || String(id || 'Other');
 
-/** Every project's usage added up per AI (Claude worker, OpenAI, Claude API, ...): { provider, label, tokens, calls }, biggest first. */
+/** The given projects' usage added up per AI (Claude worker, Claude API, OpenAI, ...): { provider, label, tokens, calls }, biggest first. */
 export function usageByProvider(projects) {
   const m = new Map();
   for (const p of projects || []) for (const r of p.providers || []) {
-    const e = m.get(r.provider) || { provider: r.provider, label: providerLabel(r.provider), tokens: 0, calls: 0 };
+    const id = r.provider;
+    const e = m.get(id) || { provider: id, label: providerLabel(r.provider), tokens: 0, calls: 0 };
     e.tokens += (Number(r.input) || 0) + (Number(r.output) || 0);
     e.calls += Number(r.calls) || 0;
-    m.set(r.provider, e);
+    m.set(id, e);
   }
+  // These three always show, even at zero: "how much of each" is the question this answers.
+  for (const id of ['claude-worker', 'anthropic', 'openai']) if (!m.has(id)) m.set(id, { provider: id, label: providerLabel(id), tokens: 0, calls: 0 });
   return [...m.values()].sort((a, b) => b.tokens - a.tokens);
 }

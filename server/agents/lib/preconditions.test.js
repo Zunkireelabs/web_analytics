@@ -131,10 +131,11 @@ describe('checkPreconditions', () => {
 });
 
 describe('isPreconditionsEnforcing', () => {
-  test('off unless explicitly turned on', () => {
-    assert.equal(isPreconditionsEnforcing({}), false);
-    assert.equal(isPreconditionsEnforcing({ PRECONDITION_CHECKS_ENABLED: 'yes' }), false);
+  test('on unless explicitly switched off', () => {
+    assert.equal(isPreconditionsEnforcing({}), true);
     assert.equal(isPreconditionsEnforcing({ PRECONDITION_CHECKS_ENABLED: 'true' }), true);
+    assert.equal(isPreconditionsEnforcing({ PRECONDITION_CHECKS_ENABLED: 'false' }), false);
+    assert.equal(isPreconditionsEnforcing({ PRECONDITION_CHECKS_ENABLED: ' FALSE ' }), false);
   });
 });
 

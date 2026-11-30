@@ -59,8 +59,11 @@ export function registeredPreconditionIds() {
   return CHECKS.map((c) => c.id);
 }
 
+// ON unless explicitly switched off. These checks refuse work that is certain to fail (a page with no place to put the content) BEFORE a model is paid to write it. While they
+// were opt-in and the flag was never set in production, every such page still cost a generation and ended as an abandoned draft (Admizz janakpur, 2026-11-29).
+// PRECONDITION_CHECKS_ENABLED=false is the off switch. A check that could not look never refuses (see the tri-state contract above).
 export function isPreconditionsEnforcing(env = process.env) {
-  return env.PRECONDITION_CHECKS_ENABLED === 'true';
+  return String(env.PRECONDITION_CHECKS_ENABLED ?? '').trim().toLowerCase() !== 'false';
 }
 
 /**

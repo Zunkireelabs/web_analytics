@@ -33,7 +33,23 @@ export function modelForRequest(req, { model = null, lightModel = 'haiku', light
   return req?.generatorId && lightGenerators.includes(req.generatorId) ? lightModel : model;
 }
 
-const LIMIT = /usage limit|limit reached|rate.?limit|too many requests|quota|overloaded|capacity|try again (later|in)|resets? (at|in)/i;
+// Claude Code words the same thing several ways ("usage limit reached", "You've hit your weekly limit · resets 3:45am (Asia/Katmandu)", "session limit"): all are the account being full, never the request's fault.
+const LIMIT = /usage limit|limit reached|(?:hit|reached|exceeded)\b[^.\n]{0,40}\blimit|\b(?:weekly|session|daily|hourly|monthly|opus|5-hour)\s+limit|rate.?limit|too many requests|quota|overloaded|capacity|try again (later|in)|resets? (at|in|\d)/i;
+const MAX_REST_MS = 8 * 60 * 60_000;
+
+/** Milliseconds until the "resets 3:45am (Asia/Katmandu)" time a limit message names (just after it), or null when the message names none. Clock arithmetic in that zone, so no date maths. */
+export function msUntilReset(text, now = Date.now()) {
+  const m = /resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*(?:\(([^)]+)\))?/i.exec(String(text || ''));
+  if (!m) return null;
+  let h = Number(m[1]) % 12; if (/pm/i.test(m[3])) h += 12;
+  const target = h * 60 + Number(m[2] || 0);
+  let parts;
+  try { parts = new Intl.DateTimeFormat('en-GB', { timeZone: m[4] || undefined, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(now)); } catch { return null; }
+  const get = (t) => Number(parts.find((x) => x.type === t)?.value || 0);
+  const nowMin = get('hour') * 60 + get('minute');
+  const wait = (((target - nowMin) % 1440) + 1440) % 1440;
+  return (wait * 60 - get('second')) * 1000 + 30_000; // a half minute past the reset, so the first call lands after it
+}
 const AUTH = /not logged in|please (run )?\/?login|invalid api key|authentication|unauthori[sz]ed|credential/i;
 const TRANSIENT = /ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network|fetch failed|timed out|timeout|5\d\d\b/i;
 
@@ -44,7 +60,11 @@ const TRANSIENT = /ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|netwo
 export function classifyClaudeError(text) {
   const t = String(text || '');
   if (AUTH.test(t)) return { kind: 'auth', retryable: true, cooldownMs: 5 * 60_000, stop: true };
-  if (LIMIT.test(t)) return { kind: 'limit', retryable: true, cooldownMs: 10 * 60_000 };
+  if (LIMIT.test(t)) {
+    // The message says when the limit lifts: rest until then (never spin a full account), at most a working day; with no time named, ten minutes.
+    const until = msUntilReset(t);
+    return { kind: 'limit', retryable: true, cooldownMs: until == null ? 10 * 60_000 : Math.min(MAX_REST_MS, Math.max(60_000, until)) };
+  }
   if (TRANSIENT.test(t)) return { kind: 'transient', retryable: true, cooldownMs: 15_000 };
   return { kind: 'other', retryable: false, cooldownMs: 0 };
 }

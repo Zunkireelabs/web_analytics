@@ -60,6 +60,13 @@ export async function generate({ siteId, params }) {
       .map((p) => p.dim_value), ...crossSiteLinkTargets(site)]
       .filter((url, i, all) => url !== page && all.indexOf(url) === i);
   }
+  // Targets the page ALREADY links to are never candidates: asking for them wastes a model call and ends as a draft that ships nothing ("already links to every suggested target").
+  const linkedPaths = alreadyLinkedPaths(fetched.analysis?.internalLinks);
+  const before = candidates.length;
+  candidates = candidates.filter((url) => !linkedPaths.has(pathKey(url)));
+  if (before && !candidates.length) {
+    return { content: { page, suggestions: [], note: 'This page already links to every candidate target, so there is nothing to add.' }, summary: 'Page already links to every candidate.' };
+  }
   const candidateSet = new Set(candidates);
 
   if (!candidates.length) {
@@ -123,4 +130,13 @@ export async function verifyCurrentState(rec) {
   const out = new Set((fetched.analysis.internalLinks || []).map((l) => (typeof l === 'string' ? l : l?.href || '')).filter((h) => h && !h.startsWith('#') && h.replace(/\/+$/, '').toLowerCase() !== self));
   if (out.size > 0) return { decision: 'already_resolved', reason: 'page-has-outgoing-internal-links', evidence: { page, outgoingInternalLinks: out.size, wasRedirected: !!fetched.analysis.wasRedirected } };
   return { decision: 'still_valid', reason: 'page-still-a-dead-end', evidence: { page } };
+}
+
+/** A URL reduced to host-less path, no trailing slash, lower case: how two spellings of one link are compared. */
+export function pathKey(u) {
+  try { return new URL(u, 'https://x.invalid').pathname.replace(/\/+$/, '').toLowerCase() || '/'; } catch { return null; }
+}
+/** The set of paths a page already links to, from the page analysis's internalLinks (strings or { href }). */
+export function alreadyLinkedPaths(links) {
+  return new Set((links || []).map((l) => pathKey(typeof l === 'string' ? l : l?.href || '')).filter(Boolean));
 }

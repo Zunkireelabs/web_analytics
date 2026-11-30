@@ -51,7 +51,8 @@ test('usageByProvider adds every project up per AI, biggest first', () => {
     { providers: [{ provider: 'openai', calls: 2, input: 10, output: 5 }, { provider: 'claude-worker', calls: 1, input: 100, output: 50 }] },
     { providers: [{ provider: 'openai', calls: 1, input: 1, output: 1 }] },
   ]);
-  assert.deepEqual(r.map((x) => [x.label, x.tokens, x.calls]), [['Claude worker', 150, 1], ['OpenAI', 17, 3]]);
-  assert.equal(providerLabel('anthropic'), 'Claude API');
-  assert.deepEqual(usageByProvider(null), []);
+  assert.deepEqual(r.map((x) => [x.label, x.tokens, x.calls]), [['Claude worker', 150, 1], ['OpenAI', 17, 3], ['Claude API (Anthropic)', 0, 0]]);
+  assert.equal(providerLabel('anthropic'), 'Claude API (Anthropic)');
+  // the worker, the Claude API and OpenAI always show, even at zero, and are never added together
+  assert.deepEqual(usageByProvider(null).map((x) => x.label), ['Claude worker', 'Claude API (Anthropic)', 'OpenAI']);
 });

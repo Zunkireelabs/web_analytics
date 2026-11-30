@@ -1487,7 +1487,7 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
       ? await (await import('../generators/lib/site-faq-learn.js')).learnBlogFaqTemplate(site).catch(() => null) : null;
     if (!rendered.ok && rendered.reason === 'no-markdown-faq-convention' && (htmlFaq || blogFaq)) {
       const f = htmlFaq || blogFaq;
-      siblingFaqTemplate = { wrapper: f.wrapper, row: f.row };
+      siblingFaqTemplate = { wrapper: f.wrapper, row: f.row, referenceUrl: f.referenceUrl || null };
     } else if (!rendered.ok) {
       // No sibling post shows how this site writes a FAQ / related-links list, but the site HAS a component template captured from its
       // own real page (verified against the live page by the checks below, held if stale). That is a real design source, so use it
@@ -1700,7 +1700,7 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   if (styleMode !== 'off' && mode === 'visible' && componentField && marker && built.values[componentField]) {
     // Judged where the change will land: the stage site when the client has one (its stage design may not be live yet), the live page otherwise.
     const stylePage = await resolveStylePageUrl(site, page).catch(() => ({ url: page, source: 'live' }));
-    const style = await checkStyleFidelity({ pageUrl: stylePage.url, marker, newContentHtml: built.values[componentField] })
+    const style = await checkStyleFidelity({ pageUrl: stylePage.url, marker, newContentHtml: built.values[componentField], referenceUrls: [siblingFaqTemplate?.referenceUrl] })
       .catch((err) => ({ ok: false, reason: 'unreachable', error: err.message }));
     // The check did not run (the live page was unreachable, or no browser slot was free): that is NOT a pass. Held and retried, exactly as the responsive check
     // above holds the same situation, rather than shipped unlooked-at. (Production's last 3 days: 3 browser-based runs skipped because every slot was busy.)
@@ -1713,7 +1713,7 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
     for (let attempt = 0; attempt < 2 && styleResult.ok && !styleResult.skip && !styleResult.passed && styleMode === 'enforce'; attempt++) {
       const fix = repairStyleIssues(built.values[componentField], styleResult.issues, styleResult.measured);
       if (!fix?.changed) break;
-      const again = await checkStyleFidelity({ pageUrl: stylePage.url, marker, newContentHtml: fix.html }).catch(() => null);
+      const again = await checkStyleFidelity({ pageUrl: stylePage.url, marker, newContentHtml: fix.html, referenceUrls: [siblingFaqTemplate?.referenceUrl] }).catch(() => null);
       if (!again?.ok) break;
       styleRepaired = { html: fix.html, applied: [...(styleRepaired?.applied || []), ...fix.applied] };
       styleResult = again;
