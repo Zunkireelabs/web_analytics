@@ -11,9 +11,17 @@ describe('computeProtectedPages', () => {
     const s = computeProtectedPages([row('https://x.com/a/', 5, 100, 12), row('https://x.com/b/', 4, 100, 12)]);
     assert.deepEqual([...s], ['x.com/a']);
   });
-  test('a page that ranks in the top 5 on real volume is protected even with no clicks yet', () => {
-    const s = computeProtectedPages([row('https://x.com/c/', 0, 80, 3.2), row('https://x.com/d/', 0, 10, 2), row('https://x.com/e/', 0, 80, 9)]);
+  test('a page that ranks in the top 5 on real volume is protected while it converts', () => {
+    const s = computeProtectedPages([row('https://x.com/c/', 4, 80, 3.2), row('https://x.com/d/', 4, 10, 2), row('https://x.com/e/', 4, 80, 9)]);
     assert.deepEqual([...s], ['x.com/c']);
+  });
+  test('a page seen a lot but clicked little is NOT protected: it is the one that needs click work', () => {
+    // top position, 500 impressions, no clicks; and 6 clicks out of 20,000 impressions
+    const s = computeProtectedPages([row('https://x.com/low-ctr-top/', 0, 500, 2.5), row('https://x.com/low-ctr-many/', 6, 20000, 14)]);
+    assert.equal(s.size, 0);
+  });
+  test('a page with healthy click-through stays protected', () => {
+    assert.deepEqual([...computeProtectedPages([row('https://x.com/good/', 40, 1000, 6)])], ['x.com/good']);
   });
   test('position is impression-weighted, so one great-position blip does not protect a page', () => {
     assert.equal(computeProtectedPages([{ page: 'https://x.com/f/', clicks: 0, impressions: 100, positionSum: 100 * 18 }]).size, 0);

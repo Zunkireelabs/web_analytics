@@ -27,8 +27,8 @@ import { recordCapabilityRepair } from '../../store/capability-repairs.js';
 
 export const STALE_REPAIR_OUTCOMES = Object.freeze(['repaired', 'no-match', 'ambiguous', 'refused', 'unverifiable', 'skipped']);
 
-// capability_repairs.outcome values (its CHECK constraint). 'unverifiable' needs proposed migration
-// E_capability_repairs_unverifiable.sql; until it is applied that one audit insert fails and is only logged (recordCapabilityRepair
+// capability_repairs.outcome values (its CHECK constraint). 'unverifiable' needs migration
+// 280_capability_repairs_unverifiable.sql; until it is applied that one audit insert fails and is only logged (recordCapabilityRepair
 // is never fatal), and the blocked reason on the recommendation still says what happened.
 const AUDIT_OUTCOME = { repaired: 'repaired', 'no-match': 'not-found', ambiguous: 'ambiguous', refused: 'ambiguous', unverifiable: 'unverifiable' };
 

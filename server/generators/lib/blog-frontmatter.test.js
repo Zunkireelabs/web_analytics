@@ -34,6 +34,19 @@ describe('extractTitle', () => {
     assert.equal(extractTitle('---\ntitle: Unquoted Title\n---\nbody'), 'Unquoted Title');
   });
 
+  test('drops the trailing SEOAI:TITLE tag after a quoted title', () => {
+    assert.equal(extractTitle('---\ntitle: "How ChatGPT Deep Research reads your site" # SEOAI:TITLE\n---\nbody'), 'How ChatGPT Deep Research reads your site');
+  });
+
+  test('drops a trailing comment after a single-quoted or unquoted title', () => {
+    assert.equal(extractTitle("---\ntitle: 'It''s a title' # SEOAI:TITLE\n---\nbody"), "It''s a title");
+    assert.equal(extractTitle('---\ntitle: Plain Title # SEOAI:TITLE\n---\nbody'), 'Plain Title');
+  });
+
+  test('keeps a # that is inside the quotes', () => {
+    assert.equal(extractTitle('---\ntitle: "C# for beginners" # SEOAI:TITLE\n---\nbody'), 'C# for beginners');
+  });
+
   test('null when there is no title field', () => {
     assert.equal(extractTitle('---\ndescription: "x"\n---\nbody'), null);
   });

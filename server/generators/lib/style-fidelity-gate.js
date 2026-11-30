@@ -406,6 +406,10 @@ export function describeStyleIssues(issues) {
 // put through the SAME gate again (the caller), so a repair that did not work is still a failure with the same evidence.
 export const STYLE_REPAIRABLE = new Set(['alignment-mismatch', 'off-scale-size', 'off-palette-colour']);
 const TAILWIND_PX = { xs: 12, sm: 14, base: 16, lg: 18, xl: 20, '2xl': 24, '3xl': 30, '4xl': 36, '5xl': 48, '6xl': 60 };
+// The class for a size: the named Tailwind class when the size is one of the default scale (text-4xl, not text-[36px]). The page-design check refuses a class the page and
+// site never use, and an arbitrary-value class is exactly that, while the default scale names are what the site's own blocks are built from.
+const sizeClassName = (px) => Object.keys(TAILWIND_PX).find((n) => TAILWIND_PX[n] === px) || null;
+const sizeClass = (bp, px) => { const n = sizeClassName(px); return n ? `${bp}text-${n}` : `${bp}text-[${px}px]`; };
 const nearest = (v, list) => list.reduce((best, x) => (best == null || Math.abs(x - v) < Math.abs(best - v) ? x : best), null);
 const hexToRgb = (h) => { const m = /^#?([0-9a-f]{6})$/i.exec(h); return m ? [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16)) : null; };
 const rgbKeyToHex = (k) => { const { r, g, b } = parseKey(k); return `#${[r, g, b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`; };
@@ -427,8 +431,8 @@ export function repairStyleIssues(html, issues, measured) {
     for (const sz of off) {
       const to = nearest(sz, measured.pageSizes); if (to == null) continue;
       const before = out;
-      out = out.replace(new RegExp(`((?:(?:sm|md|lg|xl):)?)text-\\[${sz}(?:\\.\\d+)?px\\]`, 'g'), (m, bp) => `${bp}text-[${to}px]`)
-        .replace(/((?:(?:sm|md|lg|xl):)?)text-(xs|sm|base|lg|xl|[2-6]xl)(?=[\s"'])/g, (m, bp, name) => (Math.abs(TAILWIND_PX[name] - sz) <= 1 ? `${bp}text-[${to}px]` : m))
+      out = out.replace(new RegExp(`((?:(?:sm|md|lg|xl):)?)text-\\[${sz}(?:\\.\\d+)?px\\]`, 'g'), (m, bp) => sizeClass(bp, to))
+        .replace(/((?:(?:sm|md|lg|xl):)?)text-(xs|sm|base|lg|xl|[2-6]xl)(?=[\s"'])/g, (m, bp, name) => (Math.abs(TAILWIND_PX[name] - sz) <= 1 ? sizeClass(bp, to) : m))
         .replace(new RegExp(`font-size\\s*:\\s*${sz}(?:\\.\\d+)?px`, 'gi'), `font-size:${to}px`);
       if (out !== before) applied.push(`${sz}px -> ${to}px`);
     }

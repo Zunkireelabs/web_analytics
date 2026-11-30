@@ -22,8 +22,16 @@ export function frontMatterKeys(raw) {
 export function extractTitle(raw) {
   const m = FRONT_MATTER.exec(raw || '');
   if (!m) return null;
-  const t = /^title\s*:\s*"?(.*?)"?\s*$/m.exec(m[1]);
-  return t ? t[1].trim() : null;
+  const line = /^title\s*:\s*(.*?)\s*$/m.exec(m[1]);
+  if (!line) return null;
+  const value = line[1];
+  // A quoted value ends at its closing quote: anything after it is a YAML comment, such as the `# SEOAI:TITLE` tag the meta-title fix
+  // leaves on the line. Reading it as part of the title sent that tag to the image search, which found no photo and refused the post.
+  const quoted = /^"((?:[^"\\]|\\.)*)"/.exec(value) || /^'((?:[^']|'')*)'/.exec(value);
+  if (quoted) return quoted[1].trim() || null;
+  // Unquoted: a ` #` starts a comment.
+  const bare = value.replace(/\s+#.*$/, '').trim();
+  return bare || null;
 }
 
 // Every key considered a real "this post already has a featured image"

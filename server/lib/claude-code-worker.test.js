@@ -159,3 +159,13 @@ describe('an account limit is rested until it lifts, never failed request after 
     assert.ok(classifyClaudeError(weekly).cooldownMs <= 8 * 60 * 60_000 && classifyClaudeError(weekly).cooldownMs >= 60_000);
   });
 });
+
+
+webTest('a request that came with screenshots may also use Read, and nothing else; without screenshots it stays text-only', () => {
+  const tools = (a) => a[a.indexOf('--tools') + 1];
+  assertWeb.equal(tools(buildArgsWeb({ systemFile: 's', hasImages: true })), 'Read');
+  assertWeb.equal(tools(buildArgsWeb({ systemFile: 's', hasImages: true, webSearch: true })), 'WebSearch,WebFetch,Read');
+  assertWeb.equal(tools(buildArgsWeb({ systemFile: 's', hasImages: false })), '');
+});
+
+

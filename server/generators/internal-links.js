@@ -103,7 +103,27 @@ export async function generate({ siteId, params }) {
   })));
   const withTitles = real.map((s) => (titles.get(s.targetUrl) ? { ...s, targetTitle: titles.get(s.targetUrl) } : s));
   const badIdx = new Set(findLinkSuggestionIssues(withTitles).map((i) => Number(/^suggestions\[(\d+)\]/.exec(i.path)?.[1])));
-  const clean = withTitles.filter((_, i) => !badIdx.has(i));
+  let clean = withTitles.filter((_, i) => !badIdx.has(i));
+  // One more try with the reason, not a refusal: every anchor failed because it did not describe its target. Each target's real title is
+  // now known, so the model is asked once to rewrite the anchors from those titles. The same guard judges the rewrite.
+  if (!clean.length && withTitles.length) {
+    try {
+      const retrySystem = 'You are an SEO editor. Each item below is an internal link whose anchor text does not describe its target page. ' +
+        'Rewrite the anchor text so it is a short phrase (2-6 words) built from the target page\'s real title, and that still reads naturally in the source page. ' +
+        'Keep each targetUrl exactly as given. Respond with ONLY a JSON array: [{"anchorText": "...", "targetUrl": "...", "rationale": "..."}]';
+      const retryUser = `Source page text: ${fetched.analysis.bodyText.slice(0, 1500)}\n\nLinks to fix:\n` +
+        withTitles.map((s) => `- targetUrl: ${s.targetUrl}\n  targetTitle: ${s.targetTitle || '(not available: use the URL slug)'}\n  rejected anchor: ${s.anchorText}`).join('\n');
+      const retried = await callLLMForJson(retrySystem, retryUser, { task: 'content', maxTokens: 600, generatorId: meta.id, siteId, pageUrl: page });
+      const rewrites = (Array.isArray(retried) ? retried : [])
+        .filter((s) => s && typeof s.anchorText === 'string' && candidateSet.has(s.targetUrl))
+        .map((s) => (titles.get(s.targetUrl) ? { ...s, targetTitle: titles.get(s.targetUrl) } : s));
+      const stillBad = new Set(findLinkSuggestionIssues(rewrites).map((i) => Number(/^suggestions\[(\d+)\]/.exec(i.path)?.[1])));
+      clean = rewrites.filter((_, i) => !stillBad.has(i));
+    } catch (err) {
+      // A provider outage must keep its own failure so it is retried later, not turned into "the anchors were bad".
+      if (err?.workerUnavailable || err?.llmProvider) throw err;
+    }
+  }
   const dropped = (suggestions.length - valid.length) + (real.length - clean.length);
   if (!clean.length && real.length) {
     throw Object.assign(

@@ -170,6 +170,19 @@ describe('validatePageDesign', () => {
     assert.deepEqual([empty.reason, empty.transient], ['page-structure-unreadable', false]);
   });
 
+  test('a page built only in the browser is read as the browser renders it, instead of parked as unreadable', async () => {
+    const s = siteWith();
+    const w = baseWeb(); const shell = '<html><body><div id="root"></div></body></html>';
+    const rendered = w['/blog/b'];
+    w['/blog/b'] = shell;
+    const ok = await V(s, O + '/blog/b', w, { renderHtml: async () => rendered });
+    assert.notEqual(ok.reason, 'page-structure-unreadable', 'the rendered page has structure, so it is validated');
+    const stillEmpty = await V(s, O + '/blog/b', w, { renderHtml: async () => shell });
+    assert.equal(stillEmpty.reason, 'page-structure-unreadable', 'a rendered page that is still empty stays unreadable');
+    const crashed = await V(s, O + '/blog/b', w, { renderHtml: async () => { throw new Error('browser crashed'); } });
+    assert.equal(crashed.reason, 'page-structure-unreadable', 'a render failure falls back to the served page, never to a pass');
+  });
+
   test('a hung request is bounded by the overall deadline (transient), not left to hang the draft', async () => {
     const started = Date.now();
     const r = await V(siteWith(), O + '/blog/b', baseWeb(), { fetchHtml: (url, { signal }) => new Promise((_, rej) => signal.addEventListener('abort', () => rej(new Error('aborted')))), deadlineMs: 60 });

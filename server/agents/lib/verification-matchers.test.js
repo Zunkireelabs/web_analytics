@@ -37,6 +37,16 @@ describe('schema-repair: judged on the structured data, not a JSON slice', () =>
     const html = ld({ '@type': 'LocalBusiness', name: 'A' }) + ld({ '@type': 'Organization' });
     assert.equal(matchSchemaState(html, { fixType: 'remove-duplicate', duplicateType: 'LocalBusiness' }).present, true);
   });
+  test('remove-duplicate counts a type inside a block that has template syntax and so does not parse as JSON', () => {
+    const html = '<script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","name":{page.title},"mainEntity":[]}</script>';
+    const r = matchSchemaState(html, { fixType: 'remove-duplicate', duplicateType: 'FAQPage' });
+    assert.equal(r.present, true);
+    assert.equal(r.evidence.seenInUnparseableBlocks, 1);
+  });
+  test('remove-duplicate still fails when a block is unparseable and does not hold the type', () => {
+    const html = '<script type="application/ld+json">{"@type":"Organization","name":{x}}</script>';
+    assert.equal(matchSchemaState(html, { fixType: 'remove-duplicate', duplicateType: 'FAQPage' }).present, false);
+  });
   test('remove-duplicate fails while two remain, and when both were removed', () => {
     const two = ld({ '@type': 'LocalBusiness' }) + ld({ '@type': 'LocalBusiness' });
     assert.equal(matchSchemaState(two, { fixType: 'remove-duplicate', duplicateType: 'LocalBusiness' }).present, false);

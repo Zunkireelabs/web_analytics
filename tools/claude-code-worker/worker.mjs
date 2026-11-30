@@ -50,13 +50,20 @@ async function api(path, body, { timeoutMs = 40_000, method = 'POST' } = {}) {
 }
 
 /** Runs Claude Code on one request: system prompt in a file, user prompt on stdin, answer from its JSON output. */
-function runClaude({ system, user, model = MODEL, webSearch = false }) {
+function runClaude({ system, user, model = MODEL, webSearch = false, images = [] }) {
   const dir = mkdtempSync(join(tmpdir(), 'srw-'));   // an empty directory: nothing to read, nothing to leak
   const systemFile = join(dir, 'system.txt');
   writeFileSync(systemFile, system);
+  // Screenshots sent with the request are saved next to nothing else, and the prompt names them so Claude Code reads each one before answering.
+  const imageNames = (Array.isArray(images) ? images : []).slice(0, 4).map((b64, i) => {
+    const name = `image-${i + 1}.jpg`;
+    writeFileSync(join(dir, name), Buffer.from(String(b64), 'base64'));
+    return name;
+  });
+  if (imageNames.length) user = `${user}\n\nScreenshot file${imageNames.length > 1 ? 's' : ''} for this task (in the current folder): ${imageNames.join(', ')}. Open and look at each one with the Read tool before you answer.`;
   if (CONFIG_DIR) mkdirSync(CONFIG_DIR, { recursive: true });
   return new Promise((resolve) => {
-    const child = spawn(CLAUDE_BIN, buildClaudeArgs({ systemFile, model, webSearch }), { cwd: dir, env: CONFIG_DIR ? { ...env, CLAUDE_CONFIG_DIR: CONFIG_DIR } : (({ CLAUDE_CONFIG_DIR: _drop, ...rest }) => rest)(env), stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(CLAUDE_BIN, buildClaudeArgs({ systemFile, model, webSearch, hasImages: imageNames.length > 0 }), { cwd: dir, env: CONFIG_DIR ? { ...env, CLAUDE_CONFIG_DIR: CONFIG_DIR } : (({ CLAUDE_CONFIG_DIR: _drop, ...rest }) => rest)(env), stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = ''; let stderr = ''; let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, TIMEOUT_MS);
     child.stdout.on('data', (d) => { stdout += d; }); child.stderr.on('data', (d) => { stderr += d; });
@@ -71,7 +78,7 @@ async function handle(req) {
   say({ type: 'claimed', id: req.id, generatorId: req.generatorId, siteId: req.siteId });
   stats.active++; held.add(req.id);
   try {
-    const out = await runClaude({ system: req.system, user: req.user, model: modelForRequest(req, { model: MODEL, lightModel: env.WORKER_LIGHT_MODEL === undefined ? 'haiku' : env.WORKER_LIGHT_MODEL, lightGenerators: env.WORKER_LIGHT_GENERATORS ? env.WORKER_LIGHT_GENERATORS.split(',').map((x) => x.trim()).filter(Boolean) : undefined }), webSearch: req.options?.webSearch === true });
+    const out = await runClaude({ system: req.system, user: req.user, model: modelForRequest(req, { model: MODEL, lightModel: env.WORKER_LIGHT_MODEL === undefined ? 'haiku' : env.WORKER_LIGHT_MODEL, lightGenerators: env.WORKER_LIGHT_GENERATORS ? env.WORKER_LIGHT_GENERATORS.split(',').map((x) => x.trim()).filter(Boolean) : undefined }), webSearch: req.options?.webSearch === true, images: req.options?.images });
     if (out.ok) {
       // The answer is already paid for: hand it over even if the server is restarting right now (see deliverWithRetry).
       const sent = await deliverWithRetry(() => api(`/requests/${req.id}/complete`, { text: out.text, usage: out.usage }), { onRetry: ({ error, attempt, ms }) => say({ type: 'server-error', error: `could not hand over #${req.id}: ${error.message} (attempt ${attempt}, keeping the answer)`, ms }) });

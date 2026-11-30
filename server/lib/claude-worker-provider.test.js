@@ -2,7 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
 process.env.DATABASE_URL ||= 'postgres://test:test@localhost:5432/test';
-const { workerMode, workerFallback, routeCall, callViaWorker, workerUnavailable } = await import('./claude-worker-provider.js');
+const { workerMode, workerFallback, routeCall, callViaWorker, workerUnavailable, MAX_WORKER_IMAGE_CHARS } = await import('./claude-worker-provider.js');
 const { isProviderFault, llmFailure } = await import('../generators/lib/llm-error.js');
 const { classifyAbandonReason, RETRY_POLICY } = await import('./attempt-classification.js');
 
@@ -81,4 +81,28 @@ test('a call that asks for web research says so in the queued request, and an or
   assert.equal(queued.options.webSearch, true);
   await run({});
   assert.equal('webSearch' in queued.options, false);
+});
+
+
+describe('callViaWorker with screenshots', () => {
+  const on = { LLM_WORKER_MODE: 'on' };
+  test('screenshots travel in the request options as JPEG, capped at four', async () => {
+    let queued;
+    await callViaWorker({ system: 'S', user: 'U', generatorId: 'visual-quality', images: ['a', 'b', 'c', 'd', 'e'] }, { env: on, enqueue: async (r) => { queued = r; return 7; }, wait: async () => ({ ok: true, text: 'ok' }) });
+    assert.deepEqual(queued.options.images, ['a', 'b', 'c', 'd']);
+    assert.equal(queued.options.imageType, 'image/jpeg');
+  });
+  test('a request without screenshots carries no image fields', async () => {
+    let queued;
+    await callViaWorker({ system: 'S', user: 'U', generatorId: 'faq' }, { env: on, enqueue: async (r) => { queued = r; return 8; }, wait: async () => ({ ok: true, text: 'ok' }) });
+    assert.equal('images' in queued.options, false);
+  });
+  test('screenshots too large to queue are refused with a clear message, not stored', async () => {
+    let enqueued = false;
+    await assert.rejects(
+      () => callViaWorker({ system: 'S', user: 'U', images: ['x'.repeat(MAX_WORKER_IMAGE_CHARS + 1)] }, { env: on, enqueue: async () => { enqueued = true; return 9; }, wait: async () => ({ ok: true, text: 'ok' }) }),
+      /too large/,
+    );
+    assert.equal(enqueued, false);
+  });
 });

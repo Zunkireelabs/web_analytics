@@ -1,4 +1,4 @@
-import { test, describe } from 'node:test';
+import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveOrCreateCanonicalPageTemplate, pageTemplateGuidanceText, PAGE_TEMPLATE_TYPES_FOR_GENERATOR, PAGE_TEMPLATE_VERSION } from './page-templates.js';
 
@@ -194,7 +194,10 @@ describe('PAGE_TEMPLATE_TYPES_FOR_GENERATOR', () => {
 // site. A site that has never published a blog still HAS a design language;
 // the first blog should be built out of it, and then BECOME the canonical
 // blog template every later blog reuses.
-describe('resolveOrCreateCanonicalPageTemplate — no page of this type yet: a pattern must be APPROVED, never silently borrowed', () => {
+describe('resolveOrCreateCanonicalPageTemplate — NEW_PAGE_PATTERN_APPROVAL=required: no page of this type yet, a pattern must be APPROVED, never silently borrowed', () => {
+  const prior = process.env.NEW_PAGE_PATTERN_APPROVAL;
+  before(() => { process.env.NEW_PAGE_PATTERN_APPROVAL = 'required'; });
+  after(() => { if (prior === undefined) delete process.env.NEW_PAGE_PATTERN_APPROVAL; else process.env.NEW_PAGE_PATTERN_APPROVAL = prior; });
   const ESTABLISHED = {
     patterns: {
       service: {
@@ -246,5 +249,30 @@ describe('resolveOrCreateCanonicalPageTemplate — no page of this type yet: a p
     const pattern = { sectionOrder: ['hero', 'body', 'cta'], textHierarchy: [{ role: 'heading' }] };
     const result = await resolveOrCreateCanonicalPageTemplate(siteWith(approved(pattern)), ['blog-article'], { saveConfig: async () => {} });
     assert.match(pageTemplateGuidanceText(result.template), /hero -> body -> cta/);
+  });
+});
+
+describe('resolveOrCreateCanonicalPageTemplate — default: a new page type is built from the site\'s own design language, with provenance recorded', () => {
+  const SITE_PATTERNS = { patterns: {
+    service: { sectionOrder: ['hero', 'problem', 'capabilities', 'proof', 'cta'], textHierarchy: [{ role: 'heading' }, { role: 'body' }] },
+    homepage: { sectionOrder: ['hero', 'cta'], textHierarchy: [{ role: 'heading' }] },
+  } };
+  test('with no page and no approval it composes from the site\'s most established pattern and persists it as inferred', async () => {
+    const saved = [];
+    const r = await resolveOrCreateCanonicalPageTemplate(siteWith(SITE_PATTERNS), ['blog-article'], { saveConfig: async (a) => saved.push(a) });
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.template.sectionOrder, ['hero', 'problem', 'capabilities', 'proof', 'cta']);
+    assert.equal(r.template.inferredFromPageType, 'service', 'provenance stays honest');
+    assert.equal(saved.length, 1);
+  });
+  test('the next page of that type reuses the template instead of recomposing it', async () => {
+    const first = await resolveOrCreateCanonicalPageTemplate(siteWith(SITE_PATTERNS), ['blog-article'], { saveConfig: async () => {} });
+    const again = await resolveOrCreateCanonicalPageTemplate(siteWith({ ...SITE_PATTERNS, pageTemplates: { 'blog-article': first.template } }), ['blog-article'], { saveConfig: async () => assert.fail('must reuse') });
+    assert.equal(again.source, 'existing');
+  });
+  test('a site with too little design language to copy (one lone section) is still refused', async () => {
+    const r = await resolveOrCreateCanonicalPageTemplate(siteWith({ patterns: { homepage: { sectionOrder: ['hero'], textHierarchy: [{ role: 'heading' }] } } }), ['blog-article'], { saveConfig: async () => {} });
+    assert.equal(r.ok, false);
+    assert.equal(r.reason, 'no-real-pattern-for-type');
   });
 });
