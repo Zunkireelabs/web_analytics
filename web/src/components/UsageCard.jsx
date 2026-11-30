@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { SlidersHorizontal, ChevronRight, ChevronUp } from 'lucide-react';
 import { api } from '../api.js';
 import Ring from './UsageRing.jsx';
-import { ringOf, formatTokens, monthLabel, orderProjects, usageByProvider } from '../lib/usage-view.js';
+import { ringOf, formatTokens, monthLabel, usageByProvider } from '../lib/usage-view.js';
 
 // AI usage at the foot of the sidebar (platform admins only; the server answers 404 to anyone else). One slim row; clicking it opens a card above it with every project's
 // usage this month and a "Usage settings" row, which goes into Settings > Platform > Usage, where each project's cap is set and reset.
@@ -27,8 +27,7 @@ export default function UsageCard({ siteId }) {
   }, [open, load]);
 
   const mine = data?.projects?.find((p) => p.siteId === Number(siteId)) || null;
-  const projects = orderProjects(data?.projects).filter((p) => p.used > 0);
-  const byAi = usageByProvider(data?.projects);
+  const byAi = usageByProvider(mine ? [mine] : []); // this project only; switch project and it follows
   const ring = ringOf(mine);
   const card = { boxShadow: '0 0 0 1px var(--border-canvas)' };
 
@@ -45,32 +44,17 @@ export default function UsageCard({ siteId }) {
             {!data ? <p className="text-[13px] text-faint">{error || 'Loading…'}</p> : (
               <>
                 <div>
-                  <div className="text-[11px] uppercase tracking-[.08em] text-faint-2 font-medium mb-1.5">By AI</div>
-                  {byAi.length ? byAi.map((a) => (
+                  <div className="text-[11px] uppercase tracking-[.08em] text-faint-2 font-medium mb-1.5 truncate">{mine?.name || 'This project'} · by AI</div>
+                  {byAi.map((a) => (
                     <div key={a.provider} className="flex justify-between gap-3 text-[13px] py-0.5">
                       <span className="text-fg-strong">{a.label}</span>
                       <span className="text-faint tnum">{formatTokens(a.tokens)} tokens · {a.calls.toLocaleString('en-US')} calls</span>
                     </div>
-                  )) : <p className="text-[13px] text-faint">No usage recorded yet.</p>}
-                </div>
-                <div className="border-t border-border-canvas pt-3">
-                  <div className="text-[11px] uppercase tracking-[.08em] text-faint-2 font-medium mb-1.5">By project</div>
-                  {projects.length ? (
-                    <div className="space-y-2.5 max-h-[220px] overflow-y-auto custom-scrollbar">
-                      {projects.map((p) => {
-                        const rg = ringOf(p);
-                        return (
-                          <div key={p.siteId ?? 'none'}>
-                            <div className="flex items-center justify-between gap-2 text-[13px]">
-                              <span className="font-medium text-fg-strong truncate">{p.name}</span>
-                              <span className="text-faint tnum shrink-0">{formatTokens(p.used)}{p.allowance != null ? ` / ${formatTokens(p.allowance)}` : ''}</span>
-                            </div>
-                            <div className="h-[5px] rounded-full bg-[#ebeae8] mt-1 overflow-hidden"><i className="block h-full rounded-full" style={{ width: `${rg.percent}%`, background: rg.color }} /></div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : <p className="text-[13px] text-faint">No project has used AI yet.</p>}
+                  ))}
+                  <div className="flex justify-between gap-3 text-[13px] pt-1.5 mt-1 border-t border-border-canvas">
+                    <span className="text-faint">Total{mine?.allowance != null ? ` of ${formatTokens(mine.allowance)}` : ''}</span>
+                    <span className="font-medium text-fg-strong tnum">{formatTokens(mine?.used || 0)} tokens</span>
+                  </div>
                 </div>
               </>
             )}

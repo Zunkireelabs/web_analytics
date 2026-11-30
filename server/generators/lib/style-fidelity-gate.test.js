@@ -1,7 +1,7 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
-import { checkStyleFidelity, judgeStyleFidelity, styleFidelityMode, STYLE_CHECKED_MARKERS, describeStyleIssues } from './style-fidelity-gate.js';
+import { mergeReferenceScale, checkStyleFidelity, judgeStyleFidelity, styleFidelityMode, STYLE_CHECKED_MARKERS, describeStyleIssues } from './style-fidelity-gate.js';
 
 const S = (o = {}) => ({ weight: 400, size: 16, color: 'rgb(0, 0, 0)', italic: 'normal', upper: 'none', ...o });
 const facts = (o = {}) => ({ injected: 'marker', refFamily: 'inter', blockFamily: 'inter', pairs: [], textElements: 6, ...o });
@@ -292,4 +292,15 @@ describe('repairStyleIssues: a style failure is repaired toward the page\'s OWN 
   test('markup with nothing to change reports changed:false, so the caller does not re-run the check for nothing', () => {
     assert.equal(repairStyleIssues('<p>plain</p>', [{ type: 'alignment-mismatch' }], M).changed, false);
   });
+});
+
+describe('mergeReferenceScale', () => {
+  test("a page with no FAQ yet is judged against the scale the site really uses for it, and a foreign size is still refused", () => {
+    const page = facts({ pageSizes: [11, 13, 14, 16, 18, 28], pageColours: ['0,0,0', '17,24,39'], blockSizes: [22], blockColours: ['17,24,39'] });
+    assert.equal(judgeStyleFidelity(page).issues.some((i) => i.type === 'off-scale-size'), true);
+    const merged = mergeReferenceScale(page, { sizes: [22, 16], colours: ['17,24,39'], backgrounds: [] });
+    assert.deepEqual(judgeStyleFidelity(merged).issues, []);
+    assert.equal(judgeStyleFidelity({ ...merged, blockSizes: [37] }).issues.some((i) => i.type === 'off-scale-size'), true);
+  });
+  test('no reference leaves the facts untouched', () => { const f = facts({ pageSizes: [16] }); assert.equal(mergeReferenceScale(f, null), f); });
 });

@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildClaudeArgs, parseClaudeOutput, classifyClaudeError, workerIdFrom, backoffMs, logLine, clock, decideClaimFailure, SUSPECT_404_MS, deliverWithRetry, FINAL_STATUSES } from '../../tools/claude-code-worker/lib.mjs';
+import { msUntilReset, buildClaudeArgs, parseClaudeOutput, classifyClaudeError, workerIdFrom, backoffMs, logLine, clock, decideClaimFailure, SUSPECT_404_MS, deliverWithRetry, FINAL_STATUSES } from '../../tools/claude-code-worker/lib.mjs';
 
 describe('the worker runs Claude Code as a plain text writer', () => {
   test('no tools, no saved sessions, none of the account\'s settings or instructions, no skills or connectors', () => {
@@ -29,7 +29,8 @@ describe('what Claude Code printed', () => {
   });
   test('an error Claude Code reports itself is read for what it means', () => {
     const limit = parseClaudeOutput({ stdout: JSON.stringify({ is_error: true, result: 'Claude usage limit reached. Your limit will reset at 3pm.' }) });
-    assert.deepEqual([limit.ok, limit.kind, limit.retryable, limit.cooldownMs], [false, 'limit', true, 600_000]);
+    assert.deepEqual([limit.ok, limit.kind, limit.retryable], [false, 'limit', true]);
+    assert.ok(limit.cooldownMs >= 60_000 && limit.cooldownMs <= 8 * 60 * 60_000); // rests until the 3pm it names
   });
   test('a timeout is retryable; a kill signal is described', () => {
     assert.deepEqual([parseClaudeOutput({ timedOut: true }).kind, parseClaudeOutput({ timedOut: true }).retryable], ['timeout', true]);
@@ -139,4 +140,22 @@ webTest('the worker keeps cache tokens, the reported cost and the model, and lea
   assertWeb.deepEqual(full.usage, { input: 10, output: 4, cacheRead: 900, cacheCreation: 30, costUsd: 0.012, model: 'claude-haiku-4-5' });
   const bare = parseClaudeOutputWeb({ stdout: JSON.stringify({ is_error: false, result: 'ok', usage: { input_tokens: 1, output_tokens: 2 } }) });
   assertWeb.deepEqual(bare.usage, { input: 1, output: 2 });
+});
+
+describe('an account limit is rested until it lifts, never failed request after request', () => {
+  const weekly = "You've hit your weekly limit · resets 3:45am (Asia/Katmandu)";
+  const session = "You've hit your session limit · resets 2:55pm (Asia/Katmandu)";
+  test("both wordings seen in production are a limit: given back, never the request's fault", () => {
+    for (const t of [weekly, session]) { const c = classifyClaudeError(t); assert.deepEqual([c.kind, c.retryable], ['limit', true], t); }
+  });
+  test('the worker rests until the named reset time (in that zone), a half minute past it', () => {
+    const at = Date.parse('2026-11-29T08:00:00Z'); // 13:45 in Nepal
+    assert.equal(msUntilReset(session, at), (70 * 60 + 30) * 1000);   // 14:55 is 70 minutes on
+    assert.equal(msUntilReset(weekly, at), (14 * 60 * 60 + 30) * 1000); // 03:45 next day is 14h on
+    assert.equal(msUntilReset('usage limit reached', at), null);
+  });
+  test('the rest is bounded to a working day and never under a minute; no time named means ten minutes', () => {
+    assert.equal(classifyClaudeError('usage limit reached').cooldownMs, 10 * 60_000);
+    assert.ok(classifyClaudeError(weekly).cooldownMs <= 8 * 60 * 60_000 && classifyClaudeError(weekly).cooldownMs >= 60_000);
+  });
 });

@@ -87,13 +87,16 @@ export function learnBlogFaqTemplate(site, { listPages = defaultListPages, fetch
   if (!force && hit && now - hit.at < (hit.found ? TTL_MS : 30 * 60 * 1000)) return hit.promise;
   const promise = (async () => {
     const pages = pickBlogFaqSourcePages(await listPages(site.id));
-    const htmls = [];
+    const htmls = []; const urls = [];
     for (let i = 0; i < pages.length; i += 6) {
       // eslint-disable-next-line no-await-in-loop
-      htmls.push(...await Promise.all(pages.slice(i, i + 6).map(async (url) => { try { return await fetchHtml(url); } catch { return null; } })));
+      const got = await Promise.all(pages.slice(i, i + 6).map(async (url) => { try { return await fetchHtml(url); } catch { return null; } }));
+      got.forEach((h, j) => { if (h) { htmls.push(h); urls.push(pages[i + j]); } });
     }
-    const t = learnHtmlFaqTemplate(htmls.filter(Boolean));
-    return t ? { wrapper: t.wrapper, row: t.row, learnedFrom: `blog:${t.learnedFrom} posts` } : null;
+    const t = learnHtmlFaqTemplate(htmls);
+    // referenceUrl: a post that carries this very FAQ. The style check reads the type scale and colours the site really uses for it from there (a translated post with no FAQ yet cannot show them).
+    const at = t ? htmls.findIndex((h) => { const x = faqBlockTemplate(h); return x && x.wrapper === t.wrapper; }) : -1;
+    return t ? { wrapper: t.wrapper, row: t.row, learnedFrom: `blog:${t.learnedFrom} posts`, referenceUrl: at >= 0 ? urls[at] : null } : null;
   })().catch(() => null);
   const entry = { at: now, promise, found: false };
   blogCache.set(site.id, entry);

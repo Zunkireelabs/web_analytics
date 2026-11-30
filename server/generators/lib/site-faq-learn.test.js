@@ -111,6 +111,7 @@ describe('the BLOG FAQ standard, learned from the site\'s own blog posts', () =>
     const t = await learnBlogFaqTemplate({ id: 5 }, { listPages: async () => ['https://s.example/blog/a/', 'https://s.example/blog/b/', 'https://s.example/blog/c/', 'https://s.example/blog/odd/'], fetchHtml });
     assert.match(t.wrapper, /<h3 class="h">Frequently asked questions<\/h3>/); assert.match(t.wrapper, /\{\{ROWS\}\}/);
     assert.match(t.row, /\{\{QUESTION\}\}/); assert.match(t.learnedFrom, /^blog:/);
+    assert.match(t.referenceUrl, /^https:\/\/s\.example\/blog\/[abc]\/$/); // a post that really carries the FAQ, never the one without
   });
   test('a site whose posts carry no FAQ (or too few) has no blog standard, and nothing is invented', async () => {
     clearBlogFaqCache();

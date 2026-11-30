@@ -1,5 +1,6 @@
 import { activeModelFor } from './lib/model-override.js';
 import { recordUsage, withUsageContext } from './store/llm-usage.js';
+import { assertWithinUsageCap } from './lib/usage-gate.js';
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 import { withAgentMemory } from './agent-memory.js';
@@ -163,8 +164,8 @@ async function trackProviderFailures(run) {
 }
 // Every call carries its project into the usage ledger (store/llm-usage.js) through this context, so no provider call site below needs a siteId of its own.
 const usageCtx = (o) => ({ siteId: Number.isInteger(o?.siteId) ? o.siteId : null, generatorId: o?.generatorId, task: o?.task });
-export const callLLM = (system, user, options = {}) => withUsageContext(usageCtx(options), () => trackProviderFailures(() => callLLMUntracked(system, user, options)));
-export const callLLMWithImages = (system, user, images, options = {}) => withUsageContext(usageCtx(options), () => trackProviderFailures(() => callLLMWithImagesUntracked(system, user, images, options)));
+export const callLLM = (system, user, options = {}) => withUsageContext(usageCtx(options), async () => { await assertWithinUsageCap(usageCtx(options)); return trackProviderFailures(() => callLLMUntracked(system, user, options)); });
+export const callLLMWithImages = (system, user, images, options = {}) => withUsageContext(usageCtx(options), async () => { await assertWithinUsageCap(usageCtx(options)); return trackProviderFailures(() => callLLMWithImagesUntracked(system, user, images, options)); });
 
 export const MODEL_DEFAULTS = {
   openai: { daily: 'gpt-4o-mini', monthly: 'gpt-4o' },

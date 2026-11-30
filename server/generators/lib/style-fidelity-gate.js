@@ -255,6 +255,29 @@ export function measureBlockMobile() {
 }
 /* eslint-enable no-undef */
 
+// The sizes, text colours and backgrounds the site really uses on a page that already carries this component (browser side, runs on the reference page).
+/* eslint-disable no-undef */
+export function measureReferenceScale() {
+  const num = (c) => { const m = /rgba?\(([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)(?:[ ,/]+([\d.]+))?\)/.exec(c); return m ? { r: +m[1], g: +m[2], b: +m[3], a: m[4] == null ? 1 : +m[4] } : null; };
+  const key = (c) => `${c.r},${c.g},${c.b}`;
+  const sizes = new Set(); const colours = new Set(); const bgs = new Set(); let seen = 0;
+  for (const el of document.body.querySelectorAll('*')) {
+    if (seen++ > 3000) break;
+    const cs = getComputedStyle(el); const b = num(cs.backgroundColor); if (b && b.a > 0.05) bgs.add(key(b));
+    if (![...el.childNodes].some((x) => x.nodeType === 3 && x.textContent.trim().length > 1) || el.getBoundingClientRect().height <= 0) continue;
+    sizes.add(Math.round(parseFloat(cs.fontSize))); const c = num(cs.color); if (c) colours.add(key(c));
+  }
+  return { sizes: [...sizes], colours: [...colours], backgrounds: [...bgs] };
+}
+/* eslint-enable no-undef */
+
+/** Pure. Adds what a reference page (one that already carries this component) uses to what the target page uses, for the size and colour checks only. */
+export function mergeReferenceScale(facts, ref) {
+  if (!facts || !ref) return facts;
+  const u = (a, b) => [...new Set([...(a || []), ...(b || [])])];
+  return { ...facts, pageSizes: u(facts.pageSizes, ref.sizes), pageColours: u(facts.pageColours, ref.colours), pageBackgrounds: u(facts.pageBackgrounds, ref.backgrounds) };
+}
+
 const sameStyle = (a, b) => a.weight === b.weight && Math.abs(a.size - b.size) < 0.5 && a.color === b.color && a.italic === b.italic && a.upper === b.upper;
 const parseKey = (k) => { const [r, g, b] = String(k).split(',').map(Number); return { r, g, b }; };
 const colourDistance = (a, b) => Math.sqrt((a.r - b.r) ** 2 + (a.g - b.g) ** 2 + (a.b - b.b) ** 2);
@@ -330,7 +353,9 @@ export function judgeStyleFidelity(facts, { kind = 'qa', mobile = null } = {}) {
  * @returns {Promise<{ ok: boolean, skip?: boolean, passed?: boolean, issues?, warnings?, injected?: string, reason?: string, error?: string }>}
  *   ok false = the check could not run (page unreachable, no browser): the caller HOLDS the draft, it is never a pass.
  */
-export async function checkStyleFidelity({ pageUrl, marker, newContentHtml, launchBrowserFn = launchBrowser } = {}) {
+// referenceUrls: pages where the site itself already shows this component (set only when the block IS the site's own learned template). A page type's design is what the
+// site does across that type, not only what this one page happens to show: a translated post with no FAQ yet has no FAQ-sized text to compare against.
+export async function checkStyleFidelity({ pageUrl, marker, newContentHtml, referenceUrls = [], launchBrowserFn = launchBrowser } = {}) {
   const kind = STYLE_CHECKED_MARKERS[marker];
   if (!kind) return { ok: true, skip: true, reason: 'marker-not-judged' };
   if (!pageUrl || newContentHtml == null || !String(newContentHtml).trim()) return { ok: false, reason: 'missing-input', error: 'pageUrl and newContentHtml are required.' };
@@ -343,7 +368,16 @@ export async function checkStyleFidelity({ pageUrl, marker, newContentHtml, laun
     try { await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS }); } catch (err) { return { ok: false, reason: 'unreachable', error: err.message }; }
     // fonts and the site's stylesheet decide the computed styles; give them a moment, never forever
     await page.waitForLoadState('load', { timeout: 8000 }).catch(() => {});
-    const facts = await page.evaluate(measureBlockStyle, [marker, String(newContentHtml)]);
+    let facts = await page.evaluate(measureBlockStyle, [marker, String(newContentHtml)]);
+    for (const refUrl of (referenceUrls || []).filter(Boolean).slice(0, 1)) {
+      try {
+        const rp = await context.newPage();
+        await rp.goto(refUrl, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
+        await rp.waitForLoadState('load', { timeout: 8000 }).catch(() => {});
+        facts = mergeReferenceScale(facts, await rp.evaluate(measureReferenceScale));
+        await rp.close();
+      } catch { /* an unreachable reference only means the page is judged on its own, as before */ }
+    }
     let mobile = null;
     if (facts.injected) {
       await page.setViewportSize({ width: MOBILE_VIEWPORT.width, height: MOBILE_VIEWPORT.height });
