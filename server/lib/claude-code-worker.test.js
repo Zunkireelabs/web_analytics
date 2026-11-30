@@ -160,9 +160,12 @@ describe('an account limit is rested until it lifts, never failed request after 
   });
 });
 
+
 webTest('a request that came with screenshots may also use Read, and nothing else; without screenshots it stays text-only', () => {
   const tools = (a) => a[a.indexOf('--tools') + 1];
   assertWeb.equal(tools(buildArgsWeb({ systemFile: 's', hasImages: true })), 'Read');
   assertWeb.equal(tools(buildArgsWeb({ systemFile: 's', hasImages: true, webSearch: true })), 'WebSearch,WebFetch,Read');
   assertWeb.equal(tools(buildArgsWeb({ systemFile: 's', hasImages: false })), '');
 });
+
+
