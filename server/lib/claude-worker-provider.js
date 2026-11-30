@@ -37,11 +37,19 @@ export async function routeCall({ generatorId } = {}, { env = process.env, onlin
   throw workerUnavailable('The Claude Code worker is not connected, so no fix can be written right now. It runs when the laptop is open; this is retried on the next pass.', { workerOffline: true });
 }
 
+export const MAX_WORKER_IMAGES = 4;
+export const MAX_WORKER_IMAGE_CHARS = 8 * 1024 * 1024;
+
 /** Sends the call through the queue and waits for the worker's text. */
-export async function callViaWorker({ system, user, generatorId = null, siteId = null, maxTokens = null, tier = 'daily', pageUrl = null, waitMs = null, webSearch = false }, { env = process.env, enqueue = enqueueRequest, wait = waitForRequest } = {}) {
+export async function callViaWorker({ system, user, generatorId = null, siteId = null, maxTokens = null, tier = 'daily', pageUrl = null, waitMs = null, webSearch = false, images = null }, { env = process.env, enqueue = enqueueRequest, wait = waitForRequest } = {}) {
   // A call a person is waiting on (the draft editor) passes its own, shorter wait; everything else keeps the long default.
   const timeoutMs = waitMs ? Math.max(5_000, Number(waitMs)) : workerWaitMs(env);
-  const id = await enqueue({ siteId, generatorId, system, user, options: { maxTokens, tier, pageUrl, ...(webSearch ? { webSearch: true } : {}) }, ttlMs: timeoutMs });
+  // Screenshots (base64 JPEG) travel with the request; the worker saves them in its own empty folder and lets Claude Code look at them. They are purged with the row (7 days).
+  const shots = Array.isArray(images) ? images.filter((x) => typeof x === 'string' && x).slice(0, MAX_WORKER_IMAGES) : [];
+  if (shots.reduce((n, x) => n + x.length, 0) > MAX_WORKER_IMAGE_CHARS) {
+    throw Object.assign(new Error('The screenshots are too large to send to the Claude worker.'), { status: 400, userFacing: true });
+  }
+  const id = await enqueue({ siteId, generatorId, system, user, options: { maxTokens, tier, pageUrl, ...(webSearch ? { webSearch: true } : {}), ...(shots.length ? { images: shots, imageType: 'image/jpeg' } : {}) }, ttlMs: timeoutMs });
   const r = await wait(id, { timeoutMs });
   if (r.ok) return r.text;
   throw workerUnavailable(

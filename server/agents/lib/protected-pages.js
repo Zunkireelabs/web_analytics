@@ -26,6 +26,10 @@ export const PROTECTED_CHANGE_GENERATORS = new Set([
 export const PROTECTED_MIN_CLICKS = Number(process.env.PROTECTED_PAGE_MIN_CLICKS || 5);
 export const PROTECTED_MIN_IMPRESSIONS_FOR_POSITION = Number(process.env.PROTECTED_PAGE_MIN_IMPRESSIONS || 50);
 export const PROTECTED_MAX_POSITION = Number(process.env.PROTECTED_PAGE_MAX_POSITION || 5);
+// A page that is seen a lot but clicked little is not one to protect: it is the one that needs click work (title, description), and a change there can only help. So a page
+// counts as protected only while its click-through is healthy. Below these rates it is open to the automatic title/content fixes.
+export const PROTECTED_MIN_CTR = Number(process.env.PROTECTED_PAGE_MIN_CTR || 0.01);
+export const PROTECTED_MIN_CTR_FOR_POSITION = Number(process.env.PROTECTED_PAGE_MIN_CTR_FOR_POSITION || 0.03);
 
 // Recommendation page keys carry suffixes (`url::focus`, `url::typography-
 // drift::1`); the protected set holds plain page URLs. www/apex and a trailing
@@ -44,12 +48,16 @@ export function normalizePageKey(page) {
 // weighted. Pure, so the thresholds are testable without a database.
 export function computeProtectedPages(rows, {
   minClicks = PROTECTED_MIN_CLICKS, minImpressions = PROTECTED_MIN_IMPRESSIONS_FOR_POSITION, maxPosition = PROTECTED_MAX_POSITION,
+  minCtr = PROTECTED_MIN_CTR, minCtrForPosition = PROTECTED_MIN_CTR_FOR_POSITION,
 } = {}) {
   const pages = new Set();
   for (const r of rows || []) {
     const impressions = Number(r.impressions) || 0;
     const avgPos = impressions > 0 ? Number(r.positionSum) / impressions : null;
-    if (Number(r.clicks) >= minClicks || (impressions >= minImpressions && avgPos != null && avgPos <= maxPosition)) {
+    const ctr = impressions > 0 ? (Number(r.clicks) || 0) / impressions : 0;
+    const earnsClicks = Number(r.clicks) >= minClicks && ctr >= minCtr;
+    const ranksTopAndConverts = impressions >= minImpressions && avgPos != null && avgPos <= maxPosition && ctr >= minCtrForPosition;
+    if (earnsClicks || ranksTopAndConverts) {
       pages.add(normalizePageKey(r.page));
     }
   }

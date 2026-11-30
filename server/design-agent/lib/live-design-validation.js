@@ -270,6 +270,23 @@ export async function defaultCaptureFn(url, { propertyType } = {}) {
   });
 }
 
+// The page as a browser shows it, for a site that builds its pages in the browser (the served HTML is an empty shell). Shares the capture limiter, so it never adds
+// browsers beyond the process-wide cap.
+export async function defaultRenderHtml(url) {
+  return captureLimiter(async () => {
+    const { launchBrowser } = await import('../live-analysis/capture.js');
+    const browser = await launchBrowser();
+    try {
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      const page = await context.newPage();
+      await page.goto(url, { waitUntil: 'networkidle', timeout: 30_000 }).catch(() => page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 }));
+      return await page.content();
+    } finally {
+      await browser.close().catch(() => {});
+    }
+  });
+}
+
 // Rendered visual check (visual-design-check.js), cached per URL for 10 minutes so a group sample is
 // rendered once, not once per page validated against it.
 const tokenCache = createFetchCache({ ttlMs: 10 * 60_000, maxEntries: 200 });
@@ -376,6 +393,7 @@ export async function validatePageDesign(site, pageUrl, {
   scanConcurrency = SCAN_CONCURRENCY,
   maxGroupScan = MAX_GROUP_SCAN,
   visualCheck = defaultVisualCheck,
+  renderHtml,
 } = {}) {
   const profile = site?.url_file_map?.siteRoot?.designProfile;
   if (!pageUrl) return { status: 'skipped', reason: 'no-page-url', context: null, proposal: null };
@@ -387,7 +405,20 @@ export async function validatePageDesign(site, pageUrl, {
 
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(new Error('deadline')), deadlineMs);
-  const live = (url) => loadLivePage(pageCache, site.id, url, fetchHtml, ac.signal);
+  // With the real fetch, an unreadable page (served HTML has no structure) is read once more as the browser renders it, so a browser-built site is validated, not parked
+  // as "waiting for a design review" forever. Injected fetchers (tests) get no browser unless they pass renderHtml.
+  const render = renderHtml === undefined ? (fetchHtml === defaultFetchHtml ? defaultRenderHtml : null) : renderHtml;
+  const live = async (url) => {
+    const served = await loadLivePage(pageCache, site.id, url, fetchHtml, ac.signal);
+    if (!render || !isUnreadableFingerprint(served.fp)) return served;
+    return pageCache(`${site.id}|rendered|${url}`, async () => {
+      try {
+        const html = await render(url, { signal: ac.signal });
+        const fp = computeLayoutFingerprint(html);
+        return isUnreadableFingerprint(fp) ? served : { html, fp };
+      } catch { return served; }
+    });
+  };
   const absUrl = (path) => { try { return new URL(path, pageUrl).href; } catch { return null; } };
 
   try {

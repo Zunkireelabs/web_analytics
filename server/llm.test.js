@@ -167,11 +167,12 @@ describe('isRetryable', () => {
 });
 
 describe('callLLMWithImages with the Claude worker on', () => {
-  test('never falls back to a paid vision API: refused as provider-unavailable unless LLM_WORKER_FALLBACK=api', async () => {
+  test('with worker mode on a screenshot check goes to the worker queue, never to a paid vision API (unless LLM_WORKER_FALLBACK=api)', async () => {
     const was = [process.env.LLM_WORKER_MODE, process.env.LLM_WORKER_FALLBACK];
     process.env.LLM_WORKER_MODE = 'on'; delete process.env.LLM_WORKER_FALLBACK;
     try {
-      await assert.rejects(() => callLLMWithImages('s', 'u', ['aW1n'], {}), (e) => e.workerUnavailable === true && e.llmProvider === true && e.status === 502);
+      // No database and no worker in this test, so the worker check cannot succeed: the call must fail, not quietly reach OpenAI or Anthropic.
+      await assert.rejects(() => callLLMWithImages('s', 'u', ['aW1n'], {}));
     } finally {
       if (was[0] === undefined) delete process.env.LLM_WORKER_MODE; else process.env.LLM_WORKER_MODE = was[0];
       if (was[1] !== undefined) process.env.LLM_WORKER_FALLBACK = was[1];

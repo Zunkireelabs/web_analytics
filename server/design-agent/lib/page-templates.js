@@ -63,6 +63,8 @@ export const PAGE_TEMPLATE_TYPES_FOR_GENERATOR = Object.freeze({
 
 // A pattern approved by a person for a page type the site has no page of yet (review kind
 // 'new-page-pattern', stored at designProfile.approvedPagePatterns[type]).
+export const autoInferPatterns = (env = process.env) => String(env.NEW_PAGE_PATTERN_APPROVAL || '').toLowerCase() !== 'required';
+
 function approvedPatternMatch(profile, candidateTypes) {
   for (const type of candidateTypes) {
     const p = profile?.approvedPagePatterns?.[type];
@@ -196,7 +198,15 @@ export async function resolveOrCreateCanonicalPageTemplate(site, candidateTypes,
   // pattern a PERSON approved for this type. Borrowing the site's most established pattern of an
   // UNRELATED type is no longer done silently: it becomes a suggestion that waits for approval
   // (a 'new-page-pattern' proposal), and the draft is held until then.
-  const match = firstMatchingPattern(patterns, candidateTypes) || approvedPatternMatch(profile, candidateTypes);
+  let match = firstMatchingPattern(patterns, candidateTypes) || approvedPatternMatch(profile, candidateTypes);
+  if (!match) {
+    const suggestion = inferTemplateFromDesignLanguage(patterns, candidateTypes[0]);
+    // The site has captured design language but no page of this type yet. By default the layout is built from the site's OWN most established page shape (provenance recorded as
+    // inferredFromPageType), and the page-design and style-fidelity checks still judge the result. NEW_PAGE_PATTERN_APPROVAL=required restores the old hold for a person's approval.
+    if (suggestion && autoInferPatterns()) {
+      match = { type: candidateTypes[0], pattern: suggestion.pattern, inferredFrom: suggestion.inferredFrom, autoInferred: true };
+    }
+  }
   if (!match) {
     const suggestion = inferTemplateFromDesignLanguage(patterns, candidateTypes[0]);
     return {
@@ -210,7 +220,7 @@ export async function resolveOrCreateCanonicalPageTemplate(site, candidateTypes,
 
   const existing = existingTemplates[match.type];
   // A template persisted earlier by the old silent-borrowing path is not trusted unless approved.
-  if (existing?.inferredFromPageType && !existing.approvedBy && !match.approved) { /* recompose below */ } else
+  if (existing?.inferredFromPageType && !existing.approvedBy && !match.approved && !match.autoInferred) { /* recompose below */ } else
   if (existing && profile.derivedAt && existing.derivedFromProfileVersion === profile.derivedAt) {
     return { ok: true, template: existing, source: 'existing', pageType: match.type };
   }

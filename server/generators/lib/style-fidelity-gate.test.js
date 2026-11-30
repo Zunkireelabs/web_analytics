@@ -276,8 +276,12 @@ describe('repairStyleIssues: a style failure is repaired toward the page\'s OWN 
   });
   test('a font size the page never uses snaps to the nearest size it does use, in arbitrary, named and inline forms', () => {
     const r = repairStyleIssues('<h3 class="text-[22px] md:text-[22px]" style="font-size:22px">q</h3><p class="text-lg">a</p>', [{ type: 'off-scale-size' }], M);
-    assert.match(r.html, /text-\[24px\] md:text-\[24px\]/); assert.match(r.html, /font-size:24px/); assert.match(r.html, /class="text-lg"/, 'a size the page uses (18px) is left alone');
+    assert.match(r.html, /text-2xl md:text-2xl/, 'a default-scale size is written as its named class, which the page-design check accepts'); assert.match(r.html, /font-size:24px/); assert.match(r.html, /class="text-lg"/, 'a size the page uses (18px) is left alone');
     assert.deepEqual(r.applied, ['22px -> 24px']);
+  });
+  test('a size outside the default scale is still written as an arbitrary value', () => {
+    const r = repairStyleIssues('<h3 class="text-[22px]">q</h3>', [{ type: 'off-scale-size' }], { ...M, pageSizes: [16, 26] });
+    assert.match(r.html, /text-\[26px\]/);
   });
   test('a colour the page never uses becomes the nearest colour it does use', () => {
     const r = repairStyleIssues('<p class="text-[#c81e1e]" style="color:#c81e1e">x</p>', [{ type: 'off-palette-colour' }], M);

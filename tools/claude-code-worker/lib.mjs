@@ -8,12 +8,14 @@
  *   --disable-slash-commands / --strict-mcp-config   no skills, no connectors
  * The system prompt goes in a file (it can be tens of kilobytes) and the user prompt on stdin.
  */
-export function buildClaudeArgs({ systemFile, model = null, webSearch = false }) {
+export function buildClaudeArgs({ systemFile, model = null, webSearch = false, hasImages = false }) {
   const args = [
     '-p', '--output-format', 'json',
     // Text only, EXCEPT a request that asked for web research (finding official sources for a post): that one may search and read pages, and nothing else. Shell, files
     // and every other tool stay off. The server verifies every URL it gets back (lib/verified-sources.js), so a wrong page found here still never ships.
-    '--tools', webSearch ? 'WebSearch,WebFetch' : '',
+    // A request that came with screenshots may also use Read, so Claude Code can look at them. It runs inside the request's own empty folder holding only those images, and a read
+    // outside that folder is not permitted in this non-interactive mode.
+    '--tools', [webSearch ? 'WebSearch,WebFetch' : '', hasImages ? 'Read' : ''].filter(Boolean).join(','),
     '--no-session-persistence',
     '--setting-sources', '',
     '--disable-slash-commands',

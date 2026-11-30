@@ -15,14 +15,16 @@ import assert from 'node:assert/strict';
 const resolve = (p) => new URL(p, import.meta.url).href;
 
 let llmResponse;   // array, or an Error to reject with
+let llmQueue = []; // when set, answers for the first calls in order (then llmResponse)
 let pageFetch;
 let rankingPages;
 
 mock.module(resolve('../llm.js'), {
   namedExports: {
     callLLMForJson: async () => {
-      if (llmResponse instanceof Error) throw llmResponse;
-      return llmResponse;
+      const next = llmQueue.length ? llmQueue.shift() : llmResponse;
+      if (next instanceof Error) throw next;
+      return next;
     },
   },
 });
@@ -46,6 +48,7 @@ const { generate, meta } = await import('./internal-links.js');
 const SOURCE = 'https://example.com/source';
 
 beforeEach(() => {
+  llmQueue = [];
   pageFetch = { ok: true, analysis: { bodyText: 'Real body text about hiking boots and trail maintenance.' } };
   rankingPages = [
     { dim_value: 'https://example.com/boots' },
@@ -121,6 +124,32 @@ describe('internal-links generator — mustLinkTo (query-cannibalization resolut
     llmResponse = [{ anchorText: 'winning page', targetUrl: 'https://example.com/winner', rationale: 'r' }];
     const { content } = await generate({ siteId: 1, params: { page: SOURCE, mustLinkTo: 'https://example.com/winner' } });
     assert.deepEqual(content.suggestions, [{ anchorText: 'winning page', targetUrl: 'https://example.com/winner', rationale: 'r' }]);
+  });
+
+  test('rewrites anchors once, with the reason, when every first anchor fails the guard, instead of refusing', async () => {
+    llmQueue = [
+      [{ anchorText: 'completely unrelated words', targetUrl: 'https://example.com/boots', rationale: 'r' }],
+      [{ anchorText: 'our guide to boots', targetUrl: 'https://example.com/boots', rationale: 'r' }],
+    ];
+    const { content } = await generate({ siteId: 1, params: { page: SOURCE } });
+    assert.deepEqual(content.suggestions.map((s) => s.anchorText), ['our guide to boots']);
+  });
+
+  test('still refuses when the rewritten anchors fail the guard too', async () => {
+    llmQueue = [
+      [{ anchorText: 'completely unrelated words', targetUrl: 'https://example.com/boots', rationale: 'r' }],
+      [{ anchorText: 'still unrelated words', targetUrl: 'https://example.com/boots', rationale: 'r' }],
+    ];
+    await assert.rejects(generate({ siteId: 1, params: { page: SOURCE } }), /does not describe its target page/);
+  });
+
+  test('a provider outage during the rewrite keeps its own failure', async () => {
+    const outage = Object.assign(new Error('worker not connected'), { llmProvider: true, workerUnavailable: true });
+    llmQueue = [
+      [{ anchorText: 'completely unrelated words', targetUrl: 'https://example.com/boots', rationale: 'r' }],
+      outage,
+    ];
+    await assert.rejects(generate({ siteId: 1, params: { page: SOURCE } }), /worker not connected/);
   });
 
   test('still drops a suggestion the model aims anywhere but the required target', async () => {

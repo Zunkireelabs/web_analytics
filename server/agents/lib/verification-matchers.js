@@ -112,8 +112,13 @@ export function matchSchemaState(content, expected) {
       if (!raw) return { present: null, evidence: { error: 'no block text was recorded' } };
       return { present: !normalizeForMatch(content).includes(raw), evidence: { duplicateType: type, check: 'removed block no longer in the file' } };
     }
-    const count = blocks.reduce((n, b) => n + typedNodes(b).filter((x) => typesOf(x).includes(type)).length, 0);
-    return { present: count === 1, evidence: { duplicateType: type, remaining: count, expected: 1, unparseableBlocks: failures.length } };
+    const parsedCount = blocks.reduce((n, b) => n + typedNodes(b).filter((x) => typesOf(x).includes(type)).length, 0);
+    // A block that does not parse as plain JSON (template syntax inside the page's source, such as `{...}` expressions) can still be seen to hold the type. Not counting it made a
+    // page with one FAQPage in such a block read as "no FAQPage left", so a correct duplicate removal was refused at approval.
+    const typeInText = new RegExp(`["']@type["']\\s*:\\s*(?:\\[[^\\]]*)?["']${type.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`);
+    const inUnparseable = failures.filter((raw) => typeInText.test(raw)).length;
+    const count = parsedCount + inUnparseable;
+    return { present: count === 1, evidence: { duplicateType: type, remaining: count, expected: 1, unparseableBlocks: failures.length, ...(inUnparseable ? { seenInUnparseableBlocks: inUnparseable } : {}) } };
   }
   if (expected?.fixType === 'repair-malformed') {
     if (!blocks.length && !failures.length) return { present: null, evidence: { error: 'this file holds no JSON-LD block to inspect' } };
