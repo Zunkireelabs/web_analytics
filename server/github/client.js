@@ -351,7 +351,11 @@ export async function getBranchSha(site, branch) {
 // truth every other function here and in implementers/lib/github-ops.js
 // uses instead of each inlining its own `site.repo_default_branch || 'main'`
 // fallback.
+// A site can name its own WORKING branch (url_file_map.workBranch) when the branch it really builds on is not the repository's default: MOBILISE's `main` is
+// behind and all of its work lives on `staging`, so batches are cut from, read from and opened into `staging`. Absent, nothing changes for any site.
 export function defaultBranchName(site) {
+  const work = site?.url_file_map?.workBranch;
+  if (typeof work === 'string' && /^[A-Za-z0-9._\/-]{1,100}$/.test(work.trim())) return work.trim();
   return site.repo_default_branch || 'main';
 }
 
