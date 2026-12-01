@@ -269,3 +269,15 @@ describe('a bad timezone value', () => {
     assert.equal(cyclePhase({ growthStartedAt: new Date('2026-11-01T00:00:00Z'), lastCycleAt: null, now: sun, timezone: 'Not/AZone' }).phase, 'ship');
   });
 });
+
+describe('the topic step is AI work, so it only runs when the worker may (its window)', () => {
+  const site = { id: 5, timezone: 'UTC', growth_started_at: new Date('2026-10-01T00:00:00Z'), keyword_cycle_count: 0, keyword_cycle_last_at: new Date() };
+  const run = async (aiAllowedNow) => {
+    const { runKeywordScheduleForSite } = await import('./keyword-schedule.js');
+    let calls = 0;
+    await runKeywordScheduleForSite(site.id, site, { dryRun: false, deps: { aiAllowedNow: async () => aiAllowedNow, enforceClientTopics: async () => { calls++; return { enforced: false }; }, createRecommendation: async () => ({}) } }).catch(() => {});
+    return calls;
+  };
+  test('outside the worker window the AI topic step is not attempted at all', async () => assert.equal(await run(false), 0));
+  test('inside the worker window it runs', async () => assert.equal(await run(true), 1));
+});
