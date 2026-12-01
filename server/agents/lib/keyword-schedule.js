@@ -216,7 +216,6 @@ export async function runKeywordScheduleForSite(siteId, site, { now = new Date()
 
   // A client's topics document, when it has one, decides what gets written: queue its topics and set aside everything else headed for
   // a blog (client-topics.js). A project without such a document is untouched. A failure here never stops the rest of the schedule.
-
   // The topic step is AI work, and with the Claude worker doing the AI that happens ONLY in the worker's window (10:30-17:00) and only through the worker, never at another
   // hour (owner, 2026-12-01). The 00:00 UTC run therefore skips it; the first tick of the worker's day runs the whole schedule again (cron.js scheduleFirst) and does it then.
   const aiAllowedNow = deps.aiAllowedNow || (async () => {
@@ -224,9 +223,6 @@ export async function runKeywordScheduleForSite(siteId, site, { now = new Date()
     return !ws.deferToWorker() || ws.sessionWindow(ws.workerSessionTimezone(), now).open;
   });
   if (!dryRun && await aiAllowedNow()) {
-
-  if (!dryRun) {
-
     try {
       const enforce = deps.enforceClientTopics || (await import('./client-topics.js')).enforceClientTopicsForSite;
       const r = await enforce(siteId, { site: s });
