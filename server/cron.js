@@ -594,6 +594,17 @@ export function startCron() {
       console.log(`[nightly-recheck] running first in the worker's day, up to ${Math.round(budgetMs / 60_000)} min, before the fixes`);
       try { await runNightlyIssueRecheckForAllSites({ deadlineAt: Date.now() + budgetMs }); } catch (err) { console.error('[cron] nightly issue re-check error:', err.message); }
     });
+    // THE KEYWORD SCHEDULE COMES BEFORE EVERYTHING ELSE in the worker's day (owner, 2026-12-01). It books each project's blog days and, for a topics-only project (MOBILISE), reads its
+    // documents and queues their subjects, and both need the worker online (the topic step asks the AI). The 00:00 UTC run still happens, but with the laptop closed it can only book days; so the
+    // first tick with the worker up runs it again, once, and the blogs due today exist before the fix pass starts. Running it twice a day is safe: a ship day is taken once per cycle, a booked
+    // day is not booked again, and a topic or document already read is skipped.
+    const scheduleFirst = oncePerDay(workerSessionTimezone(), async () => {
+      console.log('[keyword-schedule] running first in the worker\'s day: topics, then each project\'s blog days');
+      try {
+        const { ran } = await withJobLock(jobKeyFor('keyword-schedule', 'all-sites'), () => runKeywordScheduleForAllSites());
+        if (!ran) console.log('[cron] keyword schedule skipped: another process holds the lock');
+      } catch (err) { console.error('[cron] keyword schedule (worker day) error:', err.message); }
+    });
     // THE SYSTEM LEARNS FROM ITS FAILURES (lib/failure-triage.js): once a day, right after the re-check and before the fixes, the worker reads the failure reasons nothing
     // recognises, says what each one means, and the trusted answers are used by the classifier from then on, so the same failure stops showing up as blocked/retry.
     const learnFailuresFirst = oncePerDay(workerSessionTimezone(), async () => {
@@ -615,7 +626,7 @@ export function startCron() {
       await runKeywordDemandCheckIfDueForAllSites();
     });
     cron.schedule(workerSessionCron(), () => locked('worker-session', async () => {
-      await workerSessionTick({ timezone: workerSessionTimezone(), isOnline: workerOnline, runPass: async ({ windowEndsAt }) => { await recheckFirst(); await learnFailuresFirst(); return runAutoRemediationForAllSites({ windowEndsAt }); } });
+      await workerSessionTick({ timezone: workerSessionTimezone(), isOnline: workerOnline, runPass: async ({ windowEndsAt }) => { await scheduleFirst(); await recheckFirst(); await learnFailuresFirst(); return runAutoRemediationForAllSites({ windowEndsAt }); } });
       try { if (await workerOnline()) await gatherKeywords(); } catch (err) { console.error('[cron] Saturday keyword gathering error:', err.message); }
       // Discovery that waited for the worker (it needs the laptop open) is retried here, inside the window, for the projects it was blocked for.
       try { if (await workerOnline()) { const r = await (await import('./lib/keyword-discovery-retry.js')).retryBlockedKeywordDiscovery({ run: runKeywordDemandCheckIfDueForAllSites, listSites: listConnectedSites }); if (r.retried?.length) console.log(`[cron] keyword discovery retried for project(s) ${r.retried.join(', ')}`); } } catch (err) { console.error('[cron] keyword discovery retry error:', err.message); }
