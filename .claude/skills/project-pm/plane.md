@@ -91,21 +91,20 @@ Update the state; add a one-line comment with the merge commit. (Once `stage` ex
 New ticket (search first), linked to the right epic. Don't widen the current ticket.
 
 ### "sync" (regenerate the tracker)
-Rebuild `tasks/TRACKER.md` from Plane, never the other way round:
-1. `workitem list` · pql `stateGroup IN openStates() AND NOT isEpic()` · fields above · `per_page` 100.
-2. For In Progress / In Review tickets only: `workitem_link list` to read the `Branch:` link.
-3. Write the file in the current layout. Sort each table by priority (urgent→low), then id. Owner = assignee
-   names, or `unassigned`.
-   - Header: title, the "generated" note, `Last synced: YYYY-MM-DD by <name>`, the rules section (copy it from
-     the current file unchanged).
-   - Tables: **In progress** and **In review / on stage** (columns `Ticket | Owner | Priority | Branch | What`)
-     · **Todo** · **Waiting on owner** (titles starting `DECIDE`) · **Backlog** (`Ticket | Owner | Priority |
-     What`).
-4. Report problems: urgent/high with no owner; likely duplicates; In Progress / In Review with no `Branch:`
-   link; remote branches with no ticket (`git ls-remote --heads origin`, ignoring `main` and `stage`); open PRs
-   with no `SRANK-` in the title (`gh pr list --state open --json number,title`).
-5. Commit it with the work in hand, or on its own as `SRANK-n: sync tracker`. If git shows a conflict in
-   TRACKER.md, don't merge by hand: take either side, then re-run sync.
+Run the script. It reads Plane and writes only `tasks/TRACKER.md`; on any Plane failure it writes nothing.
+```bash
+~/Projects/zunkireelabs-org/tools/plane/plane-tracker.py --project SRANK \
+  --out "$(git rev-parse --show-toplevel)/tasks/TRACKER.md" --repo "$(git rev-parse --show-toplevel)"
+```
+It keeps the file header and hard rules, drops epics, sorts by priority then id, builds the sections and the
+mechanical flags (urgent/high unowned, open PRs without `SRANK-` in the title). What is left for you: judgement
+notes (likely duplicates, what changed), and the two checks the script does not do: In Progress / In Review
+tickets with no `Branch:` link (`workitem_link list`), and remote branches with no ticket
+(`git ls-remote --heads origin`, ignoring `main` and `stage`). Never hand-edit the file; never copy it back into
+Plane. Commit it with the work in hand, or on its own as `SRANK-n: sync tracker`. If git shows a conflict in
+TRACKER.md, don't merge by hand: take either side, then re-run sync.
+Script missing or not signed in (setup: `INSTALL.md`)? Say so; fall back to MCP (`workitem list` with pql
+`stateGroup IN openStates() AND NOT hasChildren()`, `per_page` 100). Never hunt for a copy.
 
 ## Migrations
 
