@@ -1,7 +1,7 @@
 import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { cyclePhase, splitHalf, splitCycle, evaluateKeyword, nextBlogDays, isShippableKeyword, shapeForKeyword, followUpFor, orderKeywords } from './keyword-schedule.js';
+import { cyclePhase, splitHalf, splitCycle, evaluateKeyword, nextBlogDays, planBlogSlots, isShippableKeyword, shapeForKeyword, followUpFor, orderKeywords } from './keyword-schedule.js';
 
 const start = new Date('2026-10-01T00:00:00Z');
 const at = (n) => new Date(start.getTime() + (n - 1) * 86400000); // day n of the programme
@@ -81,6 +81,29 @@ describe('blog days follow the project gap', () => {
     assert.equal(nextBlogDays(1, { today: '2026-11-16', lastBlogDay: '2026-11-20' })[0], '2026-11-23');
   });
   test('respects a different gap', () => assert.deepEqual(nextBlogDays(2, { today: '2026-11-18', gapDays: 5 }), ['2026-11-18', '2026-11-23']));
+});
+
+describe('planBlogSlots keeps the lane compact', () => {
+  const rec = (id, scheduledFor, extra = {}) => ({ id, params: { ...(scheduledFor ? { scheduledFor } : {}), ...extra } });
+  test("a stray far-future booking no longer pushes everything behind it: today is used when the last blog is old enough", () => {
+    const { slots } = planBlogSlots([rec(1, '2026-12-20'), rec(2), rec(3)], { today: '2026-12-01', lastWritten: '2026-11-25' });
+    assert.deepEqual(slots.map((s) => s.day), ['2026-12-01', '2026-12-04', '2026-12-07']);
+  });
+  test('days start 3 after the last blog written when that is still ahead', () => {
+    assert.equal(planBlogSlots([rec(1)], { today: '2026-12-01', lastWritten: '2026-11-30' }).slots[0].day, '2026-12-03');
+  });
+  test('an overdue booking goes first, then hand-added, then the rest', () => {
+    const { slots } = planBlogSlots([rec(1), rec(2, null, { clientRequested: true }), rec(3, '2026-11-29')], { today: '2026-12-01', lastWritten: null });
+    assert.deepEqual(slots.map((s) => s.id), [3, 2, 1]);
+  });
+  test('at most five are laid out; extras holding a stale day are cleared; running it again changes nothing', () => {
+    const open = [rec(1, '2026-12-01'), rec(2, '2026-12-04'), rec(3, '2026-12-07'), rec(4, '2026-12-10'), rec(5, '2026-12-13'), rec(6, '2026-12-30'), rec(7)];
+    const first = planBlogSlots(open, { today: '2026-12-01', lastWritten: null });
+    assert.deepEqual(first.slots.map((s) => s.id), [1, 2, 3, 4, 5]);
+    assert.deepEqual(first.clear, [6], 'the sixth holds a day beyond the five-day window, so it is released');
+    const again = planBlogSlots(open.map((r) => { const s = first.slots.find((x) => x.id === r.id); return s ? rec(r.id, s.day) : rec(r.id); }), { today: '2026-12-01', lastWritten: null });
+    assert.deepEqual(again.slots, first.slots);
+  });
 });
 
 describe('what may ship', () => {
