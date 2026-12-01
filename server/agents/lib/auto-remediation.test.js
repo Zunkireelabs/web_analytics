@@ -352,7 +352,7 @@ mock.module(resolve('../../routes/action-center.js'), {
   },
 });
 
-const { autoRemediateSafeRecommendations, shipDraftForRecommendation, selectRemediationCandidates } = await import('./auto-remediation.js');
+const { autoRemediateSafeRecommendations, shipDraftForRecommendation, selectRemediationCandidates, recentActEvidence } = await import('./auto-remediation.js');
 
 describe('auto-remediation — opt-in gate', () => {
   beforeEach(reset);
@@ -2052,5 +2052,21 @@ describe('isAlreadyLinkedEmptyDraft', () => {
     assert.equal(isAlreadyLinkedEmptyDraft('faq', empty), false);
     assert.equal(isAlreadyLinkedEmptyDraft('internal-links', { content: { suggestions: [], note: 'No other ranking pages found in the recent window to link to.' } }), false);
     assert.equal(isAlreadyLinkedEmptyDraft('internal-links', { content: { suggestions: [{ anchorText: 'a', targetUrl: 'https://x/y' }], note: 'already links to every candidate' } }), false);
+  });
+});
+
+
+describe('recentActEvidence: the analyst lane only trusts recent evidence', () => {
+  const day = 24 * 60 * 60 * 1000; const now = Date.parse('2026-12-02T00:00:00Z');
+  test('keeps evidence written within the window and drops older evidence (the 2026-11-26 rows)', () => {
+    const rows = [{ finding_id: 'new', updated_at: '2026-12-01T00:00:00Z' }, { finding_id: 'old', updated_at: '2026-11-26T00:00:00Z' }];
+    assert.deepEqual(recentActEvidence(rows, { now, maxAgeMs: 3 * day }).map((r) => r.finding_id), ['new']);
+  });
+  test('all evidence stale gives an empty list, so the lane falls back to the pages declining now', () => {
+    assert.deepEqual(recentActEvidence([{ finding_id: 'old', created_at: '2026-11-26T00:00:00Z' }], { now, maxAgeMs: 3 * day }), []);
+  });
+  test('a row with no readable date does not count; no rows is fine', () => {
+    assert.deepEqual(recentActEvidence([{ finding_id: 'x' }], { now }), []);
+    assert.deepEqual(recentActEvidence(null, { now }), []);
   });
 });

@@ -68,3 +68,23 @@ describe('blog topic cleanup', () => {
     assert.equal(none.reason, 'nothing-to-change'); assert.deepEqual(calls, []);
   });
 });
+
+
+describe('blog topic cleanup: posts live on the default branch are left exactly as they are', () => {
+  test('a kept hand-made post that is live on main keeps its photo; a kept stage-only post with a photo gets the gradient', () => {
+    const posts = [
+      { slug: 'live-photo', raw: post('live-photo', '../../images/blog/b3.jpg'), onDefaultBranch: true, around: true },
+      { slug: 'stage-photo', raw: post('stage-photo', '../../images/blog/b9.jpg'), onDefaultBranch: false, around: true },
+    ];
+    const listings = { 'src/blog/all/index.njk': listing(['live-photo', 'stage-photo']) };
+    const { files, report } = planCleanup({ site, posts, listings });
+    assert.deepEqual(report.covered, ['stage-photo']);
+    assert.ok(!files.some((f) => f.path.includes('live-photo')));
+  });
+  test('a live post judged off-topic is still only listed, never removed or re-covered', () => {
+    const posts = [{ slug: 'live-off', raw: post('live-off', '../../images/blog/b2.jpg'), onDefaultBranch: true, around: false }];
+    const { files, report } = planCleanup({ site, posts, listings: { 'src/blog/all/index.njk': listing(['live-off']) } });
+    assert.deepEqual(report.protectedLive, ['live-off']);
+    assert.deepEqual(files, []);
+  });
+});

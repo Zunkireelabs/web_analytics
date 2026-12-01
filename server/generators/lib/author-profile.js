@@ -47,3 +47,9 @@ export function authorByline(site) {
 export function organizationByline(site) {
   return `By the ${site.name.trim()} Team`;
 }
+
+// The visible line a generated blog post ends with: the site's confirmed author when it wants a visible byline, otherwise "By the <Company> Team" (Zennly team, MOBILISE team).
+// Never an agency: another client's content does not show Zunkireelabs (owner, 2026-12-01).
+export function teamByline(site) {
+  return authorByline(site) || (site?.name && String(site.name).trim() ? organizationByline(site) : null);
+}

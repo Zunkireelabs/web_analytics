@@ -47,6 +47,13 @@ describe('schema-repair: judged on the structured data, not a JSON slice', () =>
     const html = '<script type="application/ld+json">{"@type":"Organization","name":{x}}</script>';
     assert.equal(matchSchemaState(html, { fixType: 'remove-duplicate', duplicateType: 'FAQPage' }).present, false);
   });
+  test('remove-duplicate passes when the removed copy is gone and the survivor is generated at build time (Superrank Layout.astro)', () => {
+    const html = "<Layout>...</Layout><script type=\"application/ld+json\" set:html={JSON.stringify({ '@context': 'https://schema.org', '@graph': graph })}></script>";
+    const removed = '<script type="application/ld+json">{"@type":"FAQPage","mainEntity":[]}</script>';
+    const r = matchSchemaState(html, { fixType: 'remove-duplicate', duplicateType: 'FAQPage', originalRaw: removed });
+    assert.equal(r.present, true);
+    assert.equal(r.evidence.unparseableBlocks, 1);
+  });
   test('remove-duplicate fails while two remain, and when both were removed', () => {
     const two = ld({ '@type': 'LocalBusiness' }) + ld({ '@type': 'LocalBusiness' });
     assert.equal(matchSchemaState(two, { fixType: 'remove-duplicate', duplicateType: 'LocalBusiness' }).present, false);

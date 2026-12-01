@@ -6,7 +6,8 @@ import { recordIndexNowPing } from '../store/indexnow.js';
 import { indexNowDir } from '../implementers/lib/indexnow-file.js';
 
 // Tells IndexNow which pages changed, once a deployment is confirmed live (agents/lib/fix-verification.js). The pages are the ones the
-// deployment's own drafts changed. Skipped for a project that has no key or no folder for the key file (it never opted in). NEVER throws and
+// deployment's own drafts changed, plus the page a fix was made FOR when that is another page (a link added to page A to help low-visibility page B: B is what search engines
+// should be told about; zero-impression-pages.js sets input.measurePage). Skipped for a project that has no key or no folder for the key file (it never opted in). NEVER throws and
 // never blocks the verification that triggered it: a failed ping is recorded on the deployment's evidence and that is all.
 export async function pingIndexNowForDeployment(siteId, deployment, deps = {}) {
   const d = { getSiteById, query, submit: submitIndexNow, record: recordIndexNowPing, ...deps };
@@ -17,7 +18,7 @@ export async function pingIndexNowForDeployment(siteId, deployment, deps = {}) {
     if (!key || !host || indexNowDir(site) === null) return { skipped: 'not set up' };
     const origin = `https://${host}`;
     const { rows } = deployment?.pr_number != null
-      ? await d.query(`SELECT DISTINCT input->>'page' AS page FROM drafts WHERE site_id = $1 AND pr_number = $2 AND input->>'page' IS NOT NULL LIMIT 500`, [siteId, deployment.pr_number])
+      ? await d.query(`SELECT DISTINCT v.p AS page FROM drafts, LATERAL (VALUES (input->>'page'), (input->>'measurePage')) AS v(p) WHERE site_id = $1 AND pr_number = $2 AND v.p IS NOT NULL LIMIT 500`, [siteId, deployment.pr_number])
       : { rows: [] };
     const urls = [];
     for (const r of rows) { try { urls.push(new URL(r.page, origin).href); } catch { /* not a page address */ } }

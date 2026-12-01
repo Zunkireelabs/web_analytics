@@ -94,6 +94,52 @@ export function findNeverSayIssues(content, site, ctx = {}) {
   return { issues };
 }
 
+// url_file_map.siteRoot.bannedWords: single WORDS the client never wants in anything written for it (MOBILISE: "studio", "studios": it is a B2B marketing agency, not a
+// studio). Unlike neverSayPhrases (exact multi-word phrases, general pages only) this applies to EVERY page type including blog posts, to whole words only, in any case,
+// and is checked on the FINISHED text (title, body, headings, FAQ, meta, schema), not only given to the writer as a prompt rule. Not checked: the writer's own background
+// material (groundingContext: a client testimonial can say "Head of WW Studio"), the request line (topic), `previous` (the text being replaced) and `sources`.
+const BANNED_WORD_SKIP_KEYS = new Set(['groundingcontext', 'topic', 'previous', 'sources']);
+export function bannedWordsFor(site) {
+  const list = site?.url_file_map?.siteRoot?.bannedWords;
+  return Array.isArray(list) ? list.filter((w) => typeof w === 'string' && w.trim()).map((w) => w.trim()) : [];
+}
+const bannedWordRe = (w) => new RegExp(`(?<![\\p{L}\\p{N}])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'iu');
+function writtenStrings(value, path = '') {
+  if (typeof value === 'string') return [[path, value]];
+  if (Array.isArray(value)) return value.flatMap((v, i) => writtenStrings(v, `${path}[${i}]`));
+  if (value && typeof value === 'object') {
+    return Object.entries(value).flatMap(([k, v]) => (BANNED_WORD_SKIP_KEYS.has(k.toLowerCase()) ? [] : writtenStrings(v, path ? `${path}.${k}` : k)));
+  }
+  return [];
+}
+export function findBannedWordIssues(content, site) {
+  const bans = bannedWordsFor(site);
+  if (!bans.length) return { issues: [] };
+  const issues = [];
+  for (const [path, text] of writtenStrings(content)) {
+    for (const w of bans) {
+      if (bannedWordRe(w).test(text)) {
+        issues.push({ path, patternId: 'banned-word', snippet: w, correction: `Never use the word "${w}" anywhere (title, headings, body, FAQ, meta description, schema). Rephrase with another word that fits the sense.` });
+      }
+    }
+  }
+  return { issues };
+}
+
+// Another client's content never shows the agency (owner, 2026-12-01): no "Zunkiree Labs" / "Zunkireelabs" in what is written for a site that is not Zunkiree's own (client 1). The
+// post speaks as that client's own team. A site with no client number is left alone (unknown is not a verdict). Same skipped keys as bannedWords.
+const AGENCY_NAME_RE = /zunkiree\s*labs?|zunkireelabs|zunkiree\b/i;
+export function findAgencyMentionIssues(content, site) {
+  const n = site?.client_number;
+  if (n == null || Number(n) === 1) return { issues: [] };
+  const issues = [];
+  for (const [path, text] of writtenStrings(content)) {
+    const m = AGENCY_NAME_RE.exec(text);
+    if (m) issues.push({ path, patternId: 'agency-mention', snippet: m[0], correction: `Never mention "${m[0]}" or any agency in this content. It speaks as this client's own team (for example "the ${site?.name || 'company'} team"). Remove the mention.` });
+  }
+  return { issues };
+}
+
 export function searchClaimsFor(site) {
   const list = site?.url_file_map?.siteRoot?.searchClaims;
   return Array.isArray(list) ? list.filter((p) => typeof p === 'string' && p.trim()).map((p) => p.trim()) : [];

@@ -39,8 +39,13 @@ const MIN_PARAGRAPH_WORDS = 8;
 // draft with a real (non-placeholder) og:description would fail this check
 // on every attempt, permanently, since the two fields are always identical
 // by construction.
+//
+// `topic` is the REQUEST the writer was given (the client's subject line), carried on the content as metadata. A blog whose title is the topic
+// line (MOBILISE, 2026-12-01: "What your price is saying before your sales team speaks") is exactly what was asked for, but the guard saw the
+// same sentence in `topic` and `title`, flagged `title` as a duplicate of `topic` on every attempt, and refused two of five client blogs after
+// three regenerations. It is not prose the reader sees, so it is not compared.
 const NON_PROSE_KEYS = new Set([
-  'schemaJsonLd', 'jsonLd', 'titles', 'twitterTitle', 'twitterDescription',
+  'schemaJsonLd', 'jsonLd', 'titles', 'twitterTitle', 'twitterDescription', 'topic',
 ]);
 
 function collectParagraphs(value, path, out) {

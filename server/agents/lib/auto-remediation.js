@@ -141,6 +141,11 @@ const CREDENTIAL_RETRY_DELAY_MS = Number(process.env.CREDENTIAL_RETRY_DELAY_MS ?
 // Returns { done } when the run ends before any item is attempted, otherwise { ctx } with everything the shipping loop needs.
 const REJECTED_OK = (r) => !['unfixable', 'dismissed', 'superseded'].includes(r.status);
 
+/** Pure. The 'act' evidence rows written within maxAgeMs of `now`; a row with no readable date does not count. */
+export function recentActEvidence(rows, { now = Date.now(), maxAgeMs = 3 * 24 * 60 * 60 * 1000 } = {}) {
+  return (rows || []).filter((e) => { const t = new Date(e?.updated_at || e?.created_at || 0).getTime(); return Number.isFinite(t) && t > 0 && now - t <= maxAgeMs; });
+}
+
 export async function selectRemediationCandidates(site, siteId, { globalRemaining = Infinity, onboardingAnalysisPending = isOnboardingAnalysisPending, finish = (r) => r, clientLabel } = {}) {
   if (!site.auto_remediation_enabled) return { done: finish({ attempted: 0, shipped: 0, failed: 0, skipped: 0, stoppedReason: 'disabled' }) };
 
@@ -368,7 +373,14 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
   // Falls back to the raw declines Map when fusion has not run for this site
   // yet (a brand-new site, or before the first nightly pass) — never a hard
   // dependency, same posture as every other Analyst integration point.
-  const actEvidence = await listActionableAnalystEvidence(siteId).catch(() => []);
+  // Only RECENT evidence defines the lane. listActionableAnalystEvidence has no age limit, so once the nightly fusion step went silent (nothing written for any site after
+  // 2026-11-26) the lane stayed pinned to week-old findings and ignored every new decline (Admizz fell from 46 to 8 clicks a week with nobody flagged). Evidence older than
+  // ANALYST_EVIDENCE_MAX_AGE_DAYS no longer counts; with none recent the lane falls back to the pages decline-detection sees falling now, exactly as for a site fusion has
+  // never run for.
+  const evidenceMaxAgeMs = (Number(process.env.ANALYST_EVIDENCE_MAX_AGE_DAYS) || 3) * 24 * 60 * 60 * 1000;
+  const allActEvidence = await listActionableAnalystEvidence(siteId).catch(() => []);
+  const actEvidence = recentActEvidence(allActEvidence, { maxAgeMs: evidenceMaxAgeMs });
+  if (allActEvidence.length && !actEvidence.length) console.warn(`[auto-remediation] ${clientLabel}: the analyst's evidence is older than ${Math.round(evidenceMaxAgeMs / 86_400_000)} days (${allActEvidence.length} finding(s), none recent) — the analyst lane uses the pages declining now instead.`);
   const analystFindingIds = actEvidence.length ? new Set(actEvidence.map((e) => e.finding_id)) : null;
   const decliningCandidates = analystFindingIds
     ? candidates.filter((r) => (r.finding_ids || []).some((fid) => analystFindingIds.has(fid)))

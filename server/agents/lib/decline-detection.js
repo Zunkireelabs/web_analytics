@@ -49,6 +49,19 @@ export const IMPRESSION_DROP_PCT = 0.25;
 // problem rather than a ranking one.
 export const CTR_DECAY_PCT = 0.30;
 
+// The volume a page needs before its fall means anything, scaled to the SITE: a flat 100 impressions a week excludes every page of a young site (Zennly, Chayce, MOBILISE,
+// Superrank sit at 100-600 impressions a week in total) so nothing it lost, or was about to lose, was ever seen. The floor is the median page of THIS site, held between
+// MIN_FLOOR (below that a swing is noise) and MIN_BASELINE_IMPRESSIONS (a large site keeps the original bar). DECLINE_MIN_BASELINE_IMPRESSIONS overrides it.
+export const MIN_FLOOR_IMPRESSIONS = 20;
+export function baselineFloorFor(priorMetrics, env = process.env) {
+  const forced = Number(env.DECLINE_MIN_BASELINE_IMPRESSIONS);
+  if (Number.isFinite(forced) && forced > 0) return forced;
+  const vols = [...(priorMetrics || new Map()).values()].map((m) => Number(m?.impressions) || 0).filter((n) => n > 0).sort((a, b) => a - b);
+  if (!vols.length) return MIN_BASELINE_IMPRESSIONS;
+  const median = vols[Math.floor(vols.length / 2)];
+  return Math.min(MIN_BASELINE_IMPRESSIONS, Math.max(MIN_FLOOR_IMPRESSIONS, Math.round(median)));
+}
+
 /**
  * Compares two page-metric maps (the shape buildPageMetrics returns).
  *
@@ -62,7 +75,7 @@ export const CTR_DECAY_PCT = 0.30;
  *
  * @returns { declines: Map<page, {...}>, siteWide: {...} }
  */
-export function detectDeclines(currentMetrics, priorMetrics) {
+export function detectDeclines(currentMetrics, priorMetrics, { minBaseline = MIN_BASELINE_IMPRESSIONS } = {}) {
   const siteWide = siteWideChange(currentMetrics, priorMetrics);
   const declines = new Map();
   // Pages NOT yet declining that show an early-warning pattern. Kept in its
@@ -73,7 +86,7 @@ export function detectDeclines(currentMetrics, priorMetrics) {
   const leading = new Map();
 
   for (const [page, prior] of priorMetrics) {
-    if (prior.impressions < MIN_BASELINE_IMPRESSIONS) continue;
+    if (prior.impressions < minBaseline) continue;
     // A page that vanished entirely still counts — absence is the most
     // severe decline there is, and treating a missing row as "no data, skip"
     // would silently hide the worst cases.
@@ -224,6 +237,7 @@ export async function loadDeclines(siteId, { timezone = 'UTC', windowDays = 7, n
     getQueryPageMetrics(siteId, prior.start, prior.end, { minImpressions: 1 }),
   ]);
 
-  const result = detectDeclines(buildPageMetrics(currentRows), buildPageMetrics(priorRows));
+  const priorMetrics = buildPageMetrics(priorRows);
+  const result = detectDeclines(buildPageMetrics(currentRows), priorMetrics, { minBaseline: baselineFloorFor(priorMetrics) });
   return { ...result, period: { start: startDate, end: endDate, prior } };
 }

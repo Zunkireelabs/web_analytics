@@ -118,6 +118,14 @@ export function matchSchemaState(content, expected) {
     const typeInText = new RegExp(`["']@type["']\\s*:\\s*(?:\\[[^\\]]*)?["']${type.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`);
     const inUnparseable = failures.filter((raw) => typeInText.test(raw)).length;
     const count = parsedCount + inUnparseable;
+    // The survivor is generated at build time: a block like `<script type="application/ld+json" set:html={JSON.stringify({ '@graph': graph })}>` (Superrank's Layout.astro builds its
+    // FAQPage from the page's visible FAQ) cannot be parsed and never spells the type out, so it reads as "no FAQPage left" even though the page keeps exactly the one the layout
+    // makes. Refused forever on superrank.si/ and /blog/geo-for-saas-companies (7 attempts on 2026-11-30). With an unparseable block present and nothing countable, the one thing
+    // that can be said is whether the removed block is gone from the file; that is the same judgement the templated-source branch above makes.
+    if (count === 0 && failures.length > 0) {
+      const raw = normalizeForMatch(expected.originalRaw || '');
+      if (raw) return { present: !normalizeForMatch(content).includes(raw), evidence: { duplicateType: type, check: 'removed block no longer in the file; the remaining schema is generated at build time', unparseableBlocks: failures.length } };
+    }
     return { present: count === 1, evidence: { duplicateType: type, remaining: count, expected: 1, unparseableBlocks: failures.length, ...(inUnparseable ? { seenInUnparseableBlocks: inUnparseable } : {}) } };
   }
   if (expected?.fixType === 'repair-malformed') {

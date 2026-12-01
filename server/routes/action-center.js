@@ -37,7 +37,7 @@ import { listAgentMeta } from '../agents/registry.js';
 import { listGeneratorMeta, getGenerator } from '../generators/registry.js';
 import { runQualityGate } from '../generators/lib/quality-gate.js';
 import { repairDraftForGate } from '../generators/lib/gate-repair.js';
-import { neverSayPhrasesFor } from '../generators/lib/visible-claim-guard.js';
+import { neverSayPhrasesFor, bannedWordsFor } from '../generators/lib/visible-claim-guard.js';
 import { isLockedPage, targetPageOf } from '../generators/lib/locked-pages.js';
 import { ensureClassification, isArticleClassification, resolveContentType, needsTypeReview, typeDependentRestrictionsApply } from '../generators/lib/content-type.js';
 import { extractEditLesson } from '../agents/lib/draft-lesson-extraction.js';
@@ -578,7 +578,11 @@ export async function generateDraft(siteId, { generatorId, params, source, findi
   const neverSayBlock = neverSay.length
     ? `CLIENT WORDING RULE (this page is not a blog post or a Nepal page): never write ${neverSay.map((p) => `"${p}"`).join(', ')}. Each word may be used on its own; only that exact combination is not allowed. Rephrase instead.`
     : '';
-  let designCorrections = [neverSayBlock, knowledgeBlock].filter(Boolean).join('\n\n');
+  const bannedWords = bannedWordsFor(effectiveSite);
+  const bannedWordBlock = bannedWords.length
+    ? `CLIENT WORDING RULE (every page, blog posts included): never use the word${bannedWords.length > 1 ? 's' : ''} ${bannedWords.map((w) => `"${w}"`).join(', ')} anywhere in the title, headings, body, FAQ, meta description or schema. Rephrase with another word that fits the sense.`
+    : '';
+  let designCorrections = [neverSayBlock, bannedWordBlock, knowledgeBlock].filter(Boolean).join('\n\n');
   let attemptsUsed = 0;
   let profileRepairAttempted = false;
   for (let attempt = 1; attempt <= MAX_GENERATION_ATTEMPTS; attempt++) {
@@ -1490,6 +1494,12 @@ export async function approveAndPublishDraftUnattended(siteId, draftId, opts, {
     await abandonFn(siteId, draftId, `Auto-ship failed: ${String(err.message || err).slice(0, 500)}`, null).catch((abandonErr) => {
       console.error(`[action-center] could not abandon draft ${draftId} after unattended ship failure:`, abandonErr.message);
     });
+    // "This page already links to every suggested target" is an ANSWER, not a failure: the work is done. Thrown as a plain error it was counted as a
+    // failure, left the recommendation open, and the same page was drafted again on the next pass (zunkireelabs-web, 2026-12-01: 7 attempts in 30
+    // hours). Marked as an already-resolved refusal, the caller closes the recommendation and it never counts against the generator.
+    if (err?.reason === 'already-linked' || /already links to every suggested target/i.test(String(err?.message || ''))) {
+      throw Object.assign(err instanceof Error ? err : new Error(String(err)), { refusal: true, alreadyResolved: true, userFacing: true, status: 422, reason: 'already-linked' });
+    }
     throw err;
   }
 }

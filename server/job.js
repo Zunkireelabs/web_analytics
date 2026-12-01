@@ -1127,7 +1127,17 @@ export async function runHourlyCatchupForAllSites(tz) {
 // richer approval path). Where both would touch the same page+generator,
 // findOpenRecommendation's existing-row check makes the second call a safe
 // no-op — nothing here needed to change that idempotency contract.
-export async function runAnalystFusionForAllSites({ listSites = listConnectedSites, gate: injectedGate, fuse = runAnalystFusion } = {}) {
+// Why a night's analyst step wrote nothing for a site used to exist only as a log line, and every container restart wipes those: the analyst was silent for 5 nights
+// (evidence last written 2026-11-26 for all six sites) and nobody could say why. A skipped, stale or failed site is now also recorded in cron_step_errors (the
+// table the self-repair step reads), so the silence has a reason on record. Best-effort: recording never breaks the run.
+async function recordFusionSilence(recordFailure, siteId, reason) {
+  try {
+    const record = recordFailure || (await import('./store/cron-step-errors.js')).recordStepFailure;
+    await record(`analyst fusion site ${siteId}`, new Error(String(reason).slice(0, 400)));
+  } catch { /* a missing table is not a second failure */ }
+}
+
+export async function runAnalystFusionForAllSites({ listSites = listConnectedSites, gate: injectedGate, fuse = runAnalystFusion, recordFailure = null } = {}) {
   const sites = await listSites();
   const totals = { sites: 0, created: 0, monitored: 0, stale: 0, blocked: 0 };
   const gate = injectedGate !== undefined ? injectedGate : (findingsGateEnabled() ? await loadFindingsGate() : null);
@@ -1137,15 +1147,20 @@ export async function runAnalystFusionForAllSites({ listSites = listConnectedSit
       if (!allowed.allowed) {
         totals.blocked++;
         console.warn(`[job] analyst fusion: site ${site.id} "${site.name}" skipped — ${allowed.reason}. No recommendation was created from unconfirmed findings.`);
+        await recordFusionSilence(recordFailure, site.id, `skipped by the findings gate: ${allowed.reason}`);
         continue;
       }
       const result = await fuse(site.id, { site });
       totals.sites++;
       totals.created += result.created;
       totals.monitored += result.monitored;
-      if (result.freshness?.verdict === 'stale') totals.stale++;
+      if (result.freshness?.verdict === 'stale') {
+        totals.stale++;
+        await recordFusionSilence(recordFailure, site.id, `inputs stale (${result.freshness?.verdict})`);
+      }
     } catch (err) {
       console.error(`[job] analyst fusion failed for site ${site.id} "${site.name}":`, err.message);
+      await recordFusionSilence(recordFailure, site.id, `failed: ${err.message}`);
     }
   }
   if (totals.created || totals.stale) {

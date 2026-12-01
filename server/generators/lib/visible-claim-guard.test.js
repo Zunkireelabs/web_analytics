@@ -27,7 +27,7 @@ describe('findVisibleClaimIssues', () => {
   });
 });
 
-import { searchClaimsFor, visibleClaimBansExemptGeneratorsFor, titleClaimBansFor, findBannedPhrases } from './visible-claim-guard.js';
+import { searchClaimsFor, visibleClaimBansExemptGeneratorsFor, titleClaimBansFor, findBannedPhrases, findBannedWordIssues, bannedWordsFor, findAgencyMentionIssues } from './visible-claim-guard.js';
 describe('searchClaimsFor', () => {
   test('reads the per-site list and tolerates a missing one', () => {
     assert.deepEqual(searchClaimsFor({ url_file_map: { siteRoot: { searchClaims: ['best consultancy', ' '] } } }), ['best consultancy']);
@@ -102,5 +102,47 @@ describe('neverSayPhrases (general pages only; blog and Nepal pages exempt)', ()
   test('allows each part alone, and sites without the list', () => {
     assert.equal(findNeverSayIssues({ body: 'A trusted study abroad partner. Offices across Nepal.' }, nsSite, { pageUrl: 'https://x.com/' }).issues.length, 0);
     assert.equal(findNeverSayIssues(bad, {}).issues.length, 0);
+  });
+});
+
+describe('bannedWords: single words a client never wants, on every page type', () => {
+  const site = { url_file_map: { siteRoot: { bannedWords: ['studio', 'studios'] } } };
+  test('flags the word in a blog title, a heading, the body, a FAQ answer and the meta description, in any case', () => {
+    const content = { title: 'Why the Studio model fails', sections: [{ heading: 'Agency or STUDIOS?', body: 'Our team is not a studio.' }], faqItems: [{ question: 'q', answer: 'A studio is different.' }], metaDescription: 'Studios differ.' };
+    const issues = findBannedWordIssues(content, site).issues;
+    assert.ok(issues.length >= 5);
+    assert.ok(issues.every((i) => i.patternId === 'banned-word'));
+  });
+  test('whole words only: "studio" inside another word is fine', () => {
+    assert.deepEqual(findBannedWordIssues({ title: 'Studiolike bundling is not a word we use' }, site).issues, []);
+  });
+  test('does not look at the writer\'s own background material, the request line, the replaced text or the sources', () => {
+    const content = { title: 'Pricing signals', groundingContext: 'Head of WW Studio said this', topic: 'The studio question', previous: 'old studio text', sources: [{ label: 'Studio Daily', url: 'https://x.test' }], sections: [{ heading: 'a', body: 'Clean text.' }] };
+    assert.deepEqual(findBannedWordIssues(content, site).issues, []);
+  });
+  test('a site with no list is unaffected', () => {
+    assert.deepEqual(findBannedWordIssues({ title: 'Studio' }, { url_file_map: { siteRoot: {} } }).issues, []);
+    assert.deepEqual(bannedWordsFor(null), []);
+  });
+});
+
+
+describe('agency mentions: another client never shows Zunkireelabs', () => {
+  const zennly = { name: 'Zennly', client_number: 11 };
+  test('flags the agency name and credit link in a client post, in any spelling', () => {
+    const content = { title: 'T', sections: [{ heading: 'About This Post', body: 'Website and content growth by [Zunkireelabs](https://zunkireelabs.com).' }, { heading: 'x', body: 'Built by Zunkiree Labs for us.' }] };
+    const issues = findAgencyMentionIssues(content, zennly).issues;
+    assert.equal(issues.length, 2);
+    assert.ok(issues.every((i) => i.patternId === 'agency-mention'));
+    assert.match(issues[0].correction, /Zennly team/);
+  });
+  test('Zunkiree Labs\' own site (client 1) and a site with no client number are not judged', () => {
+    const content = { sections: [{ heading: 'h', body: 'Zunkireelabs builds AI.' }] };
+    assert.deepEqual(findAgencyMentionIssues(content, { name: 'Zunkiree Labs', client_number: 1 }).issues, []);
+    assert.deepEqual(findAgencyMentionIssues(content, { name: 'X' }).issues, []);
+  });
+  test('the writer\'s background material and the sources are not judged', () => {
+    const content = { groundingContext: 'Zunkireelabs built this site', sources: [{ label: 'Zunkiree Labs' }], sections: [{ heading: 'h', body: 'Clean.' }] };
+    assert.deepEqual(findAgencyMentionIssues(content, zennly).issues, []);
   });
 });

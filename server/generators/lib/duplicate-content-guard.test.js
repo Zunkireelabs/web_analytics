@@ -54,3 +54,18 @@ test('does not flag twitterTitle/twitterDescription mirroring ogTitle/ogDescript
   };
   assert.deepEqual(findDuplicateParagraphs(content), []);
 });
+
+test('a title equal to the requested topic is not a duplicate of it (MOBILISE blogs 2026-12-01)', () => {
+  const content = {
+    topic: 'What your price is saying before your sales team speaks',
+    title: 'What your price is saying before your sales team speaks',
+    sections: [{ heading: 'Price is a message', body: 'A buyer reads the number before they read anything else about the company, and that reading shapes the rest of the conversation.' }],
+  };
+  assert.deepEqual(findDuplicateParagraphs(content), []);
+});
+
+test('real duplicate prose is still flagged when a topic is present', () => {
+  const para = 'A buyer reads the number before they read anything else about the company, and that reading shapes the rest of the conversation.';
+  const content = { topic: 'What your price is saying before your sales team speaks', sections: [{ heading: 'One', body: para }, { heading: 'Two', body: para }] };
+  assert.equal(findDuplicateParagraphs(content).length, 1);
+});

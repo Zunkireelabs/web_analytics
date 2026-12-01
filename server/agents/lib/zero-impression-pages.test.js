@@ -1,7 +1,7 @@
 import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { findZeroImpressionPages, pickLinkSource, MAX_PER_SITE_PER_DAY } from './zero-impression-pages.js';
+import { findZeroImpressionPages, pickLinkSource, MAX_PER_SITE_PER_DAY, LOW_VISIBILITY_IMPRESSIONS, MIN_AGE_DAYS } from './zero-impression-pages.js';
 
 const now = new Date('2026-11-18T00:00:00Z');
 const old = '2026-08-01T00:00:00Z';
@@ -24,6 +24,24 @@ describe('finding pages Google never shows', () => {
     assert.deepEqual(out.map((p) => p.page), ['https://www.x.test/services/audit', 'https://x.test/blog/never']);
   });
   test('www, trailing slash and http(s) variants are one page', () => assert.ok(!out.some((p) => p.page.includes('/blog/seen'))));
+});
+
+describe('pages Google barely shows are treated as stuck too', () => {
+  const inventory = [
+    { page: 'https://x.test/blog/few', firstSeenAt: old },
+    { page: 'https://x.test/blog/ok', firstSeenAt: old },
+    { page: 'https://x.test/blog/none', firstSeenAt: old },
+  ];
+  const gscPages = [{ page: 'https://x.test/blog/few', impressions: 4, clicks: 0 }, { page: 'https://x.test/blog/ok', impressions: LOW_VISIBILITY_IMPRESSIONS, clicks: 1 }];
+  const out = findZeroImpressionPages({ inventory, gscPages, now });
+  test('a page under the low-visibility bar is found, with its impressions; one at the bar is not', () => {
+    assert.deepEqual(out.map((p) => [p.page, p.impressions]).sort(), [['https://x.test/blog/few', 4], ['https://x.test/blog/none', 0]]);
+  });
+  test('a page only as old as the minimum age is included, a younger one is not', () => {
+    const day = 86400000;
+    const inv = [{ page: 'https://x.test/blog/a', firstSeenAt: new Date(now.getTime() - (MIN_AGE_DAYS + 1) * day).toISOString() }, { page: 'https://x.test/blog/b', firstSeenAt: new Date(now.getTime() - (MIN_AGE_DAYS - 1) * day).toISOString() }];
+    assert.deepEqual(findZeroImpressionPages({ inventory: inv, gscPages: [], now }).map((p) => p.page), ['https://x.test/blog/a']);
+  });
 });
 
 describe('choosing the page that links to it', () => {

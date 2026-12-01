@@ -15,7 +15,7 @@ import { findBlogImageIssues } from './blog-image-guard.js';
 import { findBlogCycleIssues } from '../../lib/blog-cycle/article-gate.js';
 import { findBareMarkupIssues, findBareNewPageMarkupIssues } from './rendered-markup-guard.js';
 import { findContentIssues } from './output-guard.js';
-import { findVisibleClaimIssues, findNeverSayIssues, neverSayPhrasesFor, visibleClaimBansFor } from './visible-claim-guard.js';
+import { findVisibleClaimIssues, findNeverSayIssues, findBannedWordIssues, findAgencyMentionIssues, neverSayPhrasesFor, visibleClaimBansFor } from './visible-claim-guard.js';
 import { resolveContentType, isArticleClassification } from './content-type.js';
 import { checkStructureConformance } from './structure-conformance.js';
 import { DESIGN_CONTEXT_GENERATOR_IDS, NO_MARKUP_GENERATOR_IDS } from '../../implementers/lib/design-drift.js';
@@ -183,6 +183,10 @@ export async function runQualityGate(content, generatorId, siteId, { site = null
     // draft — see design-repair-feedback.js.
     ...findVisibleClaimIssues(content, generatorId, site, { isArticlePage }).issues,
     ...findNeverSayIssues(content, site, { isArticlePage, pageUrl: page || content?.page || null }).issues,
+    // A client's banned single words (siteRoot.bannedWords) apply to every page type, blog posts included.
+    ...findBannedWordIssues(content, site).issues,
+    // Another client's content never names the agency (agency-mention).
+    ...findAgencyMentionIssues(content, site).issues,
     ...(isNonLlmContent ? [] : findContentIssues(content)),
     ...(site ? checkStructureConformance(content, generatorId, site).issues : []),
     // Renders the draft through the same buildMergeValues() call apply-time
