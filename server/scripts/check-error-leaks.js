@@ -42,6 +42,9 @@ const ALLOWED_PATH_PATTERNS = [
   /^server\/lib\/errors\.js$/,
   /^web\/src\/lib\/errors\.js$/,
   /\.test\.js$/,
+  // Operator-only table (migration 282): a crashed cron step's raw message is stored for the self-repair step to
+  // classify. It is never rendered to a customer.
+  /^server\/store\/cron-step-errors\.js$/,
   /^server\/scripts\//,
   /^server\/scripts\/check-error-leaks\.js$/,
   // The native-repair agent loop feeds a tool-execution error's raw message
@@ -81,7 +84,9 @@ function isLoggingLine(line) {
   return /console\.(error|warn)\(/.test(line) || /\blog\.(error|warn|log)\??\.?\(/.test(line) || /\blogInternal\(/.test(line)
     || /\)\.(error|warn|log)\(/.test(line)
     // An injected logger whose default is console.error (daily-pipeline/orchestrator.js: `logError = (...a) => console.error(...a)`).
-    || /\blogError\(/.test(line);
+    || /\blogError\(/.test(line)
+    // An optional injected logger: `log?.(...)`.
+    || /\blog\?\.\(/.test(line);
 }
 
 // `String(err.message || ...).includes('SOME_CODE')` is a content check
