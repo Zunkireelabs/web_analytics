@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeTopic, docHash, docTag, parseDocTag, isListedTopic, readExtraction, readJudgement, syncDocumentTopics, currentSubjects, judgeAround, holdOffTopicBlogs, offTopicMergedBlogs, enforceClientTopicsForSite } from './client-topics.js';
+import { normalizeTopic, docHash, docTag, parseDocTag, isListedTopic, readExtraction, readJudgement, syncDocumentTopics, topicsOnlyFor, currentSubjects, judgeAround, holdOffTopicBlogs, offTopicMergedBlogs, enforceClientTopicsForSite } from './client-topics.js';
 
 // A tiny fake database answering the exact queries client-topics.js makes.
 function fakeDb({ docs = [], gaps = [], recs = [], drafts = [] } = {}) {
@@ -20,6 +20,7 @@ function fakeDb({ docs = [], gaps = [], recs = [], drafts = [] } = {}) {
   return { query, log };
 }
 
+const STRICT = { url_file_map: { newContentTargets: { 'blog-outline': { topicsOnly: true } } } };
 const TOPIC_LIST = { id: 2, name: 'Anything at all', content: 'Our content wishlist\n\nWhat your price says\n\nHow pricing shapes expectations.\n\nWhen founders drive strategy\n\nFounder belief versus market proof.' };
 const VOICE = { id: 1, name: 'Writing rules', content: 'Never use the word studio.' };
 const extractionFor = (doc) => (doc.id === 2 ? { listsTopics: true, topics: [{ topic: 'What your price says', angle: 'Pricing shapes expectations.' }, { topic: 'When founders drive strategy', angle: 'Founder belief versus market proof.' }] } : { listsTopics: false, topics: [] });
@@ -127,10 +128,24 @@ describe('offTopicMergedBlogs', () => {
   });
 });
 
+describe('strict is per site', () => {
+  test('only a site that opts in is held to its documents', () => {
+    assert.equal(topicsOnlyFor(STRICT), true);
+    assert.equal(topicsOnlyFor({ url_file_map: { newContentTargets: { 'blog-outline': {} } } }), false);
+    assert.equal(topicsOnlyFor(null), false);
+  });
+  test('another client with a topic-list document is left completely alone: nothing read, queued or set aside', async () => {
+    const { query, log } = fakeDb({ docs: [TOPIC_LIST], drafts: [{ id: 5, status: 'draft', input: { topic: 'General B2B tips' } }] });
+    const r = await enforceClientTopicsForSite(8862, { site: { url_file_map: {} }, query, ask: { read: async () => assert.fail('must not read'), judge: async () => assert.fail('must not judge') }, deps: { createUserKeywordGap: async () => assert.fail('no queue'), markDraftAbandoned: async () => assert.fail('no abandon') } });
+    assert.equal(r.enforced, false);
+    assert.equal(log.length, 0, 'no database access at all');
+  });
+});
+
 describe('enforceClientTopicsForSite', () => {
   test('a project whose documents list no subjects is left alone', async () => {
     const { query, log } = fakeDb({ docs: [VOICE], drafts: [{ id: 5, status: 'draft', input: { topic: 'anything' } }] });
-    const r = await enforceClientTopicsForSite(1, { query, ask: { read: async () => ({ listsTopics: false, topics: [] }), judge: async () => assert.fail('must not judge') }, deps: { createUserKeywordGap: async () => assert.fail('no queue'), markDraftAbandoned: async () => assert.fail('no abandon') } });
+    const r = await enforceClientTopicsForSite(1, { site: STRICT, query, ask: { read: async () => ({ listsTopics: false, topics: [] }), judge: async () => assert.fail('must not judge') }, deps: { createUserKeywordGap: async () => assert.fail('no queue'), markDraftAbandoned: async () => assert.fail('no abandon') } });
     assert.equal(r.enforced, false);
     assert.ok(!log.some((l) => /UPDATE/i.test(l.sql)));
   });
@@ -140,7 +155,7 @@ describe('enforceClientTopicsForSite', () => {
     const hash = await docHash(TOPIC_LIST.content);
     const gaps = [{ topic: 'What your price says', reason: `${docTag(2, hash)} x`, source: 'user_request', status: 'pending_review' }];
     const { query } = fakeDb({ docs: [TOPIC_LIST], gaps, drafts: [{ id: 5, status: 'draft', input: { topic: 'Off topic' } }] });
-    const r = await enforceClientTopicsForSite(8874, { query, ask: { read: async () => assert.fail('already read'), judge: async () => ({ results: [{ index: 0, around: false }] }) }, deps: { createUserKeywordGap: async (...a) => created.push(a), markDraftAbandoned: async () => ({}) } });
+    const r = await enforceClientTopicsForSite(8874, { site: STRICT, query, ask: { read: async () => assert.fail('already read'), judge: async () => ({ results: [{ index: 0, around: false }] }) }, deps: { createUserKeywordGap: async (...a) => created.push(a), markDraftAbandoned: async () => ({}) } });
     assert.equal(r.enforced, true);
     assert.equal(r.subjects, 1);
     assert.equal(r.draftsAbandoned, 1);

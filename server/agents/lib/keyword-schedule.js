@@ -219,7 +219,7 @@ export async function runKeywordScheduleForSite(siteId, site, { now = new Date()
   if (!dryRun) {
     try {
       const enforce = deps.enforceClientTopics || (await import('./client-topics.js')).enforceClientTopicsForSite;
-      const r = await enforce(siteId);
+      const r = await enforce(siteId, { site: s });
       if (r?.enforced) { out.topics = r; console.log(`[keyword-schedule] site ${siteId} client topics: ${JSON.stringify(r)}`); }
     } catch (err) { console.error(`[keyword-schedule] site ${siteId} client topics skipped:`, err.message); }
   }

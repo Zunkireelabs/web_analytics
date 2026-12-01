@@ -1,3 +1,8 @@
+// STRICT IS PER SITE, NEVER GLOBAL. Only a site whose blog config says so (url_file_map.newContentTargets['blog-outline'].topicsOnly = true) is held
+// to its documents' subjects (MOBILISE: the client gave a topic list and wants nothing else until they send a new one). Every other client is
+// unaffected even if it uploads a document: its blogs stay "around what the business is and does" (the relevance check in blog-cycle/relevance.js),
+// and its documents only ground the writer as before.
+//
 // What a client puts in the dashboard (Project settings > Brand & topics) steers what we write for it, with nobody telling the agents each time.
 // This is a daily step inside the keyword schedule (keyword-schedule.js), so it runs on the Claude worker's own working day, for EVERY project.
 //
@@ -167,8 +172,14 @@ export async function offTopicMergedBlogs(siteId, { query = null, ask = null } =
     .map((d) => ({ id: d.id, topic: d.input.topic, file: d.target_file_path || null }));
 }
 
-/** The daily step. A project whose documents list no subjects returns { enforced: false }: nothing is queued and nothing is set aside. */
-export async function enforceClientTopicsForSite(siteId, { query = null, ask = null, deps = {} } = {}) {
+/** Pure. Is this site held to its documents' subjects? Only when its own blog config opts in. */
+export function topicsOnlyFor(site) {
+  return site?.url_file_map?.newContentTargets?.['blog-outline']?.topicsOnly === true;
+}
+
+/** The daily step. A site that has not opted in, or whose documents list no subjects, returns { enforced: false }: nothing is queued or set aside. */
+export async function enforceClientTopicsForSite(siteId, { site = null, query = null, ask = null, deps = {} } = {}) {
+  if (!topicsOnlyFor(site)) return { enforced: false, reason: 'not-topics-only' };
   const synced = await syncDocumentTopics(siteId, { query, ask: ask?.read, deps });
   const subjects = await currentSubjects(siteId, { query });
   if (!subjects.length) return { enforced: false, ...synced };
