@@ -150,41 +150,55 @@ export const MAX_BOOKED_AHEAD = 5; // blog days booked at once (about two weeks 
 const todayIn = (tz, now) => new Intl.DateTimeFormat('en-CA', { timeZone: tz || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
 
 async function lastBlogDay(query, siteId, tz) {
+  // The last blog actually WRITTEN (a draft that was not abandoned). Booked-but-unwritten days are deliberately not counted: counting them
+  // meant one booking far in the future (or a stale one) pushed every later blog behind it and left the days before it empty, so a client
+  // whose last blog was 6 days ago still had nothing due today.
   const { rows } = await query(
-    `SELECT GREATEST(
-        (SELECT max((created_at AT TIME ZONE $2)::date) FROM drafts WHERE site_id = $1 AND action_type = 'blog-outline' AND status <> 'abandoned'),
-        (SELECT max((params->>'scheduledFor')::date) FROM recommendations WHERE site_id = $1 AND recommendation_type = 'blog-outline' AND status = 'open')
-     )::text AS d`, [siteId, tz || 'UTC']);
+    `SELECT max((created_at AT TIME ZONE $2)::date)::text AS d FROM drafts WHERE site_id = $1 AND action_type = 'blog-outline' AND status <> 'abandoned'`, [siteId, tz || 'UTC']);
   return rows[0]?.d || null;
 }
 
 /**
- * Gives every open blog (keyword, trend-radar or hand-added) its day, one per gap, in this order: hand-added first, then
- * trend posts, then the rest. Writes params.scheduledFor; the shipping loop holds a blog until that day (ship-pacing.js).
- * Books at most MAX_BOOKED_AHEAD days ahead so a deep backlog is not given dates months away.
+ * Pure. Lays the open blogs onto days, one gap apart, starting from the last blog written (never in the past). Re-run daily, it keeps the
+ * lane compact: today is used when it is free, and a stray far-future day is pulled forward. Order: anything already overdue first, then
+ * hand-added, then trend posts, then the rest; within a group the existing day, then id, so running it again changes nothing.
+ * Returns { slots: [{ id, day }] for the first `max` blogs, clear: [ids beyond that which hold a stale day] }.
+ */
+export function planBlogSlots(open, { today, lastWritten = null, gapDays = BLOG_GAP_DEFAULT_DAYS, max = 5 }) {
+  const group = (r) => (r.params?.scheduledFor && r.params.scheduledFor <= today ? -1 : r.params?.clientRequested ? 0 : r.params?.category === 'Insights' ? 1 : 2);
+  const ordered = [...open].sort((a, b) => group(a) - group(b) || String(a.params?.scheduledFor || '9999').localeCompare(String(b.params?.scheduledFor || '9999')) || a.id - b.id);
+  const chosen = ordered.slice(0, max);
+  const days = nextBlogDays(chosen.length, { today, lastBlogDay: lastWritten, gapDays });
+  return {
+    slots: chosen.map((r, i) => ({ id: r.id, day: days[i] })),
+    clear: ordered.slice(max).filter((r) => r.params?.scheduledFor).map((r) => r.id),
+  };
+}
+
+/**
+ * Gives the open blogs (keyword, trend-radar or hand-added) their days, one gap apart, at most MAX_BOOKED_AHEAD ahead (planBlogSlots).
+ * Writes params.scheduledFor; the shipping loop holds a blog until that day (ship-pacing.js). Returns how many blogs got a new day.
  */
 export async function assignBlogSlots(siteId, site, { now = new Date() } = {}) {
   const query = await db();
   const tz = site?.timezone || 'UTC';
   const gapDays = site?.blog_min_gap_days ?? BLOG_GAP_DEFAULT_DAYS;
   const { rows: open } = await query(
-    `SELECT id, params, created_at FROM recommendations
-      WHERE site_id = $1 AND recommendation_type = 'blog-outline' AND status = 'open' AND params->>'scheduledFor' IS NULL
-      ORDER BY created_at, id`, [siteId]);
+    `SELECT id, params FROM recommendations WHERE site_id = $1 AND recommendation_type = 'blog-outline' AND status = 'open' ORDER BY created_at, id`, [siteId]);
   if (!open.length) return { booked: 0 };
-  const { rows: [{ n }] } = await query(
-    `SELECT count(*)::int AS n FROM recommendations WHERE site_id = $1 AND recommendation_type = 'blog-outline' AND status = 'open'
-        AND params->>'scheduledFor' IS NOT NULL AND (params->>'scheduledFor')::date >= $2::date`, [siteId, todayIn(tz, now)]);
-  const room = Math.max(0, MAX_BOOKED_AHEAD - n);
-  const rank = (r) => (r.params?.clientRequested ? 0 : r.params?.category === 'Insights' ? 1 : 2);
-  const chosen = [...open].sort((a, b) => rank(a) - rank(b)).slice(0, room);
-  if (!chosen.length) return { booked: 0 };
-  const days = nextBlogDays(chosen.length, { today: todayIn(tz, now), lastBlogDay: await lastBlogDay(query, siteId, tz), gapDays });
-  for (const [i, r] of chosen.entries()) {
-    await query(`UPDATE recommendations SET params = params || jsonb_build_object('scheduledFor', $2::text) WHERE id = $1 AND site_id = $3`, [r.id, days[i], siteId]);
-    await query(`UPDATE keyword_gaps SET scheduled_for = $2 WHERE site_id = $1 AND recommendation_id = $3`, [siteId, days[i], r.id]);
+  const today = todayIn(tz, now);
+  const { slots, clear } = planBlogSlots(open, { today, lastWritten: await lastBlogDay(query, siteId, tz), gapDays, max: MAX_BOOKED_AHEAD });
+  const current = new Map(open.map((r) => [r.id, r.params?.scheduledFor || null]));
+  const changed = slots.filter((s) => current.get(s.id) !== s.day);
+  for (const s of changed) {
+    await query(`UPDATE recommendations SET params = params || jsonb_build_object('scheduledFor', $2::text) WHERE id = $1 AND site_id = $3`, [s.id, s.day, siteId]);
+    await query(`UPDATE keyword_gaps SET scheduled_for = $2 WHERE site_id = $1 AND recommendation_id = $3`, [siteId, s.day, s.id]);
   }
-  return { booked: chosen.length, days };
+  for (const id of clear) {
+    await query(`UPDATE recommendations SET params = params - 'scheduledFor' WHERE id = $1 AND site_id = $2`, [id, siteId]);
+    await query(`UPDATE keyword_gaps SET scheduled_for = NULL WHERE site_id = $1 AND recommendation_id = $2`, [siteId, id]);
+  }
+  return { booked: changed.length, days: slots.map((s) => s.day) };
 }
 
 /**
@@ -199,6 +213,16 @@ export async function runKeywordScheduleForSite(siteId, site, { now = new Date()
   const create = deps.createRecommendation || createActionCenterRecommendationForGap;
   const phase = cyclePhase({ growthStartedAt: s.growth_started_at, lastCycleAt: s.keyword_cycle_last_at, now, timezone: s.timezone });
   const out = { siteId, ...phase, queued: 0, carried: 0, deferred: 0, booked: 0, merged: 0 };
+
+  // A client's topics document, when it has one, decides what gets written: queue its topics and set aside everything else headed for
+  // a blog (client-topics.js). A project without such a document is untouched. A failure here never stops the rest of the schedule.
+  if (!dryRun) {
+    try {
+      const enforce = deps.enforceClientTopics || (await import('./client-topics.js')).enforceClientTopicsForSite;
+      const r = await enforce(siteId, { site: s });
+      if (r?.enforced) { out.topics = r; console.log(`[keyword-schedule] site ${siteId} client topics: ${JSON.stringify(r)}`); }
+    } catch (err) { console.error(`[keyword-schedule] site ${siteId} client topics skipped:`, err.message); }
+  }
 
   const queueOne = async (g, cycle) => {
     try {
