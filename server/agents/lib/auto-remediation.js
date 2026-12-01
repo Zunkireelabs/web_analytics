@@ -1,5 +1,5 @@
 import { applyBlogDay, blogDayMode } from '../../lib/blog-day.js';
-import { deliveryHeld } from '../../lib/worker-session.js';
+import { deliveryHeld, deferToWorker } from '../../lib/worker-session.js';
 import { makePageSourceResolver } from '../../implementers/lib/page-source-resolver.js';
 import { listOpenRecommendations, closeRecommendation, blockRecommendation } from '../../store/recommendations.js';
 import { getDraft, getDraftedFindingIds, getPendingDraftFilePaths, submitDraftForApproval, updateDraft, markDraftAbandoned, recordMergeFailure, requeueUnpushedBatchDraft } from '../../store/drafts.js';
@@ -8,7 +8,7 @@ import { recordItemOutcome } from '../../lib/delivery-cycle.js';
 import { workerSessionTimezone } from '../../lib/worker-session.js';
 import { resolveFile } from '../../implementers/lib/url-file-map.js';
 import { generateDraft, approveAndPublishDraftUnattended, autoSelectMetaTitle, finalizeBatchPr, pushDraftBranch, openDraftPr } from '../../routes/action-center.js';
-import { batchBranchName, beginBatchPush, pushDraftBranch as pushFileEditsOntoBatch } from '../../implementers/lib/github-ops.js';
+import { batchBranchName, beginBatchPush, resumeStagedBatch, pushDraftBranch as pushFileEditsOntoBatch } from '../../implementers/lib/github-ops.js';
 import { classifyRecommendation, AUTONOMY_DECISION } from './autonomy-decision.js';
 import { getLearnedConfidenceMap, recordOutcome, PROBATION_COOLDOWN_MS } from './generator-learning.js';
 import { maybeEscalateToCodeRepair } from './code-self-repair.js';
@@ -22,7 +22,7 @@ import { buildPageMetrics } from './growth-scoring.js';
 import { buildSiteCtrCurve } from './site-ctr-curve.js';
 import { loadIndustryMap } from '../../lib/industry-intelligence.js';
 import { loadGrowthStage } from '../../lib/growth-stage.js';
-import { classifyShipFailure, failureFamilyKey, FAILURE_KIND, SYSTEMIC_FAILURE_LIMIT, FAMILY_FAILURE_LIMIT, QUARANTINE_PROBE_EVERY, REFUSAL_FAMILY_LIMIT, REFUSAL_KIND, classifyRefusal, countsAgainstGenerator, refusalReasonOf, refusalFamilyKey } from './failure-policy.js';
+import { isInfrastructureFailure, classifyShipFailure, failureFamilyKey, FAILURE_KIND, SYSTEMIC_FAILURE_LIMIT, FAMILY_FAILURE_LIMIT, QUARANTINE_PROBE_EVERY, REFUSAL_FAMILY_LIMIT, REFUSAL_KIND, classifyRefusal, countsAgainstGenerator, refusalReasonOf, refusalFamilyKey } from './failure-policy.js';
 import { getQueryPageMetrics } from '../../store/read.js';
 import { draftShipState, SHIP_STATE } from '../../lib/draft-ship-state.js';
 import { classifyAbandonReason, RETRY_POLICY, structuredApplyFailure } from '../../lib/attempt-classification.js';
@@ -659,7 +659,11 @@ export async function autoRemediateSafeRecommendations(siteId, {
   // attempted`), since backfill can consume budget unpredictably up to
   // `remaining` and headroom must never be over-estimated before that's known.
   const batching = queue.length > 0 || backfillPool.length > 0 || learnedRepairQueueItems.length > 0 || fileEditsQueueItems.length > 0;
-  if (batching) beginBatchPush(site, branchName);
+  if (batching) {
+    beginBatchPush(site, branchName);
+    // Files this client's earlier passes staged for the 16:00 delivery are loaded back first, so this pass builds on them and never overwrites them.
+    if (deferToWorker()) await resumeStagedBatch(site, branchName);
+  }
   const pending = []; // { rec, draft }
   // Non-draft-backed batch members — content-repair's file-edits. Tracked
   // separately from `pending` because finalizeBatchPr's draftIds must be
@@ -1043,9 +1047,10 @@ export async function autoRemediateSafeRecommendations(siteId, {
           // this run at most 2 attempts, not the whole remaining budget.
           consecutiveSystemicFailures = 0;
           const familyKey = failureFamilyKey(rec.recommendation_type, err);
-          const count = (familyFailureCounts.get(familyKey) || 0) + 1;
+          const infra = isInfrastructureFailure(err); // a worker that was briefly offline says nothing about this generator: not counted
+          const count = (familyFailureCounts.get(familyKey) || 0) + (infra ? 0 : 1);
           familyFailureCounts.set(familyKey, count);
-          if (count >= FAMILY_FAILURE_LIMIT && !quarantinedGenerators.has(rec.recommendation_type)) {
+          if (count >= FAMILY_FAILURE_LIMIT && !quarantinedGenerators.has(rec.recommendation_type) && !isInfrastructureFailure(err)) {
             quarantinedGenerators.set(rec.recommendation_type, familyKey);
             const note = `${rec.recommendation_type}: quarantined for the rest of this run after ${count} failures matching "${familyKey}" — other generators keep using the remaining budget; retried next run.`;
             quarantineNotes.push(note);

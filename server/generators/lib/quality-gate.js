@@ -170,7 +170,7 @@ export async function runQualityGate(content, generatorId, siteId, { site = null
     // unattended/autonomous generation run should not ship one silently, a
     // human waiting on the Generate button should still see the draft.
     ...findBlogImageIssues(generatorId, content,
-      enforceDesignIntegrity === undefined ? {} : { enforce: enforceDesignIntegrity }).issues,
+      { site, ...(enforceDesignIntegrity === undefined ? {} : { enforce: enforceDesignIntegrity }) }).issues,
     // Blog cycle article checks (lib/blog-cycle/article-gate.js): statistics with no verified source, a finished title that duplicates live content, and the
     // SEO / AEO / internal-link basics. Blog posts only; BLOG_ARTICLE_GATE='log' (default) reports without blocking. Its issues carry a `correction`, so a
     // failure gets this loop's bounded regeneration, and a final failure refuses THIS article only.

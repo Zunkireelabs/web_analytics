@@ -22,6 +22,14 @@ import { runSetupPrsDue } from './lib/setup-pr-job.js';
 import { sweepPlatformRepairPrs, stagingAutomergeEnabled } from './agents/lib/platform-staging-merge.js';
 import { runPlatformReleaseCycle, releaseAgentEnabled } from './agents/lib/platform-release.js';
 
+// A scheduled step that throws: the same log line as before, and the crash is also counted (store/cron-step-errors.js) so the self-repair step can raise a finding for it.
+// Recording is best-effort and never throws.
+function cronStepFailed(label, err) {
+  console.error(`[cron] ${label}:`, err.message);
+  import('./store/cron-step-errors.js').then((m) => m.recordStepFailure(label, err)).catch(() => {});
+}
+
+
 // Every scheduled lane runs under a database-backed lease keyed by its name, so two app instances (staging
 // and production sharing a database, a second worker, a laptop left running) can never run the same lane at
 // the same time. The loser logs and skips; a crashed holder's lease expires on its own (lib/job-lock.js).
@@ -63,7 +71,7 @@ export function startCron() {
         const { ran } = await withJobLock(jobKeyFor('daily-job', 'all-sites'), () => runDailyJobBody());
         if (!ran) console.log('[cron] daily job skipped — another process already holds the lock');
       } catch (err) {
-        console.error('[cron] daily job could not run:', err.message);
+        cronStepFailed('daily job could not run', err);
       }
     },
     { timezone: tz }
@@ -87,7 +95,7 @@ export function startCron() {
           const discovered = found.filter(Boolean).length;
           if (discovered) console.log(`[cron] site discovery before the daily run — ${discovered} site(s) discovered`);
         } catch (err) {
-          console.error('[cron] site discovery before the daily run failed:', err.message);
+          cronStepFailed('site discovery before the daily run failed', err);
         }
         // Master Agent mode 'on' (chosen on the Platform page, read fresh now): the per-project detection pipeline is run by the Master
         // Agent's queue (lib/master-agent.js), scheduled earlier in the morning, so it is not run a second time here. Everything after
@@ -99,7 +107,7 @@ export function startCron() {
           console.log(`[cron] daily job finished — ${results.length} site(s) processed`);
         }
       } catch (err) {
-        console.error('[cron] daily job error:', err.message);
+        cronStepFailed('daily job error', err);
       }
 
       // Shared-template ('site-fact') capability repair, right after
@@ -116,7 +124,7 @@ export function startCron() {
         const queued = results.filter((r) => r.queued).length;
         console.log(`[cron] template-capability repair run finished — ${queued} site(s) queued for the shared shipping run across ${results.length} site(s)`);
       } catch (err) {
-        console.error('[cron] template-capability repair run error:', err.message);
+        cronStepFailed('template-capability repair run error', err);
       }
 
       // Blog-image backfill used to run here as its own direct-PR pass
@@ -137,7 +145,7 @@ export function startCron() {
         const result = await runDesignProfileRoleCorrectionForAllSites();
         console.log(`[cron] design-profile role correction run finished — ${result.changed}/${result.examined} site(s) corrected, ${result.failed} failed`);
       } catch (err) {
-        console.error('[cron] design-profile role correction run error:', err.message);
+        cronStepFailed('design-profile role correction run error', err);
       }
 
       console.log(`[cron] content repair run started ${new Date().toISOString()}`);
@@ -150,7 +158,7 @@ export function startCron() {
         const queued = results.filter((r) => r.queued).length;
         console.log(`[cron] content repair run finished — ${filesRepaired} file(s) repaired, ${queued} site(s) queued for the shared shipping run across ${results.length} site(s)`);
       } catch (err) {
-        console.error('[cron] content repair run error:', err.message);
+        cronStepFailed('content repair run error', err);
       }
 
       // Same slot: does any connected site have zero FAQ coverage anywhere?
@@ -162,7 +170,7 @@ export function startCron() {
         const { sites, created } = await runFaqOnboardingCoverageForAllSites();
         if (created) console.log(`[cron] FAQ onboarding check finished — ${created} site(s) of ${sites} had no FAQ coverage and got a homepage FAQ recommendation.`);
       } catch (err) {
-        console.error('[cron] FAQ onboarding check error:', err.message);
+        cronStepFailed('FAQ onboarding check error', err);
       }
 
       // Daily blocked-recommendation refresh, right after template-capability
@@ -179,7 +187,7 @@ export function startCron() {
         const updated = results.reduce((n, r) => n + (r.updated || 0), 0);
         console.log(`[cron] blocked-recommendation refresh finished — ${updated} recommendation(s) updated across ${results.length} site(s)`);
       } catch (err) {
-        console.error('[cron] blocked-recommendation refresh error:', err.message);
+        cronStepFailed('blocked-recommendation refresh error', err);
       }
 
       // Prompts ticked on the AI visibility page and left for this run become drafts now, so the
@@ -188,7 +196,7 @@ export function startCron() {
         const t = await runAiVisibilityShipForAllSites();
         if (t.drafted || t.failed) console.log(`[cron] ai-visibility ship: ${t.drafted} draft(s) made, ${t.failed} failed across ${t.sites} site(s)`);
       } catch (err) {
-        console.error('[cron] ai-visibility ship error:', err.message);
+        cronStepFailed('ai-visibility ship error', err);
       }
 
       // Shipping runs in the SAME morning pass, immediately after detection,
@@ -216,7 +224,7 @@ export function startCron() {
           const locked = results.filter((r) => r.skipped === 'locked').length;
           console.log(`[cron] autonomous shipping run finished — ${shipped} draft(s) shipped across ${results.length} site(s)${locked ? `, ${locked} site(s) already shipping elsewhere` : ''}`);
         } catch (err) {
-          console.error('[cron] autonomous shipping run error:', err.message);
+          cronStepFailed('autonomous shipping run error', err);
         }
       }
 
@@ -226,7 +234,7 @@ export function startCron() {
         const l = await runDailyLearningUpdate();
         console.log(`[cron] daily learning update — ${l.sites} project(s), ${l.changed} memory section(s) changed${l.failed ? `, ${l.failed} failed` : ''}`);
       } catch (err) {
-        console.error('[cron] daily learning update error:', err.message);
+        cronStepFailed('daily learning update error', err);
       }
   }
 
@@ -245,7 +253,7 @@ export function startCron() {
         const results = await runGscScreenRefreshForAllSites();
         console.log(`[cron] gsc screen refresh finished — ${results.filter((r) => r.ok).length} ok, ${results.filter((r) => !r.ok).length} failed`);
       } catch (err) {
-        console.error('[cron] gsc screen refresh error:', err.message);
+        cronStepFailed('gsc screen refresh error', err);
       }
     }), { timezone: tz });
     console.log(`[cron] gsc screen refresh scheduled "${gscScreenSchedule}" (${tz})`);
@@ -269,7 +277,7 @@ export function startCron() {
           const discovered = results.filter(Boolean);
           console.log(`[cron] weekly site discovery finished — ${discovered.length} site(s) discovered`);
         } catch (err) {
-          console.error('[cron] weekly site discovery error:', err.message);
+          cronStepFailed('weekly site discovery error', err);
         }
 
         console.log(`[cron] weekly doc report started ${new Date().toISOString()}`);
@@ -278,7 +286,7 @@ export function startCron() {
           const written = results.filter(Boolean);
           console.log(`[cron] weekly doc report finished — ${written.length} site(s) written`);
         } catch (err) {
-          console.error('[cron] weekly doc report error:', err.message);
+          cronStepFailed('weekly doc report error', err);
         }
 
         // GEO Audit — weekly AI visibility check, same cadence as
@@ -290,7 +298,7 @@ export function startCron() {
           const completed = results.filter(Boolean);
           console.log(`[cron] weekly GEO audit finished — ${completed.length} site(s) audited`);
         } catch (err) {
-          console.error('[cron] weekly GEO audit error:', err.message);
+          cronStepFailed('weekly GEO audit error', err);
         }
 
         // Growth Query Discovery — discovers real/LLM-expanded search
@@ -304,7 +312,7 @@ export function startCron() {
           const analyzed = results.filter(Boolean);
           console.log(`[cron] weekly growth query discovery finished — ${analyzed.length} site(s) analyzed`);
         } catch (err) {
-          console.error('[cron] weekly growth query discovery error:', err.message);
+          cronStepFailed('weekly growth query discovery error', err);
         }
 
         // Real DataForSEO SERP-ranking ingest — checked on this weekly
@@ -317,7 +325,7 @@ export function startCron() {
           const checked = results.filter(Boolean);
           console.log(`[cron] competitor ranking check finished — ${checked.length} site(s) checked`);
         } catch (err) {
-          console.error('[cron] competitor ranking check error:', err.message);
+          cronStepFailed('competitor ranking check error', err);
         }
 
         // The real competitor-intelligence AGENT run — also checked on this
@@ -332,7 +340,7 @@ export function startCron() {
           const analyzed = results.filter(Boolean);
           console.log(`[cron] competitor intelligence check finished — ${analyzed.length} site(s) analyzed`);
         } catch (err) {
-          console.error('[cron] competitor intelligence check error:', err.message);
+          cronStepFailed('competitor intelligence check error', err);
         }
 
         // Real DataForSEO keyword-demand ingest — also checked on this
@@ -348,7 +356,7 @@ export function startCron() {
           const checked = results.filter(Boolean);
           console.log(`[cron] keyword demand check finished — ${checked.length} site(s) checked`);
         } catch (err) {
-          console.error('[cron] keyword demand check error:', err.message);
+          cronStepFailed('keyword demand check error', err);
         }
 
         // Authority Score — also checked weekly, real work only once a
@@ -361,7 +369,7 @@ export function startCron() {
           const analyzed = results.filter(Boolean);
           console.log(`[cron] authority score check finished — ${analyzed.length} site(s) analyzed`);
         } catch (err) {
-          console.error('[cron] authority score check error:', err.message);
+          cronStepFailed('authority score check error', err);
         }
 
         // AI Recommendation — also checked weekly, real work only once a
@@ -374,7 +382,7 @@ export function startCron() {
           const analyzed = results.filter(Boolean);
           console.log(`[cron] AI recommendation check finished — ${analyzed.length} site(s) analyzed`);
         } catch (err) {
-          console.error('[cron] AI recommendation check error:', err.message);
+          cronStepFailed('AI recommendation check error', err);
         }
 
         // Prospect Discovery — also checked weekly, real work only once a
@@ -388,7 +396,7 @@ export function startCron() {
           const analyzed = results.filter(Boolean);
           console.log(`[cron] prospect discovery check finished — ${analyzed.length} site(s) analyzed`);
         } catch (err) {
-          console.error('[cron] prospect discovery check error:', err.message);
+          cronStepFailed('prospect discovery check error', err);
         }
 
         // font-consistency and visual-quality used to run here, on the weekly
@@ -406,7 +414,7 @@ export function startCron() {
           const written = results.filter(Boolean);
           console.log(`[cron] weekly AI executive report finished — ${written.length} site(s) written`);
         } catch (err) {
-          console.error('[cron] weekly AI executive report error:', err.message);
+          cronStepFailed('weekly AI executive report error', err);
         }
 
         // Monthly Google Doc report — also checked on this weekly trigger but
@@ -422,7 +430,7 @@ export function startCron() {
           const written = results.filter(Boolean);
           console.log(`[cron] monthly doc report finished — ${written.length} site(s) written`);
         } catch (err) {
-          console.error('[cron] monthly doc report error:', err.message);
+          cronStepFailed('monthly doc report error', err);
         }
       }),
       { timezone: tz }
@@ -448,7 +456,7 @@ export function startCron() {
       const { ran } = await withJobLock(jobKeyFor('daily-job', 'all-sites'), () => runHourlyCatchupForAllSites(tz));
       if (!ran) console.log('[cron] hourly catch-up guard skipped — daily job lock held');
     } catch (err) {
-      console.error('[cron] hourly guard error:', err.message);
+      cronStepFailed('hourly guard error', err);
     }
   }, { timezone: tz });
   console.log('[cron] hourly catch-up guard scheduled (fires at :05 each hour)');
@@ -473,7 +481,7 @@ export function startCron() {
           }
         }
       } catch (err) {
-        console.error('[cron] platform release error:', err.message);
+        cronStepFailed('platform release error', err);
       }
     });
     console.log('[cron] platform release cycle scheduled (every 10 minutes)');
@@ -483,7 +491,7 @@ export function startCron() {
   // project's onboarding audit finished and an hour passed, or staff scheduled it (scripts/schedule-setup-pr.js), so on an ordinary day
   // the pass reads one empty query. SETUP_PR_ENABLED=false switches it off.
   cron.schedule('*/5 * * * *', async () => {
-    try { await runSetupPrsDue(); } catch (err) { console.error('[cron] setup-pr pass error:', err.message); }
+    try { await runSetupPrsDue(); } catch (err) { cronStepFailed('setup-pr pass error', err); }
   });
   console.log('[cron] setup-PR pass scheduled (every 5 minutes)');
 
@@ -507,7 +515,7 @@ export function startCron() {
         const out = await masterTick({ mode });
         console.log(`[cron] master agent ${label} (${out.mode}): planned ${out.plan?.planned ?? 0}, ran ${out.drain?.ran ?? 0}${out.drain?.stoppedReason ? `, stopped: ${out.drain.stoppedReason}` : ''}`);
       } catch (err) {
-        console.error('[cron] master agent error:', err.message);
+        cronStepFailed('master agent error', err);
         // A failed plan is remembered, so "no failed plans" (the bar for switching On) is a fact and not a hope.
         await recordPlanError({ day: new Date().toISOString().slice(0, 10), message: err.message });
       }
@@ -543,7 +551,7 @@ export function startCron() {
         const shipped = results.reduce((n, r) => n + (r.shipped || 0), 0);
         console.log(`[cron] autonomous shipping run finished — ${shipped} draft(s) shipped across ${results.length} site(s)`);
       } catch (err) {
-        console.error('[cron] autonomous shipping run error:', err.message);
+        cronStepFailed('autonomous shipping run error', err);
       }
     }), { timezone: tz });
     console.log(`[cron] autonomous shipping scheduled "${shipSchedule}" (${tz})`);
@@ -576,7 +584,7 @@ export function startCron() {
         // recover a DIFFERENT site whose morning run was missed.
         await runAutoRemediationCatchupForAllSites(tz);
       } catch (err) {
-        console.error('[cron] autonomous shipping catch-up error:', err.message);
+        cronStepFailed('autonomous shipping catch-up error', err);
       }
     }, { timezone: tz });
     console.log(`[cron] autonomous shipping catch-up scheduled "${shipCatchupSchedule}" (${tz}), once a day`);
@@ -592,7 +600,7 @@ export function startCron() {
     const recheckFirst = oncePerDay(workerSessionTimezone(), async () => {
       const budgetMs = (Number(process.env.NIGHTLY_RECHECK_BUDGET_MIN) || 45) * 60_000;
       console.log(`[nightly-recheck] running first in the worker's day, up to ${Math.round(budgetMs / 60_000)} min, before the fixes`);
-      try { await runNightlyIssueRecheckForAllSites({ deadlineAt: Date.now() + budgetMs }); } catch (err) { console.error('[cron] nightly issue re-check error:', err.message); }
+      try { await runNightlyIssueRecheckForAllSites({ deadlineAt: Date.now() + budgetMs }); } catch (err) { cronStepFailed('nightly issue re-check error', err); }
     });
     // THE KEYWORD SCHEDULE COMES BEFORE EVERYTHING ELSE in the worker's day (owner, 2026-12-01). It books each project's blog days and, for a topics-only project (MOBILISE), reads its
     // documents and queues their subjects, and both need the worker online (the topic step asks the AI). The 00:00 UTC run still happens, but with the laptop closed it can only book days; so the
@@ -603,7 +611,7 @@ export function startCron() {
       try {
         const { ran } = await withJobLock(jobKeyFor('keyword-schedule', 'all-sites'), () => runKeywordScheduleForAllSites());
         if (!ran) console.log('[cron] keyword schedule skipped: another process holds the lock');
-      } catch (err) { console.error('[cron] keyword schedule (worker day) error:', err.message); }
+      } catch (err) { cronStepFailed('keyword schedule (worker day) error', err); }
     });
     // THE SYSTEM LEARNS FROM ITS FAILURES (lib/failure-triage.js): once a day, right after the re-check and before the fixes, the worker reads the failure reasons nothing
     // recognises, says what each one means, and the trusted answers are used by the classifier from then on, so the same failure stops showing up as blocked/retry.
@@ -614,7 +622,7 @@ export function startCron() {
         await loadLearnedRules();
         const r = await triageFailures({ ask: (system, user) => callViaWorker({ system, user, generatorId: 'failure-triage', maxTokens: 300 }) });
         console.log(`[failure-triage] ${r.shapes} unrecognised failure shape(s), ${r.proposed} learned, ${r.trusted} now trusted${r.errors.length ? `, ${r.errors.length} error(s): ${r.errors[0]}` : ''}`);
-      } catch (err) { console.error('[cron] failure triage error:', err.message); }
+      } catch (err) { cronStepFailed('failure triage error', err); }
     });
     // SATURDAY GATHERING (owner, 2026-11-27): the day before keywords go on the site (Sunday), the Claude worker gathers keywords for every project (its own Search Console
     // queries, the paid volume check when due, and the phrases it researches from each project's pages). Once, on the first tick with the worker online that Saturday.
@@ -627,9 +635,9 @@ export function startCron() {
     });
     cron.schedule(workerSessionCron(), () => locked('worker-session', async () => {
       await workerSessionTick({ timezone: workerSessionTimezone(), isOnline: workerOnline, runPass: async ({ windowEndsAt }) => { await scheduleFirst(); await recheckFirst(); await learnFailuresFirst(); return runAutoRemediationForAllSites({ windowEndsAt }); } });
-      try { if (await workerOnline()) await gatherKeywords(); } catch (err) { console.error('[cron] Saturday keyword gathering error:', err.message); }
+      try { if (await workerOnline()) await gatherKeywords(); } catch (err) { cronStepFailed('Saturday keyword gathering error', err); }
       // Discovery that waited for the worker (it needs the laptop open) is retried here, inside the window, for the projects it was blocked for.
-      try { if (await workerOnline()) { const r = await (await import('./lib/keyword-discovery-retry.js')).retryBlockedKeywordDiscovery({ run: runKeywordDemandCheckIfDueForAllSites, listSites: listConnectedSites }); if (r.retried?.length) console.log(`[cron] keyword discovery retried for project(s) ${r.retried.join(', ')}`); } } catch (err) { console.error('[cron] keyword discovery retry error:', err.message); }
+      try { if (await workerOnline()) { const r = await (await import('./lib/keyword-discovery-retry.js')).retryBlockedKeywordDiscovery({ run: runKeywordDemandCheckIfDueForAllSites, listSites: listConnectedSites }); if (r.retried?.length) console.log(`[cron] keyword discovery retried for project(s) ${r.retried.join(', ')}`); } } catch (err) { cronStepFailed('keyword discovery retry error', err); }
     }), { timezone: workerSessionTimezone() });
     console.log(`[cron] laptop worker session scheduled "${workerSessionCron()}" (window 10:30-17:00, ${workerSessionTimezone()})`);
   }
@@ -643,7 +651,7 @@ export function startCron() {
     console.error(`[cron] invalid TOPIC_RESEARCH_CRON_SCHEDULE "${topicSchedule}" — topic research NOT scheduled.`);
   } else {
     cron.schedule(topicSchedule, () => locked('topic-research', async () => {
-      try { const r = await runTopicResearchForAllSites(); console.log(`[topic-research] ${JSON.stringify(r).slice(0, 300)}`); } catch (err) { console.error('[cron] topic research error:', err.message); }
+      try { const r = await runTopicResearchForAllSites(); console.log(`[topic-research] ${JSON.stringify(r).slice(0, 300)}`); } catch (err) { cronStepFailed('topic research error', err); }
     }), { timezone: tz });
     console.log(`[cron] topic research scheduled "${topicSchedule}" (${tz})`);
   }
@@ -653,28 +661,28 @@ export function startCron() {
   // captured from the live site (read only). Off when DESIGN_PROTECTION_MODE=off.
   cron.schedule('*/30 7-16 * * *', () => locked('design-protection-baselines', async () => {
     if (designProtectionMode() === 'off') return;
-    try { const r = await runProtectionBaselineQueue({ limit: Number(process.env.DESIGN_BASELINE_CAPTURES_PER_TICK) || 8 }); if (r?.length) console.log(`[design-protection] baselines: ${r.map((x) => `site ${x.siteId} ${x.templateKey} ${x.status}`).join('; ')}`); } catch (err) { console.error('[cron] design-protection baselines error:', err.message); }
+    try { const r = await runProtectionBaselineQueue({ limit: Number(process.env.DESIGN_BASELINE_CAPTURES_PER_TICK) || 8 }); if (r?.length) console.log(`[design-protection] baselines: ${r.map((x) => `site ${x.siteId} ${x.templateKey} ${x.status}`).join('; ')}`); } catch (err) { cronStepFailed('design-protection baselines error', err); }
   }), { timezone: workerSessionTimezone() });
 
   // THE DAY'S CLOSE: when the worker window ends, every active project gets its closed day record (delivered / preserved / no-work /
   // incomplete / unreached). Runs whether or not the laptop worker is in use: no project may leave a day without a record. A restart
   // after the cut-off closes the day on startup (closing is idempotent), so a deploy at 17:05 cannot lose it.
   cron.schedule(deliveryConsolidationCron(), () => locked('delivery-consolidation', async () => {
-    try { await runDeliveryConsolidation(); } catch (err) { console.error('[cron] delivery consolidation error:', err.message); }
+    try { await runDeliveryConsolidation(); } catch (err) { cronStepFailed('delivery consolidation error', err); }
   }), { timezone: workerSessionTimezone() });
   // Alerts: hourly at :55, database only. Each alert is stated once per day (see runDeliveryAlerts).
   cron.schedule('55 * * * *', () => locked('delivery-alerts', async () => {
     // Self-repair first: it states what a project is missing (blog target, template, front-matter default, discovery input) so the alerts below can say it.
-    try { await (await import('./lib/self-repair/index.js')).runSelfRepairForAllSites(); } catch (err) { console.error('[cron] self-repair error:', err.message); }
-    try { await runDeliveryAlerts(); } catch (err) { console.error('[cron] delivery alerts error:', err.message); }
+    try { await (await import('./lib/self-repair/index.js')).runSelfRepairForAllSites(); } catch (err) { cronStepFailed('self-repair error', err); }
+    try { await runDeliveryAlerts(); } catch (err) { cronStepFailed('delivery alerts error', err); }
   }), { timezone: workerSessionTimezone() });
   console.log(`[cron] delivery consolidation scheduled "${deliveryConsolidationCron()}" (${workerSessionTimezone()})`);
   cron.schedule(deliveryCloseCron(), () => locked('delivery-day-close', async () => {
-    try { await runDeliveryDayClose(); } catch (err) { console.error('[cron] delivery day close error:', err.message); }
+    try { await runDeliveryDayClose(); } catch (err) { cronStepFailed('delivery day close error', err); }
   }), { timezone: workerSessionTimezone() });
   console.log(`[cron] delivery day close scheduled "${deliveryCloseCron()}" (${workerSessionTimezone()})`);
   if (minuteOfDay(workerSessionTimezone()) >= SESSION_CUTOFF_MINUTE) {
-    runDeliveryDayClose().catch((err) => console.error('[cron] startup delivery day close error:', err.message));
+    runDeliveryDayClose().catch((err) => cronStepFailed('startup delivery day close error', err));
   }
 
   // Every client's captured article page, kept warm: a draft preview or an idea then opens instantly instead of waiting for a browser to load the client's site (a slow one took
@@ -686,7 +694,7 @@ export function startCron() {
       ]);
       const sites = (await listSites()).filter((s) => s.repo_owner && s.repo_name);
       await warmArticleShells(sites, { getProfile: getDesignProfile, pick: pickReferencePage, force: true });
-    } catch (err) { console.error('[cron] preview warm error:', err.message); }
+    } catch (err) { cronStepFailed('preview warm error', err); }
   });
   // PREVIEW_WARM=off: a development or test process that has real client data in its database must not open a browser on every client's site every few hours.
   if (String(process.env.PREVIEW_WARM || '').toLowerCase() !== 'off') {
@@ -711,7 +719,7 @@ export function startCron() {
       // With the laptop worker owning the day's fixes, the re-check must be finished before its window opens (it ran 09:30 to
       // past 15:00 on 2026-11-25). A re-check cut short by the deadline resumes tomorrow: the oldest-checked issues go first.
       const untilWindow = deferToWorker() ? msUntilWindowOpens(workerSessionTimezone()) : null;
-      try { await runNightlyIssueRecheckForAllSites({ deadlineAt: untilWindow == null ? null : Date.now() + untilWindow }); } catch (err) { console.error('[cron] nightly issue re-check error:', err.message); }
+      try { await runNightlyIssueRecheckForAllSites({ deadlineAt: untilWindow == null ? null : Date.now() + untilWindow }); } catch (err) { cronStepFailed('nightly issue re-check error', err); }
     }), { timezone: tz });
     console.log(`[cron] nightly issue re-check scheduled "${recheckSchedule}" (${tz})`);
   }
@@ -725,7 +733,7 @@ export function startCron() {
     try {
       await runFixVerificationsForAllSites();
     } catch (err) {
-      console.error('[cron] fix verification error:', err.message);
+      cronStepFailed('fix verification error', err);
     }
   }), { timezone: tz });
   console.log('[cron] fix verification scheduled (fires at :10 each hour)');
@@ -742,14 +750,14 @@ export function startCron() {
     try {
       impactResults = await runFixImpactMeasurementsForAllSites();
     } catch (err) {
-      console.error('[cron] fix impact measurement error:', err.message);
+      cronStepFailed('fix impact measurement error', err);
     }
     // UPDATE LEARNING (Phase 5): only for projects that just got a real measured outcome. Best-effort; never blocks the sweep.
     try {
       const l = await runLearningUpdateAfterOutcomes(impactResults);
       if (l.sites) console.log(`[cron] learning updated after ${l.sites} measured project(s) — ${l.changed} memory section(s) changed`);
     } catch (err) {
-      console.error('[cron] learning update after outcomes error:', err.message);
+      cronStepFailed('learning update after outcomes error', err);
     }
     // Same hour, right after: carries any measurement fix-impact.js just
     // wrote back onto the analyst_evidence row that produced it (see
@@ -758,7 +766,7 @@ export function startCron() {
     try {
       await runAnalystOutcomeSweepForAllSites();
     } catch (err) {
-      console.error('[cron] analyst outcome sweep error:', err.message);
+      cronStepFailed('analyst outcome sweep error', err);
     }
   }), { timezone: tz });
   console.log('[cron] fix impact measurement + analyst outcome sweep scheduled (fires at :40 each hour)');
@@ -771,7 +779,7 @@ export function startCron() {
     try {
       await runPrStatusPollForAllSites();
     } catch (err) {
-      console.error('[cron] pr-status poll error:', err.message);
+      cronStepFailed('pr-status poll error', err);
     }
   }), { timezone: tz });
   console.log('[cron] pr-status poll scheduled (fires at :20 each hour)');
@@ -807,7 +815,7 @@ export function startCron() {
       });
       if (!ran) console.log('[cron] action-center reconcile skipped — another process holds the lock');
     } catch (err) {
-      console.error('[cron] action-center reconcile error:', err.message);
+      cronStepFailed('action-center reconcile error', err);
     }
   }, { timezone: tz });
   console.log('[cron] action-center reconcile scheduled (fires at :45 each hour)');
@@ -852,13 +860,13 @@ export function startCron() {
         const { ran } = await withJobLock(jobKeyFor('analyst-fusion', 'all-sites'), () => runAnalystFusionForAllSites());
         if (!ran) console.log('[cron] analyst fusion skipped — another process holds the lock');
       } catch (err) {
-        console.error('[cron] analyst fusion error:', err.message);
+        cronStepFailed('analyst fusion error', err);
       }
       try {
         const { ran } = await withJobLock(jobKeyFor('analyst-sync', 'all-sites'), () => runAnalystSyncForAllSites());
         if (!ran) console.log('[cron] analyst sync skipped — another process holds the lock');
       } catch (err) {
-        console.error('[cron] analyst sync error:', err.message);
+        cronStepFailed('analyst sync error', err);
       }
     }, { timezone: 'UTC' });
     console.log(`[cron] analyst fusion + Action Center sync scheduled "${analystSync}" (UTC)`);
@@ -884,7 +892,7 @@ export function startCron() {
         const { ran } = await withJobLock(jobKeyFor('growth-opps-sync', 'all-sites'), () => runGrowthOpportunitiesSyncForAllSites());
         if (!ran) console.log('[cron] growth opportunities sync skipped — another process holds the lock');
       } catch (err) {
-        console.error('[cron] growth opportunities sync error:', err.message);
+        cronStepFailed('growth opportunities sync error', err);
       }
 
       // The keyword schedule (agents/lib/keyword-schedule.js) replaces the old Monday keyword-gap ship cycle: per project, gather for
@@ -894,7 +902,7 @@ export function startCron() {
         const { ran } = await withJobLock(jobKeyFor('keyword-schedule', 'all-sites'), () => runKeywordScheduleForAllSites());
         if (!ran) console.log('[cron] keyword schedule skipped: another process holds the lock');
       } catch (err) {
-        console.error('[cron] keyword schedule error:', err.message);
+        cronStepFailed('keyword schedule error', err);
       }
       if (new Date().getUTCDay() !== 1) return;
 
@@ -907,7 +915,7 @@ export function startCron() {
         const { ran } = await withJobLock(jobKeyFor('keyword-gap-refresh', 'all-sites'), () => runKeywordGapDiscoveryRefreshForAllSites());
         if (!ran) console.log('[cron] keyword-gap discovery refresh skipped — another process holds the lock');
       } catch (err) {
-        console.error('[cron] keyword-gap discovery refresh error:', err.message);
+        cronStepFailed('keyword-gap discovery refresh error', err);
       }
       // The ship cycle writes real drafts and PRs, so a double-run here costs
       // duplicated content, not just duplicated reads.
@@ -937,7 +945,7 @@ export function startCron() {
         const { queued } = await queueDesignAgentDerivationsForAllSites();
         console.log(`[cron] proactive design-agent queue finished — ${queued} site(s) queued`);
       } catch (err) {
-        console.error('[cron] proactive design-agent queue error:', err.message);
+        cronStepFailed('proactive design-agent queue error', err);
       }
     }), { timezone: tz });
     console.log(`[cron] proactive design-agent queue scheduled "${designAgentQueue}" (${tz})`);
@@ -964,7 +972,7 @@ export function startCron() {
         }
         console.log(`[cron] related-guides finished — ${saved} template(s) saved across ${sites.length} site(s)`);
       } catch (err) {
-        console.error('[cron] related-guides error:', err.message);
+        cronStepFailed('related-guides error', err);
       }
     }), { timezone: tz });
     console.log(`[cron] related-guides derivation scheduled "${relatedGuidesSchedule}" (${tz})`);
@@ -987,7 +995,7 @@ export function startCron() {
         const results = (await runTrendRadarIfDueForAllSites()).filter(Boolean);
         console.log(`[cron] trend radar finished — ${results.length} site(s) analyzed`);
       } catch (err) {
-        console.error('[cron] trend radar error:', err.message);
+        cronStepFailed('trend radar error', err);
       }
     }), { timezone: tz });
     console.log(`[cron] trend radar scheduled "${trendRadarSchedule}" (${tz})`);
@@ -1004,7 +1012,7 @@ export function startCron() {
         const results = (await runNewsPostsIfDueForAllSites()).filter(Boolean);
         console.log(`[cron] news posts finished — ${results.length} site(s) checked`);
       } catch (err) {
-        console.error('[cron] news posts error:', err.message);
+        cronStepFailed('news posts error', err);
       }
     }), { timezone: tz });
     console.log(`[cron] news posts scheduled "${newsPostsSchedule}" (${tz})`);
@@ -1033,7 +1041,7 @@ export function startCron() {
           console.log(`[cron] competitor growth finished — ${totals.ran} site(s) ran, ${totals.skipped} not due, ${totals.opportunities} new opportunity(ies), $${totals.costUsd.toFixed(4)} spent`);
         }
       } catch (err) {
-        console.error('[cron] competitor growth error:', err.message);
+        cronStepFailed('competitor growth error', err);
       }
     }), { timezone: tz });
     console.log(`[cron] competitor growth scheduled "${competitorGrowthSchedule}" (${tz})`);
@@ -1051,7 +1059,7 @@ export function startCron() {
         const totals = await runStagePromotionForAllSites();
         if (totals.opened || totals.blocked || totals.failed) console.log(`[cron] stage promotion — ${totals.opened} promotion PR(s) opened, ${totals.waiting} waiting on stage checks, ${totals.blocked} blocked, ${totals.failed} failed, of ${totals.sites} client(s)`);
       } catch (err) {
-        console.error('[cron] stage promotion error:', err.message);
+        cronStepFailed('stage promotion error', err);
       }
     }), { timezone: process.env.STAGE_PROMOTION_CRON_SCHEDULE || !deferToWorker() ? tz : workerSessionTimezone() });
     console.log(`[cron] stage promotion scheduled "${stagePromotionSchedule}" (${tz})`);
@@ -1072,7 +1080,7 @@ export function startCron() {
         const t = await runApprovalRemindersForAllSites();
         if (t.reminded || t.failed) console.log(`[cron] approval reminders — ${t.reminded} site(s) reminded, ${t.failed} failed, of ${t.sites}`);
       } catch (err) {
-        console.error('[cron] approval reminders error:', err.message);
+        cronStepFailed('approval reminders error', err);
       }
     }), { timezone: tz });
     console.log(`[cron] approval reminders scheduled "${approvalReminderSchedule}" (${tz})`);
@@ -1093,7 +1101,7 @@ export function startCron() {
         const t = await runConfigAuditForAllSites();
         console.log(`[cron] config audit — ${t.flagged} flagged, ${t.clean} clean, ${t.unreadable} unreadable, of ${t.sites} client(s)`);
       } catch (err) {
-        console.error('[cron] config audit error:', err.message);
+        cronStepFailed('config audit error', err);
       }
     }), { timezone: tz });
     console.log(`[cron] config audit scheduled "${configAuditSchedule}" (${tz})`);
@@ -1111,7 +1119,7 @@ export function startCron() {
         const r = await recheckIndustries();
         if (r.checked) console.log(`[cron] industry re-check — ${r.applied} confirmed of ${r.checked} checked`);
       } catch (err) {
-        console.error('[cron] industry re-check error:', err.message);
+        cronStepFailed('industry re-check error', err);
       }
     }), { timezone: tz });
     console.log(`[cron] industry re-check scheduled "${industrySchedule}" (${tz})`);
@@ -1134,7 +1142,7 @@ export function startCron() {
           console.log(`[cron] posthog ingest finished — ${totals.ingested} site(s) ingested, ${totals.failed} failed, of ${totals.sites} connected`);
         }
       } catch (err) {
-        console.error('[cron] posthog ingest error:', err.message);
+        cronStepFailed('posthog ingest error', err);
       }
     }), { timezone: tz });
     console.log(`[cron] posthog ingest scheduled "${posthogSchedule}" (${tz})`);
@@ -1158,7 +1166,7 @@ export function startCron() {
           console.log(`[cron] rank tracking finished — ${totals.ran} site(s) ran, ${totals.skipped} not due, ${totals.keywords} keyword(s) checked, $${totals.costUsd.toFixed(4)} spent`);
         }
       } catch (err) {
-        console.error('[cron] rank tracking error:', err.message);
+        cronStepFailed('rank tracking error', err);
       }
     }), { timezone: tz });
     console.log(`[cron] rank tracking scheduled "${rankTrackingSchedule}" (${tz})`);
@@ -1180,7 +1188,7 @@ export function startCron() {
           console.log(`[cron] competitor outcomes finished — ${totals.advanced} lifecycle change(s), ${totals.counted} verified outcome(s) counted across ${totals.sites} site(s)`);
         }
       } catch (err) {
-        console.error('[cron] competitor outcome learning error:', err.message);
+        cronStepFailed('competitor outcome learning error', err);
       }
     }), { timezone: tz });
     console.log(`[cron] competitor outcome learning scheduled "${competitorOutcomeSchedule}" (${tz})`);
@@ -1212,7 +1220,7 @@ export function startCron() {
         const { queued } = await queueDesignProfileRescanForAllSites();
         console.log(`[cron] weekly design-context rescan finished — ${queued} site(s) queued`);
       } catch (err) {
-        console.error('[cron] weekly design-context rescan error:', err.message);
+        cronStepFailed('weekly design-context rescan error', err);
       }
     }), { timezone: tz });
     console.log(`[cron] weekly design-context rescan scheduled "${designProfileRescan}" (${tz})`);
@@ -1230,7 +1238,7 @@ export function startCron() {
         const { checked, changed } = await checkDesignChangesForAllSites();
         console.log(`[cron] design-change check finished — ${checked} site(s) checked, ${changed} re-capture(s) queued`);
       } catch (err) {
-        console.error('[cron] design-change check error:', err.message);
+        cronStepFailed('design-change check error', err);
       }
     }), { timezone: tz });
     console.log(`[cron] design-change check scheduled "${designChangeCheck}" (${tz})`);
@@ -1253,7 +1261,7 @@ export function startCron() {
         const { queued } = await queueConsistencyScanForAllSites();
         console.log(`[cron] weekly design-consistency scan finished — ${queued} site(s) queued`);
       } catch (err) {
-        console.error('[cron] weekly design-consistency scan error:', err.message);
+        cronStepFailed('weekly design-consistency scan error', err);
       }
     }), { timezone: tz });
     console.log(`[cron] weekly design-consistency scan scheduled "${consistencyScan}" (${tz})`);
@@ -1286,7 +1294,7 @@ export function startCron() {
         const updated = results.reduce((n, r) => n + (r.updated || 0), 0);
         console.log(`[cron] content-gap refresh finished — ${updated} recommendation(s) updated across ${results.length} site(s)`);
       } catch (err) {
-        console.error('[cron] content-gap refresh error:', err.message);
+        cronStepFailed('content-gap refresh error', err);
       }
     }), { timezone: tz });
     console.log(`[cron] content-gap refresh scheduled "${contentGapRefresh}" (${tz})`);
@@ -1306,7 +1314,7 @@ export function startCron() {
       const reaped = await reapStaleAuditRuns();
       if (reaped.length) console.log(`[cron] reaped ${reaped.length} stale audit run(s):`, reaped.map((r) => r.id).join(', '));
     } catch (err) {
-      console.error('[cron] stale audit-run reap error:', err.message);
+      cronStepFailed('stale audit-run reap error', err);
     }
   }), { timezone: tz });
   console.log('[cron] stale audit-run reap scheduled (fires at :30 each hour)');
@@ -1334,7 +1342,7 @@ export function startCron() {
           const results = await runKeywordNarrativeForAllSites();
           console.log(`[cron] keyword narrative finished (${results.filter((r) => r.status === 'ok').length}/${results.length} ok)`);
         } catch (err) {
-          console.error('[cron] keyword narrative error:', err.message);
+          cronStepFailed('keyword narrative error', err);
         }
       }),
       { timezone: tz }
@@ -1361,7 +1369,7 @@ export function startCron() {
           const results = await snapshotCapabilityVisibilityForAllSites();
           console.log(`[cron] capability visibility snapshot finished (${results.filter((r) => r.status === 'ok').length}/${results.length} ok)`);
         } catch (err) {
-          console.error('[cron] capability visibility snapshot error:', err.message);
+          cronStepFailed('capability visibility snapshot error', err);
         }
       }),
       { timezone: tz }
@@ -1384,7 +1392,7 @@ export function startCron() {
           const ended = await expireDueDemos();
           if (ended.length) console.log(`[cron] ended ${ended.length} demo(s): site ${ended.join(', ')}`);
         } catch (err) {
-          console.error('[cron] demo expiry error:', err.message);
+          cronStepFailed('demo expiry error', err);
         }
       }),
       { timezone: tz }
@@ -1405,7 +1413,7 @@ export function startCron() {
           const out = await runSignupReminders();
           if (out.sent) console.log(`[cron] sent ${out.sent} sign-up reminder(s)`);
         } catch (err) {
-          console.error('[cron] sign-up reminder error:', err.message);
+          cronStepFailed('sign-up reminder error', err);
         }
       }),
       { timezone: tz }
@@ -1427,7 +1435,7 @@ export function startCron() {
           const added = results.reduce((n, r) => n + (r.added || 0), 0);
           console.log(`[cron] sitemap sync finished — ${added} new page(s) across ${results.length} site(s)`);
         } catch (err) {
-          console.error('[cron] sitemap sync error:', err.message);
+          cronStepFailed('sitemap sync error', err);
         }
       }),
       { timezone: tz }
@@ -1447,7 +1455,7 @@ export function startCron() {
           const out = await purgeOldDrafts();
           if (out.deleted || out.emptied) console.log(`[cron] saved sign-up answers: deleted ${out.deleted}, emptied ${out.emptied}`);
         } catch (err) {
-          console.error('[cron] saved-answer purge error:', err.message);
+          cronStepFailed('saved-answer purge error', err);
         }
       }),
       { timezone: tz }
@@ -1470,7 +1478,7 @@ export function startCron() {
           if (!apply) console.log(`[cron] ended-demo purge is off (dry run): would delete ${out.due.length} project(s) ended ${out.purgeDay}+ days${out.due.length ? `: site ${out.due.join(', ')}` : ''}`);
           else if (out.due.length) console.log(`[cron] ended-demo purge: deleted ${out.deleted.length} of ${out.due.length}${out.skipped.length ? `, skipped ${out.skipped.map((x) => `${x.id} (${x.why})`).join('; ')}` : ''}`);
         } catch (err) {
-          console.error('[cron] ended-demo purge error:', err.message);
+          cronStepFailed('ended-demo purge error', err);
         }
       }),
       { timezone: tz }

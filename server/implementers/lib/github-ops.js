@@ -8,6 +8,7 @@ import { safeMessage } from '../../lib/errors.js';
 import { routeBatch } from '../../lib/pr-routing.js';
 import { listBatchActionTypes, setBatchPrBase } from '../../store/drafts.js';
 import { todayInTz } from '../../util/dates.js';
+import * as batchStaging from '../../store/batch-staging.js';
 import { validateRenderingBatch } from './rendering-gate.js';
 import { validateWriteScope } from './write-scope-gate.js';
 import { validateSectionPreservation } from './section-preservation-gate.js';
@@ -282,6 +283,22 @@ export function beginBatchPush(site, branchName) {
   }
 }
 
+// THE DAY'S BATCH WAITS FOR 16:00 (owner, 2026-12-01). Before the delivery time endBatchPush does not push: it saves the staged files (store/batch-staging.js) and the next
+// pass calls this right after beginBatchPush to load them back, so the pass sees them in its overlay and its own files are added on top. `seeded` is how many entries were
+// already saved, so a pass that staged nothing new does not rewrite the row. A failure to load is NOT swallowed: starting a pass without yesterday's staged files would let
+// it overwrite them, so the caller must stop.
+export async function resumeStagedBatch(site, branchName, { staging = batchStaging } = {}) {
+  const state = activeBatches.get(branchName);
+  if (!state || state.seeded != null) return { resumed: 0 };
+  const saved = await staging.loadStaged(site.id, branchName);
+  state.seeded = saved ? saved.entries.length : 0;
+  if (!saved) return { resumed: 0 };
+  for (const f of saved.files) state.files.set(f.path, { path: f.path, content: f.content });
+  state.entries.push(...saved.entries);
+  recordFileOverlayWrites(site, branchName, saved.files);
+  return { resumed: saved.files.length };
+}
+
 // batch-pr-recovery.js's commitSubjectMatchesDraft attributes a landed draft
 // by grepping "draft #<id>" against the commit's SUBJECT line alone
 // (listCommitSubjectsAheadOfBase splits on the first '\n') — so every
@@ -348,12 +365,18 @@ async function planBatchCommit(site, branchName, currentTipSha, newEntries) {
 // on failure, so a failed run doesn't leave pushDraftBranch silently
 // deferring forever. Returns { ok: true, pushed: 0 } when there was nothing
 // to push (e.g. every item in the run failed before it could stage a file).
-export async function endBatchPush(site, branchName) {
+export async function endBatchPush(site, branchName, { hold = false, staging = batchStaging } = {}) {
   const state = activeBatches.get(branchName);
   activeBatches.delete(branchName);
   endFileOverlay(site, branchName);
   if (!state || state.baseSha == null || state.files.size === 0) return { ok: true, pushed: 0 };
   try {
+    if (hold) {
+      // Before the delivery time: nothing is pushed. A pass that added nothing to what was already saved leaves the row alone.
+      if (state.entries.length === (state.seeded || 0)) return { ok: true, pushed: 0 };
+      await staging.saveStaged(site.id, branchName, { files: Array.from(state.files.values()), entries: state.entries });
+      return { ok: true, pushed: state.entries.length, held: true };
+    }
     const files = Array.from(state.files.values());
     const plan = await planBatchCommit(site, branchName, state.baseSha, state.entries);
     // treeBaseSha is always the branch's real current tip (state.baseSha),
@@ -362,9 +385,32 @@ export async function endBatchPush(site, branchName) {
     // PARENT link (plan.parentSha) and message change when squashing.
     const newSha = await createCommitObject(site, plan.parentSha, files, plan.message, { treeBaseSha: state.baseSha });
     await updateRef(site, branchName, newSha, { force: plan.forced });
+    // What was saved for the delivery is now on the branch. A failure to clear leaves the row, and the next delivery pushes the same files again (the commit is squashed).
+    if (state.seeded != null) await staging.clearStaged(site.id, branchName).catch((err) => console.error(`[github-ops] staged batch for ${branchName} pushed but not cleared: ${err.message}`));
     return { ok: true, pushed: state.entries.length };
   } catch (err) {
     return persistedFailure('github-ops.endBatchPush', err, 'This batch of changes could not be pushed to GitHub right now — our team has been notified.');
+  }
+}
+
+// THE 16:00 DELIVERY, push half: pushes the staged files of one batch branch as the day's ONE commit, then clears them. Called by lib/batch-pr-recovery.js once the
+// delivery time has passed, before it opens the PRs. Nothing staged is a no-op. A failure leaves the row, so the next tick tries again; it never drops staged work.
+export async function flushStagedBatch(site, branchName, { staging = batchStaging } = {}) {
+  const saved = await staging.loadStaged(site.id, branchName);
+  if (!saved || saved.files.length === 0) { if (saved) await staging.clearStaged(site.id, branchName); return { ok: true, pushed: 0 }; }
+  try {
+    let baseSha;
+    try { baseSha = await getBranchSha(site, branchName); } catch { baseSha = null; }
+    if (!baseSha) {
+      const fresh = await getBranchSha(site, baseBranch(site));
+      await createBranch(site, branchName, fresh);
+      baseSha = fresh;
+    }
+    activeBatches.set(branchName, { baseSha, files: new Map(saved.files.map((f) => [f.path, { path: f.path, content: f.content }])), entries: [...saved.entries], seeded: saved.entries.length });
+    return await endBatchPush(site, branchName, { hold: false, staging });
+  } catch (err) {
+    activeBatches.delete(branchName);
+    return persistedFailure('github-ops.flushStagedBatch', err, 'The day\'s batch could not be pushed to GitHub right now — it is kept and will be tried again.');
   }
 }
 

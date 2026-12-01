@@ -39,6 +39,7 @@ let failedAttempts; // Map(finding_id -> prior failed attempts), for the converg
 let finalizeBatchFails; // simulates the batch's one shared push/PR (finalizeBatchPr) failing
 let finalizeBatchRateLimited; // ...and whether that failure was a transient GitHub rate limit
 let finalizeBatchError; // ...and the text it failed with, which decides transient vs permanent
+let failError = null; // optional (generatorId) => Error, to throw something other than the plain simulated failure
 let failOn; // (recommendationType) => boolean — simulates a step throwing
 let refuseOn; // (recommendationType) => boolean — simulates a generator's principled 4xx refusal
 let staleOn; // (recommendationType) => boolean — simulates a refusal that also proves the recommendation's premise is gone (schema.js's `stale: true`)
@@ -89,6 +90,7 @@ function reset() {
   finalizeBatchRateLimited = false;
   finalizeBatchError = 'simulated batch push/PR failure';
   failOn = () => false;
+  failError = null;
   rateLimitOn = () => false;
   refuseOn = () => false;
   staleOn = () => false;
@@ -298,7 +300,7 @@ mock.module(resolve('../../routes/action-center.js'), {
       if (rateLimitOn(generatorId)) {
         throw Object.assign(new Error('GitHub rate limit reached'), { rateLimited: true });
       }
-      if (failOn(generatorId)) throw new Error(`simulated generate failure for ${generatorId}`);
+      if (failOn(generatorId)) throw (failError ? failError(generatorId) : new Error(`simulated generate failure for ${generatorId}`));
       calls.generated.push(findingId);
       return { id: `d-${findingId}`, status: 'draft', content: {}, input: draftClassification ? { pageClassification: draftClassification } : {} };
     },
@@ -752,6 +754,17 @@ describe('auto-remediation — circuit breaker', () => {
     assert.equal(result.stoppedReason, null, 'an individual failure pattern is never reported as a run-stopping fault');
     assert.equal(result.attempted, 4, '2 failed attempts + 2 successful ones; the quarantined 3 never call generateDraft');
     assert.equal(calls.generated.length, 2);
+  });
+
+  test('a worker that is only offline never quarantines a generator: every item is still tried', async () => {
+    recommendations = [rec(1, { type: 'bad' }), rec(2, { type: 'bad' }), rec(3, { type: 'bad' }), rec(4, { type: 'bad' })];
+    failOn = (type) => type === 'bad';
+    failError = () => Object.assign(new Error('LLM provider error: The Claude Code worker is not connected, so no fix can be written right now.'), { workerUnavailable: true });
+
+    const result = await autoRemediateSafeRecommendations(1);
+
+    assert.equal(result.quarantined, 0, 'a worker blip says nothing about the generator');
+    assert.equal(result.attempted, 4, 'all four were attempted, none skipped as quarantined');
   });
 
   test('a success resets nothing that matters here — quarantine is per-generator, not a global streak', async () => {

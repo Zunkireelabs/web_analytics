@@ -262,11 +262,21 @@ async function recoverBranch(site, branchName, drafts, { apply, log, openPr, fin
  * @param {boolean} [opts.apply] false = dry run, writes nothing anywhere.
  * @param {Function} [opts.openPr] injected openDraftPr(siteId, draftId).
  */
-export async function recoverUnopenedBatchPrs(siteId, { apply = true, log = console.log, openPr, hold = false } = {}) {
+export async function recoverUnopenedBatchPrs(siteId, { apply = true, log = console.log, openPr, hold = false, deliverStaged = deliverStagedBatches } = {}) {
   const result = { branches: 0, opened: 0, adopted: 0, abandoned: 0, skipped: 0, details: [] };
   if (typeof openPr !== 'function') throw new Error('recoverUnopenedBatchPrs requires an openPr implementation');
 
-  const { rows: drafts } = await query(
+  // THE 16:00 DELIVERY, push half: before the delivery time the day's files are only SAVED (batch_staging), so past it they are pushed first, as the one commit, and only
+  // then are PRs opened. A branch whose push failed keeps its staged files and is left out of this run: its drafts still say 'branch_pushed', but the branch has nothing on it
+  // yet, and treating that as a dead batch would abandon real work.
+  const undelivered = new Set();
+  if (!hold && apply) {
+    const delivery = await deliverStaged(siteId, { log }).catch((err) => { log?.(`[pr-recovery] site ${siteId}: staged batch delivery failed: ${err.message}`); return { failed: ['*'], noPrBranches: [] }; });
+    for (const b of delivery.failed || []) undelivered.add(b);
+    result.delivered = delivery.pushed || 0;
+  }
+
+  let { rows: drafts } = await query(
     `SELECT id, finding_id, branch_name, action_type
        FROM drafts
       WHERE site_id = $1
@@ -277,6 +287,7 @@ export async function recoverUnopenedBatchPrs(siteId, { apply = true, log = cons
       ORDER BY updated_at ASC`,
     [siteId],
   );
+  if (undelivered.size) drafts = drafts.filter((d) => !undelivered.has('*') && !undelivered.has(d.branch_name));
   if (drafts.length === 0) return result;
   // Before the day's delivery time a pushed-but-unopened batch is WAITING for its 16:00 PR, not stranded: opening it now is exactly what the hold prevents.
   if (hold) {
@@ -314,4 +325,32 @@ export async function recoverUnopenedBatchPrs(siteId, { apply = true, log = cons
     result.details.push(summary);
   }
   return result;
+}
+
+
+/**
+ * Pushes every branch of a client that has staged work, as one commit each, and opens the PR for a branch no draft will open one for (a content-repair-only day has file
+ * edits but no draft rows). Returns { pushed, failed: [branch], noPrBranches }. Nothing staged is a no-op.
+ */
+export async function deliverStagedBatches(siteId, { log = console.log, listBranches, flush, openBranchPr } = {}) {
+  const out = { pushed: 0, failed: [], noPrBranches: [] };
+  const staging = await import('../store/batch-staging.js');
+  const ops = await import('../implementers/lib/github-ops.js');
+  const branches = await (listBranches || staging.listStagedBranches)(siteId);
+  if (!branches.length) return out;
+  const site = await getSiteById(siteId);
+  if (!site?.repo_owner || !site?.repo_name) return out;
+  for (const branchName of branches) {
+    const res = await (flush || ops.flushStagedBatch)(site, branchName);
+    if (!res.ok) { out.failed.push(branchName); log?.(`[pr-recovery] site ${siteId}: could not push the staged batch ${branchName}: ${res.error || 'unknown error'} — kept for the next run`); continue; }
+    if (!res.pushed) continue;
+    out.pushed += res.pushed;
+    log?.(`[pr-recovery] site ${siteId}: the day's batch ${branchName} pushed as one commit (${res.pushed} entr${res.pushed === 1 ? 'y' : 'ies'})`);
+    const { rows } = await query(`SELECT 1 FROM drafts WHERE site_id = $1 AND branch_name = $2 AND status = 'branch_pushed' AND pr_number IS NULL LIMIT 1`, [siteId, branchName]);
+    if (rows.length === 0) {
+      const pr = await (openBranchPr || ops.openPrForBranch)(site, null, branchName);
+      if (!pr.ok) { out.noPrBranches.push(branchName); log?.(`[pr-recovery] site ${siteId}: ${branchName} pushed but its PR did not open: ${pr.error || 'unknown error'}`); }
+    }
+  }
+  return out;
 }

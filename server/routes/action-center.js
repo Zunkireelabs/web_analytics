@@ -36,6 +36,7 @@ import { saveAgentRun } from '../store/agent-runs.js';
 import { listAgentMeta } from '../agents/registry.js';
 import { listGeneratorMeta, getGenerator } from '../generators/registry.js';
 import { runQualityGate } from '../generators/lib/quality-gate.js';
+import { repairDraftForGate } from '../generators/lib/gate-repair.js';
 import { neverSayPhrasesFor } from '../generators/lib/visible-claim-guard.js';
 import { isLockedPage, targetPageOf } from '../generators/lib/locked-pages.js';
 import { ensureClassification, isArticleClassification, resolveContentType, needsTypeReview, typeDependentRestrictionsApply } from '../generators/lib/content-type.js';
@@ -650,6 +651,21 @@ export async function generateDraft(siteId, { generatorId, params, source, findi
         + `${designCorrections ? ' with a design/structure correction' : ''}:`,
         gateResult.issues,
       );
+    }
+  }
+  // REPAIR BEFORE REFUSING. Every attempt failed the gate, but the last draft is usually one edit away (an unsupported statistic, a competitor list, a meta description a few
+  // characters long). The Claude worker is asked to fix ONLY those issues in that draft, and the SAME gate runs again: it is used only if it passes, so no standard is lowered
+  // (generators/lib/gate-repair.js, GATE_REPAIR=off disables). Autonomous runs only: a person waiting on Generate sees the draft and its issues, as before.
+  if (!gateResult.clean && enforceDesignIntegrity !== false) {
+    const fixed = await repairDraftForGate({ content, issues: gateResult.issues, generatorId, siteId }).catch(() => null);
+    if (fixed) {
+      const again = await runQualityGate(fixed.content, generatorId, siteId, { site: effectiveSite, enforceDesignIntegrity, page: params?.page || fixed.content?.page || null, pageType: params?.pageType || null, pageClassification });
+      if (again.clean) {
+        console.log(`[action-center] ${generatorId}: the draft failed every attempt but was repaired (${fixed.repaired.join(', ')}) and then passed the Quality Gate.`);
+        content = fixed.content; gateResult = again; attemptsUsed += 1;
+      } else {
+        console.warn(`[action-center] ${generatorId}: the repair of ${fixed.repaired.join(', ')} still failed the Quality Gate, refusing.`);
+      }
     }
   }
   if (!gateResult.clean) {
@@ -1745,9 +1761,11 @@ export async function finalizeBatchPr(site, branchName, draftIds, {
   dpEndBatchPush = endBatchPush,
   // The autonomous passes hold the PR until the day's delivery time (worker-session.js deliveryHeld): the work is pushed to the day's batch branch (one commit, squashed
   // across passes) and the pull request is opened by the 16:00 delivery step, so a client never sees a PR, or a trail of commits, building up during the day.
+  // 2026-12-01: the PUSH is held too, not only the PR. Before the delivery time the staged files are saved to batch_staging instead of pushed (github-ops.js endBatchPush {hold}),
+  // and the delivery (lib/batch-pr-recovery.js) pushes the one commit, then opens the PR.
   holdPr = false,
 } = {}) {
-  const pushResult = await dpEndBatchPush(site, branchName);
+  const pushResult = await dpEndBatchPush(site, branchName, { hold: holdPr });
   if (!pushResult.ok) return { ok: false, error: pushResult.error, rateLimited: pushResult.rateLimited === true };
   if (pushResult.pushed === 0) {
     return { ok: true, pushed: 0, prNumber: null, prUrl: null };

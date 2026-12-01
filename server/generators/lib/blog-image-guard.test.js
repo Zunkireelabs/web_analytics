@@ -38,4 +38,19 @@ describe('findBlogImageIssues', () => {
     assert.equal(issues.length, 1);
     assert.equal(issues[0].blocking, false);
   });
+
+  test('a site with its own gradient cover is complete without a stock photo (the cover is built at apply time)', () => {
+    const site = { url_file_map: { newContentTargets: { 'blog-outline': { featuredImage: 'insights-only', cover: { style: 'gradient', dir: 'src/assets/images/blog', urlBase: '/assets/images/blog' } } } } };
+    assert.deepEqual(findBlogImageIssues('blog-outline', { title: 'An Insights post' }, { site }).issues, []);
+  });
+
+  test("featuredImage 'none' means the site's own cover block is the image: nothing is required", () => {
+    const site = { url_file_map: { newContentTargets: { 'blog-outline': { featuredImage: 'none' } } } };
+    assert.deepEqual(findBlogImageIssues('blog-outline', { title: 'A post' }, { site }).issues, []);
+  });
+
+  test('a site with neither is still held to the rule', () => {
+    const site = { url_file_map: { newContentTargets: { 'blog-outline': { dir: 'src/blog' } } } };
+    assert.equal(findBlogImageIssues('blog-outline', { title: 'A post' }, { site }).issues.length, 1);
+  });
 });

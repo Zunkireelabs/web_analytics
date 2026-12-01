@@ -89,6 +89,13 @@ describe('planBlogSlots keeps the lane compact', () => {
     const { slots } = planBlogSlots([rec(1, '2026-12-20'), rec(2), rec(3)], { today: '2026-12-01', lastWritten: '2026-11-25' });
     assert.deepEqual(slots.map((s) => s.day), ['2026-12-01', '2026-12-04', '2026-12-07']);
   });
+  test('a one-off burst makes the first N due today on that day only; the rest keep the gap after it', () => {
+    const open = [rec(1), rec(2), rec(3), rec(4), rec(5)];
+    const burst = { day: '2026-12-01', count: 3 };
+    assert.deepEqual(planBlogSlots(open, { today: '2026-12-01', lastWritten: null, burst }).slots.map((s) => s.day), ['2026-12-01', '2026-12-01', '2026-12-01', '2026-12-04', '2026-12-07']);
+    // next day the burst is spent: back to one per gap, counted from the last blog written
+    assert.deepEqual(planBlogSlots(open, { today: '2026-12-02', lastWritten: '2026-12-01', burst }).slots.map((s) => s.day), ['2026-12-04', '2026-12-07', '2026-12-10', '2026-12-13', '2026-12-16']);
+  });
   test('days start 3 after the last blog written when that is still ahead', () => {
     assert.equal(planBlogSlots([rec(1)], { today: '2026-12-01', lastWritten: '2026-11-30' }).slots[0].day, '2026-12-03');
   });

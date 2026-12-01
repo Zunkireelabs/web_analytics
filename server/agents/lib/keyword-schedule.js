@@ -1,4 +1,5 @@
 import { growthStageFor, ACCELERATION_DAYS } from '../../lib/growth-stage.js';
+import { topicsOnlyFor } from './client-topics.js';
 
 // THE KEYWORD SCHEDULE (owner's plan, revised 2026-11-26). One queue and one calendar per project, run by the daily cron
 // (job.js runKeywordScheduleForAllSites). A FIXED WEEKLY CALENDAR (owner, 2026-11-27): Saturday the Claude worker gathers keywords and
@@ -164,11 +165,15 @@ async function lastBlogDay(query, siteId, tz) {
  * hand-added, then trend posts, then the rest; within a group the existing day, then id, so running it again changes nothing.
  * Returns { slots: [{ id, day }] for the first `max` blogs, clear: [ids beyond that which hold a stale day] }.
  */
-export function planBlogSlots(open, { today, lastWritten = null, gapDays = BLOG_GAP_DEFAULT_DAYS, max = 5 }) {
+export function planBlogSlots(open, { today, lastWritten = null, gapDays = BLOG_GAP_DEFAULT_DAYS, max = 5, burst = null }) {
   const group = (r) => (r.params?.scheduledFor && r.params.scheduledFor <= today ? -1 : r.params?.clientRequested ? 0 : r.params?.category === 'Insights' ? 1 : 2);
   const ordered = [...open].sort((a, b) => group(a) - group(b) || String(a.params?.scheduledFor || '9999').localeCompare(String(b.params?.scheduledFor || '9999')) || a.id - b.id);
   const chosen = ordered.slice(0, max);
-  const days = nextBlogDays(chosen.length, { today, lastBlogDay: lastWritten, gapDays });
+  let days = nextBlogDays(chosen.length, { today, lastBlogDay: lastWritten, gapDays });
+  // A one-off burst ({ day, count } from the site's blog config): on that day only, the first `count` blogs are all due today and the rest
+  // keep the normal gap after it. Any other day it does nothing, so it cannot turn into a standing five-a-day.
+  const n = burst && burst.day === today ? Math.min(Math.max(0, Math.floor(Number(burst.count) || 0)), chosen.length) : 0;
+  if (n > 1) days = [...Array(n).fill(today), ...nextBlogDays(chosen.length - n, { today: addDays(today, gapDays), lastBlogDay: today, gapDays })];
   return {
     slots: chosen.map((r, i) => ({ id: r.id, day: days[i] })),
     clear: ordered.slice(max).filter((r) => r.params?.scheduledFor).map((r) => r.id),
@@ -187,7 +192,7 @@ export async function assignBlogSlots(siteId, site, { now = new Date() } = {}) {
     `SELECT id, params FROM recommendations WHERE site_id = $1 AND recommendation_type = 'blog-outline' AND status = 'open' ORDER BY created_at, id`, [siteId]);
   if (!open.length) return { booked: 0 };
   const today = todayIn(tz, now);
-  const { slots, clear } = planBlogSlots(open, { today, lastWritten: await lastBlogDay(query, siteId, tz), gapDays, max: MAX_BOOKED_AHEAD });
+  const { slots, clear } = planBlogSlots(open, { today, lastWritten: await lastBlogDay(query, siteId, tz), gapDays, max: MAX_BOOKED_AHEAD, burst: site?.url_file_map?.newContentTargets?.['blog-outline']?.burst || null });
   const current = new Map(open.map((r) => [r.id, r.params?.scheduledFor || null]));
   const changed = slots.filter((s) => current.get(s.id) !== s.day);
   for (const s of changed) {
@@ -216,7 +221,6 @@ export async function runKeywordScheduleForSite(siteId, site, { now = new Date()
 
   // A client's topics document, when it has one, decides what gets written: queue its topics and set aside everything else headed for
   // a blog (client-topics.js). A project without such a document is untouched. A failure here never stops the rest of the schedule.
-
   // The topic step is AI work, and with the Claude worker doing the AI that happens ONLY in the worker's window (10:30-17:00) and only through the worker, never at another
   // hour (owner, 2026-12-01). The 00:00 UTC run therefore skips it; the first tick of the worker's day runs the whole schedule again (cron.js scheduleFirst) and does it then.
   const aiAllowedNow = deps.aiAllowedNow || (async () => {
@@ -224,14 +228,20 @@ export async function runKeywordScheduleForSite(siteId, site, { now = new Date()
     return !ws.deferToWorker() || ws.sessionWindow(ws.workerSessionTimezone(), now).open;
   });
   if (!dryRun && await aiAllowedNow()) {
-
-  if (!dryRun) {
-
     try {
       const enforce = deps.enforceClientTopics || (await import('./client-topics.js')).enforceClientTopicsForSite;
       const r = await enforce(siteId, { site: s });
       if (r?.enforced) { out.topics = r; console.log(`[keyword-schedule] site ${siteId} client topics: ${JSON.stringify(r)}`); }
     } catch (err) { console.error(`[keyword-schedule] site ${siteId} client topics skipped:`, err.message); }
+  }
+
+  // A topics-only site writes NOTHING new until the old off-topic work has been cleared first: the topics step above must have run (it only runs inside the worker's
+  // window) and its judge must have answered. Otherwise a run at another hour, or a judge outage, would queue and book new blogs beside drafts still waiting to be
+  // set aside. The next run that does clear carries on; nothing is lost, only delayed.
+  if (!dryRun && topicsOnlyFor(s) && !(out.topics?.enforced && out.topics.judged !== false)) {
+    out.held = 'client topics not cleared yet';
+    console.log(`[keyword-schedule] site ${siteId}: ${out.held}; nothing queued or booked this run`);
+    return out;
   }
 
   const queueOne = async (g, cycle) => {

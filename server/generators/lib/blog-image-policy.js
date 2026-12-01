@@ -13,6 +13,8 @@
 export const INSIGHT_CATEGORY = 'Insights';
 
 export function featuredImageWanted(target, { category } = {}) {
+  // 'none': the site's posts carry their own cover (a `cover:` front-matter block, e.g. Superrank's), so no stock photo is ever searched for, for any category.
+  if (target?.featuredImage === 'none') return false;
   if (target?.featuredImage === 'insights-only') return category === INSIGHT_CATEGORY;
   return true;
 }
@@ -25,6 +27,7 @@ export function featuredImageWanted(target, { category } = {}) {
 // Insights posts keep a Pexels photo and every other post gets the gradient.
 // A site without covers keeps the long-standing rule (featuredImageWanted).
 export function stockPhotoWanted(target, { category, hasCover = false } = {}) {
+  if (target?.featuredImage === 'none' || target?.featuredImage === 'library') return false;
   if (hasCover) return target?.featuredImage === 'insights-only' && category === INSIGHT_CATEGORY;
   return featuredImageWanted(target, { category });
 }

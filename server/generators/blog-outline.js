@@ -6,6 +6,7 @@ import { callLLMForJson } from '../llm.js';
 import { analyzePageUrl, hasSufficientGroundingContent } from '../agents/lib/page-content.js';
 import { searchImage, buildImageQueries, configured as imagesConfigured } from './lib/pexels-client.js';
 import { usedPhotoIds } from './lib/blog-image-usage.js';
+import { libraryModeFor, libraryImagesFor, pickLibraryImage, libraryUsage } from './lib/blog-image-library.js';
 import { imageQueryContextFor, IMAGE_CANDIDATE_POOL } from './lib/blog-image-query.js';
 import { pageStructureGuidance } from './lib/design-aware-composer.js';
 import { getSeoPolicy } from '../store/site-seo-policy.js';
@@ -22,7 +23,7 @@ import { baseBranch } from '../implementers/lib/github-ops.js';
 import { verifyBlogTopic } from './lib/blog-topic-verifier.js';
 import { fetchSerp } from '../lib/serp.js';
 import { listPageInventory } from '../store/page-inventory.js';
-import { buildVerifiedSources } from './lib/verified-sources.js';
+import { buildVerifiedSources, describeSourcesReport } from './lib/verified-sources.js';
 import { buildSerpBrief, mergeQuestions } from './lib/serp-brief.js';
 import { topicalPages, siteSections, structurePrompt } from './lib/site-structure.js';
 
@@ -402,8 +403,12 @@ export async function generate({ siteId, params }) {
 
   // REAL SOURCES ONLY: the model proposes, the server fetches each page and keeps only trusted, loading pages that contain the claim (lib/verified-sources.js).
   // None verified means no Sources list, never a guessed one. BLOG_SOURCES=off skips the step.
+  const sourcesReport = {};
   const verifiedSources = process.env.BLOG_SOURCES === 'off' ? []
-    : await buildVerifiedSources(sections, topic, { extraDomains: site?.url_file_map?.newContentTargets?.['blog-outline']?.trustedSourceDomains });
+    : await buildVerifiedSources(sections, topic, { extraDomains: site?.url_file_map?.newContentTargets?.['blog-outline']?.trustedSourceDomains, report: sourcesReport });
+  // Why a post has no Sources list is written down, not swallowed: the draft carries it and a refusal quotes it (implementers/frontend.js checkPostContract).
+  const sourcesDiagnostic = verifiedSources.length || process.env.BLOG_SOURCES === 'off' ? '' : describeSourcesReport(sourcesReport);
+  if (sourcesDiagnostic) console.log(`[blog-sources] "${String(topic).slice(0, 80)}": ${sourcesDiagnostic}`);
 
   // Deterministic agency-credit line (zunkireelabs-growth-policy.js) — added
   // as its OWN section, after sanitizeInlineLinks above, because that guard
@@ -441,15 +446,20 @@ export async function generate({ siteId, params }) {
   // buildImageQueries' hardcoded 'artificial intelligence technology'
   // default — see lib/blog-image-query.js for why that default silently made
   // every non-AI tenant's weak-title posts converge on AI stock photos.
-  const excludePhotoIds = imagesConfigured() ? await usedPhotoIds(site) : undefined;
+  const blogTarget = site?.url_file_map?.newContentTargets?.['blog-outline'];
+  // A site that keeps its own images (featuredImage: 'library') gets one from that list; Pexels is never searched for it.
+  const libraryMode = libraryModeFor(blogTarget);
+  const library = libraryImagesFor(blogTarget);
+  const excludePhotoIds = imagesConfigured() && !libraryMode ? await usedPhotoIds(site) : undefined;
   const { fallback } = await imageQueryContextFor(site);
   const sectionHeadings = sections.map((s) => s.heading).filter(Boolean);
   // A site that opted into generated gradient covers (lib/gradient-cover.js)
   // gets no stock photo: the cover is built at apply time from the post's slug.
   // The exception is `featuredImage: 'insights-only'`, where Insights posts keep
   // a Pexels photo and every other post gets the gradient (see stockPhotoWanted).
-  const blogTarget = site?.url_file_map?.newContentTargets?.['blog-outline'];
-  const featuredImage = stockPhotoWanted(blogTarget, { category, hasCover: Boolean(coverConfigFor(site)) })
+  const featuredImage = libraryMode
+    ? pickLibraryImage(library, await libraryUsage(site, library))
+    : stockPhotoWanted(blogTarget, { category, hasCover: Boolean(coverConfigFor(site)) })
     ? await searchImage(
       [...buildImageQueries({ title: parsed.title, topic }), ...sectionHeadings, fallback].filter(Boolean),
       { excludePhotoIds, perPage: IMAGE_CANDIDATE_POOL },
@@ -467,6 +477,7 @@ export async function generate({ siteId, params }) {
     suggestedFaqTopics: mergeQuestions(Array.isArray(parsed.suggestedFaqTopics) ? parsed.suggestedFaqTopics : [], serpBrief?.questions),
     suggestedInternalLinks,
     ...(verifiedSources.length ? { sources: verifiedSources } : {}),
+    ...(sourcesDiagnostic ? { sourcesDiagnostic } : {}),
     categories,
     ...(realCategories.lookupFailed ? { categoriesLookupFailed: true } : {}),
     // Stamped ONCE here so the page and the manifest entry agree on the publish time (they were each calling new Date()).

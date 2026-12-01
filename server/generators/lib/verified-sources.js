@@ -90,14 +90,26 @@ const PROPOSE_SYSTEM = 'You find authoritative sources for a finished blog post.
  * Builds the verified Sources list for a post. Best-effort and NEVER throws: any failure means no sources, never a bad one.
  * Returns an array of { label, url } (possibly empty), at most MAX_SOURCES, one per URL, in the order proposed.
  */
-export async function buildVerifiedSources(sections, topic, { extraDomains = [], fetchPage = analyzePageUrl, propose = null, max = MAX_SOURCES } = {}) {
+// `report`, when passed, is filled in so a caller can say WHY a post ended up with no Sources list (the step used to swallow every failure):
+//   { proposed: n, kept: n, proposeFailed: bool, rejected: { <reason>: n }, hosts: { <untrusted host>: n } }
+export function describeSourcesReport(report) {
+  if (!report) return '';
+  if (report.proposeFailed) return 'the source search itself failed or returned nothing usable';
+  if (!report.proposed) return 'the source search found no candidate pages';
+  const why = Object.entries(report.rejected || {}).map(([r, n]) => `${n} ${r}`).join(', ');
+  const hosts = Object.keys(report.hosts || {}).slice(0, 6).join(', ');
+  return `${report.proposed} candidate(s) found, none verified (${why || 'no reason recorded'})${hosts ? `; hosts not trusted for this site: ${hosts}` : ''}`;
+}
+
+export async function buildVerifiedSources(sections, topic, { extraDomains = [], fetchPage = analyzePageUrl, propose = null, max = MAX_SOURCES, report = null } = {}) {
   try {
     const post = (sections || []).filter((s) => s?.heading && s?.body).map((s) => `## ${s.heading}\n${s.body}`).join('\n\n');
     if (!post) return [];
     const proposed = propose
       ? await propose(post, topic)
       : await callLLMForJson(PROPOSE_SYSTEM, `Topic: ${topic}\n\nPost:\n${post.slice(0, 9000)}`, { task: 'content', maxTokens: 900, webSearch: true, workerWaitMs: 8 * 60_000 }).catch(() => null);
-    if (!Array.isArray(proposed)) return [];
+    if (!Array.isArray(proposed)) { if (report) report.proposeFailed = true; return []; }
+    if (report) { report.proposed = proposed.length; report.rejected = {}; report.hosts = {}; }
     const seen = new Set();
     const kept = [];
     for (const c of proposed.slice(0, MAX_CANDIDATES)) {
@@ -107,9 +119,15 @@ export async function buildVerifiedSources(sections, topic, { extraDomains = [],
       seen.add(key);
       const v = await verifySource(c, { fetchPage, extraDomains });
       if (v.ok) kept.push(v.source);
+      else if (report) {
+        report.rejected[v.reason] = (report.rejected[v.reason] || 0) + 1;
+        if (v.reason === 'untrusted-host') { try { report.hosts[new URL(String(c?.url)).hostname.replace(/^www\./, '')] = 1; } catch { /* not a URL */ } }
+      }
     }
+    if (report) report.kept = kept.length;
     return kept;
   } catch {
+    if (report) report.proposeFailed = true;
     return [];
   }
 }

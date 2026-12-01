@@ -209,9 +209,9 @@ describe('planProposal — Admizz phase 5 (new-page targets), merged against the
 });
 
 describe('checkGuards', () => {
-  test('only sites 1, 8862, 8864, 8872 (its Eleventy-source proposal only) and 8874 (hold-back only) are allowed', () => {
-    assert.deepEqual([...ALLOWED_SITES].sort((a, b) => a - b), [1, 8862, 8864, 8872, 8874]);
-    assert.match(checkGuards({ site: 8871, proposalName: 'zunkiree-1-proposed-map.json' }), /not allowed/);
+  test('only sites 1, 8862, 8864, 8872 (its Eleventy-source proposal only) 8871 (its own proposals only) and 8874 (hold-back only) are allowed', () => {
+    assert.deepEqual([...ALLOWED_SITES].sort((a, b) => a - b), [1, 8862, 8864, 8871, 8872, 8874]);
+    assert.match(checkGuards({ site: 8873, proposalName: 'zunkiree-1-proposed-map.json' }), /not allowed/);
     assert.match(checkGuards({ site: 8872, proposalName: 'chayce-8864-proposed-map.json' }), /accepts only the zennly-8872-eleventy-source-map proposal/);
     assert.match(checkGuards({ site: 8873, proposalName: 'zennly-8872-eleventy-source-map-proposed.json' }), /not allowed/);
     assert.match(checkGuards({ site: 8874, proposalName: 'chayce-8864-proposed-map.json' }), /accepts only the mobilise-8874-section-order-off and mobilise-8874-blog-target/);
@@ -271,5 +271,12 @@ describe('MOBILISE blog target (clone-sibling): prepared change for new posts', 
     assert.equal(summary.pagesAdded.length + summary.pagesRemoved.length + summary.pagesChanged.length, 0);
     const strip = (m) => { const c = clone(m); delete c.newContentTargets['blog-outline']; return JSON.stringify(c); };
     assert.equal(strip(merged), strip(base()), 'nothing else differs from the live map');
+  });
+});
+
+describe('site 8871 (Superrank): only its own proposals', () => {
+  test('a superrank-8871- proposal is accepted, any other is refused', () => {
+    assert.equal(checkGuards({ site: 8871, proposalName: 'superrank-8871-blog-image-insights-only-map.json' }), null);
+    assert.match(checkGuards({ site: 8871, proposalName: 'chayce-8864-proposed-map.json' }), /accepts only its own superrank-8871-/);
   });
 });

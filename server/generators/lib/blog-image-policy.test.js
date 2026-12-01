@@ -44,3 +44,11 @@ test("stockPhotoWanted: cover site + 'insights-only' -> Pexels for Insights only
   assert.equal(stockPhotoWanted(target, { category: 'AI Fundamentals', hasCover: true }), false);
   assert.equal(stockPhotoWanted(target, { hasCover: true }), false);
 });
+
+test("'none': no post of any category wants a stock photo (the site's own cover is the image)", () => {
+  const target = { featuredImage: 'none' };
+  assert.equal(featuredImageWanted(target, { category: INSIGHT_CATEGORY }), false);
+  assert.equal(featuredImageWanted(target, { category: 'AEO Know-How' }), false);
+  assert.equal(stockPhotoWanted(target, { category: INSIGHT_CATEGORY, hasCover: false }), false);
+  assert.equal(stockPhotoWanted(target, { category: INSIGHT_CATEGORY, hasCover: true }), false);
+});

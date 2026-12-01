@@ -415,7 +415,7 @@ export function checkPostContract(site, content) {
   };
   const missing = required.filter((k) => !has[k]);
   return missing.length
-    ? { ok: false, reason: 'draft-not-ready', error: `This site's build requires ${missing.join(', ')} on every new post, and this draft has none of ${missing.length === 1 ? 'it' : 'them'}. A person must supply ${missing.length === 1 ? 'it' : 'them'} (official sources in particular are never generated) before this can be applied.` }
+    ? { ok: false, reason: 'draft-not-ready', error: `This site's build requires ${missing.join(', ')} on every new post, and this draft has none of ${missing.length === 1 ? 'it' : 'them'}. A person must supply ${missing.length === 1 ? 'it' : 'them'} (official sources in particular are never generated) before this can be applied.${missing.includes('sources') && content?.sourcesDiagnostic ? ` Why no verified source was found: ${String(content.sourcesDiagnostic).slice(0, 300)}.` : ''}` }
     : { ok: true };
 }
 

@@ -103,14 +103,14 @@ describe('holdOffTopicBlogs: around the subjects, not exactly them', () => {
     });
     const abandoned = [];
     const r = await holdOffTopicBlogs(1, subjects, { query, ask: verdictBy({ 'How a price tier changes what buyers expect': true }), deps: { markDraftAbandoned: async (s, id) => { abandoned.push(id); return { id }; } } });
-    assert.deepEqual(r, { gapsRejected: 1, recommendationsDismissed: 1, draftsAbandoned: 1 });
+    assert.deepEqual(r, { gapsRejected: 1, recommendationsDismissed: 1, draftsAbandoned: 1, judged: true });
     assert.deepEqual(abandoned, [100]);
     assert.ok(!log.some((l) => /DELETE/i.test(l.sql)));
   });
   test('when the judge is unavailable nothing is set aside', async () => {
     const { query, log } = fakeDb({ gaps: [{ id: 1, topic: 'unrelated', source: 'gsc_own_queries', status: 'pending_review' }], drafts: [{ id: 5, status: 'draft', input: { topic: 'unrelated' } }] });
     const r = await holdOffTopicBlogs(1, subjects, { query, ask: async () => { throw new Error('offline'); }, deps: { markDraftAbandoned: async () => assert.fail('must not abandon') } });
-    assert.deepEqual(r, { gapsRejected: 0, recommendationsDismissed: 0, draftsAbandoned: 0 });
+    assert.deepEqual(r, { gapsRejected: 0, recommendationsDismissed: 0, draftsAbandoned: 0, judged: false }); // judged:false tells the schedule it is not cleared, so it writes nothing new
     assert.ok(!log.some((l) => /UPDATE/i.test(l.sql)));
   });
   test('a judgement that skips a candidate is not used', async () => {

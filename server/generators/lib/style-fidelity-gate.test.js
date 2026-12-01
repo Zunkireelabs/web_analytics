@@ -267,7 +267,7 @@ describe('checkStyleFidelity — a real browser, fixture pages', () => {
   });
 });
 
-import { repairStyleIssues, STYLE_REPAIRABLE } from './style-fidelity-gate.js';
+import { repairStyleIssues, STYLE_REPAIRABLE, addInlineStyle } from './style-fidelity-gate.js';
 describe('repairStyleIssues: a style failure is repaired toward the page\'s OWN measured values, never invented', () => {
   const M = { pageSizes: [16, 18, 24, 30], blockSizes: [22, 18], refAlign: 'left', blockAlign: 'center', pageColours: ['17,24,39', '75,85,99'], blockColours: ['17,24,39', '200,30,30'] };
   test('centred text on a left-aligned page becomes left-aligned (classes and inline), breakpoints kept', () => {
@@ -307,4 +307,25 @@ describe('mergeReferenceScale', () => {
     assert.equal(judgeStyleFidelity({ ...merged, blockSizes: [37] }).issues.some((i) => i.type === 'off-scale-size'), true);
   });
   test('no reference leaves the facts untouched', () => { const f = facts({ pageSizes: [16] }); assert.equal(mergeReferenceScale(f, null), f); });
+});
+
+describe('repairStyleIssues: a size or colour that only the site\'s own css gives a tag', () => {
+  const M2 = { pageSizes: [14, 16, 20], blockSizes: [22, 16], pageColours: ['rgba(10,10,10,1)'], blockColours: [], refAlign: null, blockAlign: null, blockTextEls: [{ tag: 'summary', size: 22, colour: null }, { tag: 'p', size: 16, colour: null }] };
+  test('the html writes no 22px, so the tag that measured 22px is moved to the nearest page size inline', () => {
+    const r = repairStyleIssues('<details><summary class="faq-q">Q?</summary><p>A.</p></details>', [{ type: 'off-scale-size' }], M2);
+    assert.equal(r.changed, true);
+    assert.match(r.html, /<summary class="faq-q" style="font-size:20px">/);
+    assert.match(r.html, /<p>A\.<\/p>/, 'a tag that was already on the page scale is untouched');
+    assert.ok(r.applied.some((a) => /22px -> 20px \(inline, on summary\)/.test(a)));
+  });
+  test('an existing inline value for the same property is replaced, not duplicated', () => {
+    assert.equal(addInlineStyle('<h3 style="color:red;font-size:30px">T</h3>', ['h3'], 'font-size', '20px'), '<h3 style="color:red;font-size:20px">T</h3>');
+  });
+  test('a tag name that is not a plain tag is ignored (nothing is built from a measured string)', () => {
+    assert.equal(addInlineStyle('<p>x</p>', ['p><script'], 'color', '#000'), '<p>x</p>');
+  });
+  test('a pattern the html does write is still fixed the old way, with no inline style added', () => {
+    const r = repairStyleIssues('<p class="text-[22px]">x</p>', [{ type: 'off-scale-size' }], { ...M2, blockTextEls: [{ tag: 'p', size: 22, colour: null }] });
+    assert.doesNotMatch(r.html, /style=/);
+  });
 });

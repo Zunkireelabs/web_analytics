@@ -31,7 +31,7 @@ rails are in `plane.md` next to this file. Read it before your first Plane call 
 | "what's mine?" | My open tickets (with branch) + new @mentions/comments for me |
 | "start SRANK-n" / starts any work | Search → reuse or create → In Progress + assign → read the brief → `Branch:` link |
 | PR opened / merged to main | In Review + `PR #n` link / Done + one-line comment |
-| "sync" | Regenerate `tasks/TRACKER.md` from Plane (with Branch column); flag gaps |
+| "sync" | Run `plane-tracker.py` (one shell call, see "Which path" below); then add judgement notes and the Branch-link gap check |
 
 **Non-negotiables:** search before creating (no duplicates); never delete, cancel instead; one ticket per call;
 only comment on other people's tickets; Plane → tracker, never tracker → Plane; filtered queries only (never
@@ -47,6 +47,11 @@ Session logs (`docs/session-logs/YYYY-MM-DD.md`) hold narrative; Plane holds sta
 **Commit trailer is per developer** (never a Claude line):
 - Sadin: `Co-Authored-By: sthasadin <sthasadin@users.noreply.github.com>`
 - Yukta: `Co-Authored-By: yukta-commits <yukta-commits@users.noreply.github.com>`
+
+**Which path (OPS-141/142/148).** Quick question or one write → Plane MCP. A known, repeated job (tracker sync) →
+the script, one shell call instead of a chain of MCP turns (about 90% fewer tokens). A big job needing judgement →
+a separate fresh session or subagent, summary back. Ids come from `plane.md`; never re-list them. Machine setup
+(once): `INSTALL.md`. Script missing or not signed in? Say so and fall back to MCP; never hunt for a copy.
 
 ## WORKFLOW
 

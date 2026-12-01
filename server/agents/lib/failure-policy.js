@@ -22,6 +22,16 @@ import { sanitizeForCustomer } from '../../lib/errors.js';
 // alike. So this module adds the positive systemic signals that path can
 // actually observe, and defers to classifyFailure where it is authoritative.
 
+/**
+ * True when the failure says nothing about the item or its generator: the Claude worker (the laptop) was not connected or did not answer in time. Such a failure must
+ * never count toward shutting a generator off for the run (2026-12-01: a worker blip quarantined `faq` for Zunkiree Labs while real work was waiting). The item is simply tried
+ * again on the next pass.
+ */
+export function isInfrastructureFailure(err) {
+  if (err?.workerUnavailable === true) return true;
+  return /claude code worker is not connected|worker is not connected|did not answer in time/i.test(String(err?.message || ''));
+}
+
 export const FAILURE_KIND = {
   RATE_LIMIT: 'rate-limit',   // neither fault nor refusal — a statement about timing
   SYSTEMIC: 'systemic',       // every remaining item shares this fault; stopping is correct
