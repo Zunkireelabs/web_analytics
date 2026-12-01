@@ -64,5 +64,10 @@ class Settings(BaseSettings):
     analysis_resume_max_attempts: int = 3
     analysis_resume_delay_seconds: int = 120
 
+    # A deadline for each nightly job (app/ingestion/deadline.py). The jobs run with max_instances=1, so a job that never finishes blocks every later night until the
+    # container restarts (2026-11-26: five nights lost). 0 turns a deadline off. Analysis starts at 22:00 UTC and the Node app wants its findings by the morning.
+    analysis_pass_timeout_seconds: int = 5 * 3600
+    ingest_job_timeout_seconds: int = 90 * 60
+
 
 settings = Settings()

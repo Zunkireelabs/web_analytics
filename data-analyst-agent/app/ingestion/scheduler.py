@@ -9,6 +9,7 @@ from app.analysis.ledger import SCHEDULER, find_resumable_pass, recover_interrup
 from app.analysis.pass_runner import PassIncomplete
 from app.analysis.run_pass import run_analysis_pass
 from app.config import settings
+from app.ingestion.deadline import DeadlineExceeded, run_with_deadline
 from app.ingestion.run_nightly import run_nightly
 
 logger = logging.getLogger(__name__)
@@ -91,8 +92,10 @@ def stop_scheduler() -> None:
 async def _run_ingestion_and_log() -> None:
     logger.info("Nightly ingestion run starting")
     try:
-        await run_nightly()
+        await run_with_deadline(run_nightly(), settings.ingest_job_timeout_seconds, "Nightly ingestion run")
         logger.info("Nightly ingestion run finished")
+    except DeadlineExceeded:
+        pass  # already logged by run_with_deadline; the next night runs normally
     except Exception:  # noqa: BLE001 — a bad run must never kill the scheduler itself
         logger.exception("Nightly ingestion run failed")
 
@@ -100,8 +103,14 @@ async def _run_ingestion_and_log() -> None:
 async def _run_analysis_and_log() -> None:
     logger.info("Nightly analysis run starting")
     try:
-        await run_analysis_pass(owner=SCHEDULER)
+        await run_with_deadline(run_analysis_pass(owner=SCHEDULER), settings.analysis_pass_timeout_seconds, "Nightly analysis run")
         logger.info("Nightly analysis run finished")
+    except DeadlineExceeded:
+        # The cancelled pass left its stage rows "running"; close them as interrupted so nothing looks live and the resume logic can see the pass.
+        try:
+            await recover_interrupted_runs(scheduler_owned_only=True)
+        except Exception:  # noqa: BLE001
+            logger.exception("closing the rows of the timed-out analysis pass failed")
     except PassIncomplete as exc:
         # Everything is already recorded (stage outcomes, the failed findings marker); this is the log line that agrees with them.
         logger.error("Nightly analysis run did NOT complete: %s", exc)
