@@ -200,6 +200,16 @@ export async function runKeywordScheduleForSite(siteId, site, { now = new Date()
   const phase = cyclePhase({ growthStartedAt: s.growth_started_at, lastCycleAt: s.keyword_cycle_last_at, now, timezone: s.timezone });
   const out = { siteId, ...phase, queued: 0, carried: 0, deferred: 0, booked: 0, merged: 0 };
 
+  // A client's topics document, when it has one, decides what gets written: queue its topics and set aside everything else headed for
+  // a blog (client-topics.js). A project without such a document is untouched. A failure here never stops the rest of the schedule.
+  if (!dryRun) {
+    try {
+      const enforce = deps.enforceClientTopics || (await import('./client-topics.js')).enforceClientTopicsForSite;
+      const r = await enforce(siteId);
+      if (r?.enforced) { out.topics = r; console.log(`[keyword-schedule] site ${siteId} client topics: ${JSON.stringify(r)}`); }
+    } catch (err) { console.error(`[keyword-schedule] site ${siteId} client topics skipped:`, err.message); }
+  }
+
   const queueOne = async (g, cycle) => {
     try {
       const updated = await updateKeywordGapStatus(siteId, g.id, 'approved');
