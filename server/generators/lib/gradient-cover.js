@@ -13,6 +13,11 @@ import { createHash } from 'node:crypto';
 // Opt-in per site (design is per tenant — never applied to another client):
 //   url_file_map.newContentTargets['blog-outline'].cover =
 //     { "style": "gradient", "dir": "src/assets/images/blog", "urlBase": "/assets/images/blog" }
+//
+// Two looks, chosen by cover.variant:
+//   (absent / "mesh")  the dark base with two blurred blobs (Zunkireelabs's look; the default, so existing covers are unchanged)
+//   "smooth"           a straight diagonal gradient through the palette's colours with a light film grain and no blobs
+//                      (MOBILISE's approved look: brand-teal tile, grain kept subtle so the title reads over it)
 
 export const GRADIENT_ALT = 'Abstract gradient background';
 export const COVER_WIDTH = 1376;
@@ -95,6 +100,28 @@ export function gradientCoverSvg(seedText, { width = COVER_WIDTH, height = COVER
   );
 }
 
+export const COVER_VARIANTS = ['mesh', 'smooth'];
+
+// The straight-gradient look: top -> left -> right colours run corner to corner, then a light grain over it. The angle flips with the seed so
+// neighbouring tiles on the listing are not all identical; no blobs, no vignette.
+export function smoothGradientCoverSvg(seedText, { width = COVER_WIDTH, height = COVER_HEIGHT, palettes = ZUNKIREE_PALETTES } = {}) {
+  const seed = seedOf(seedText);
+  const p = palettes[seed % palettes.length];
+  const flip = (seed >> 3) % 2 === 1;
+  const [x1, y1, x2, y2] = flip ? [1, 0, 0, 1] : [0, 0, 1, 1];
+  const grainSeed = (seed % 90) + 1;
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" preserveAspectRatio="xMidYMid slice" role="img" aria-label="${GRADIENT_ALT}">` +
+    '<defs>' +
+    `<linearGradient id="base" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"><stop offset="0" stop-color="${p.top}"/><stop offset="0.55" stop-color="${p.left}"/><stop offset="1" stop-color="${p.right}"/></linearGradient>` +
+    `<filter id="grain" x="0" y="0" width="100%" height="100%"><feTurbulence type="fractalNoise" baseFrequency="0.7" numOctaves="2" seed="${grainSeed}" stitchTiles="stitch"/><feColorMatrix type="saturate" values="0"/><feComponentTransfer><feFuncR type="linear" slope="2.4" intercept="-0.65"/><feFuncG type="linear" slope="2.4" intercept="-0.65"/><feFuncB type="linear" slope="2.4" intercept="-0.65"/></feComponentTransfer></filter>` +
+    '</defs>' +
+    `<rect width="${width}" height="${height}" fill="url(#base)"/>` +
+    `<rect width="${width}" height="${height}" filter="url(#grain)" opacity="0.45" style="mix-blend-mode:overlay"/>` +
+    '</svg>\n'
+  );
+}
+
 // The cover config for a site, or null when the site did not opt in (then the
 // generator keeps its existing behaviour). Only a complete, well-formed config
 // counts; a half-written one is ignored rather than guessed at.
@@ -104,7 +131,8 @@ export function coverConfigFor(site) {
   const dir = String(c.dir || '').replace(/^\/+|\/+$/g, '');
   const urlBase = String(c.urlBase || '').replace(/\/+$/g, '');
   if (!dir || !urlBase.startsWith('/')) return null;
-  return { style: 'gradient', dir, urlBase };
+  const variant = COVER_VARIANTS.includes(c.variant) ? c.variant : 'mesh';
+  return { style: 'gradient', dir, urlBase, variant };
 }
 
 // slug: the post's own file slug (so the cover is unique per post and easy to
@@ -116,7 +144,7 @@ export function buildGradientCover(site, { slug }) {
   const palettes = palettesFor(site);
   if (!palettes) return null;
   return {
-    file: { path: `${cfg.dir}/${safe}.svg`, content: gradientCoverSvg(safe, { palettes }), contentFormat: 'asset' },
+    file: { path: `${cfg.dir}/${safe}.svg`, content: (cfg.variant === 'smooth' ? smoothGradientCoverSvg : gradientCoverSvg)(safe, { palettes }), contentFormat: 'asset' },
     featuredImage: { url: `${cfg.urlBase}/${safe}.svg`, alt: GRADIENT_ALT, photographer: null },
   };
 }
