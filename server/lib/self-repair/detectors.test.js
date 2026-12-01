@@ -153,3 +153,42 @@ describe('heading-evidence-not-in-body (the Zennly shape)', () => {
     assert.deepEqual(headingEvidenceFromProfile(null), { recordedClass: null, observedInBody: undefined, bare: false, bodyHeadingCount: 0, bodyHeadingClasses: [] });
   });
 });
+
+describe('repeated refusals: the same reason on several items is surfaced with its remedy', () => {
+  const img = (n, id) => ({ generatorId: 'blog-image', recommendationId: id, detail: `unspecified-refusal: No relevant real image was found for "Title number ${n}" # SEOAI:TITLE` });
+  const five = [1, 2, 3, 4, 5].map((n) => img(n, 100 + n));
+
+  test('different titles are ONE reason, and a known pattern gets its proposal (never safe to self-apply)', () => {
+    const out = detectCapabilityFindings(base({ refusals: five }), { now: NOW });
+    assert.deepEqual(kinds(out), ['repeated-refusal']);
+    assert.equal(out[0].evidence.items, 5);
+    assert.equal(out[0].proposal.safe, false, 'a proposal is for a person to approve; the worker never applies it');
+    assert.match(out[0].proposal.steps[0], /featuredImage/);
+    assert.equal(out[0].blocker, null);
+  });
+
+  test('sources refusal names the trusted-domains remedy', () => {
+    const r = [1, 2, 3, 4, 5].map((n) => ({ generatorId: 'blog-outline', recommendationId: n, detail: "This site's build requires sources on every new post, and this draft has none of it." }));
+    const out = detectCapabilityFindings(base({ refusals: r }), { now: NOW });
+    assert.match(out[0].proposal.steps[0], /trustedSourceDomains/);
+  });
+
+  test('an unknown reason gets a blocker, not an invented fix', () => {
+    const r = [1, 2, 3, 4, 5].map((n) => ({ generatorId: 'internal-links', recommendationId: n, detail: 'something nobody has seen before' }));
+    const out = detectCapabilityFindings(base({ refusals: r }), { now: NOW });
+    assert.equal(out[0].proposal, null); assert.ok(out[0].blocker);
+  });
+
+  test('too few items, or one item refused many times, is not a pattern', () => {
+    assert.deepEqual(detectCapabilityFindings(base({ refusals: five.slice(0, 2) }), { now: NOW }), []);
+    const same = [1, 2, 3, 4, 5, 6].map((n) => img(n, 7));
+    assert.deepEqual(detectCapabilityFindings(base({ refusals: same }), { now: NOW }), []);
+  });
+
+  test('two different reasons stay two findings', () => {
+    const other = [1, 2, 3, 4, 5].map((n) => ({ generatorId: 'blog-outline', recommendationId: 200 + n, detail: 'requires sources on every new post' }));
+    assert.equal(detectCapabilityFindings(base({ refusals: [...five, ...other] }), { now: NOW }).length, 2);
+  });
+
+  test('no refusals recorded -> nothing', () => assert.deepEqual(detectCapabilityFindings(base({ refusals: [] }), { now: NOW }), []));
+});

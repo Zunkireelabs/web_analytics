@@ -12,6 +12,7 @@
 import { isChromeLikeClass } from '../../design-agent/live-analysis/chrome-context.js';
 
 import { operatorDetail } from '../errors.js';
+import { failureShape } from '../attempt-classification.js';
 
 export const SEVERITY = Object.freeze({ HIGH: 'high', WARNING: 'warning' });
 export const STALLED_DAYS = 2; // a design decision / skipped selection older than this is no longer "just today"
@@ -22,6 +23,31 @@ const finding = (kind, subject, severity, summary, { evidence = {}, proposal = n
   if (!proposal && !blocker) blocker = 'No evidence-backed repair could be derived from this project\'s own data; a person has to decide.';
   return { kind, subject, severity, summary, evidence, proposal, blocker };
 };
+
+
+// REPEATED REFUSALS. The same refusal reason, on several different items of one project, in one week, is not bad luck: something about the project (a setting) or the platform
+// (a detector, a gate) is wrong, and the worker used to hold the items and say nothing. The reason is reduced to its shape (quoted titles, urls, paths and numbers removed) so
+// "No relevant real image was found for <title>" counts as one reason. Each KNOWN_REMEDIES entry names the proposal a person approves for a pattern already understood.
+export const REPEATED_MIN_ITEMS = 3;
+export const REPEATED_MIN_TOTAL = 5;
+export const refusalShape = (detail) => failureShape(String(detail || '').replace(/^[a-z-]+:\s*/i, '').replace(/"[^"]*"/g, '"…"').replace(/#\s*\S.*$/, ''));
+const KNOWN_REMEDIES = [
+  { match: /no relevant real image was found/i, text: 'The image search finds no photo for these titles. If this project\'s posts carry their own cover (a `cover:` front-matter block), set newContentTargets["blog-outline"].featuredImage to "none" through scripts/apply-url-file-map-proposal.js; otherwise they need a photo or a cover chosen by a person.' },
+  { match: /requires .*sources.* on every new post/i, text: 'Every new post needs a Sources list and none could be verified. Name the authorities this project cites in newContentTargets["blog-outline"].trustedSourceDomains (scripts/apply-url-file-map-proposal.js); the worker never guesses a source.' },
+];
+/** Groups refusals ({ generatorId, detail, recommendationId }) into repeated reasons: per generator and shape, with the items and a sample of the real text. Pure. */
+export function repeatedRefusalGroups(refusals) {
+  const groups = new Map();
+  for (const r of refusals || []) {
+    const shape = refusalShape(r.detail);
+    if (!shape) continue;
+    const key = `${r.generatorId}\u0000${shape}`;
+    const g = groups.get(key) || { generatorId: r.generatorId, shape, items: new Set(), total: 0, sample: String(r.detail || '').slice(0, 300) };
+    g.total++; if (r.recommendationId != null) g.items.add(r.recommendationId);
+    groups.set(key, g);
+  }
+  return [...groups.values()].filter((g) => g.items.size >= REPEATED_MIN_ITEMS && g.total >= REPEATED_MIN_TOTAL).sort((a, b) => b.total - a.total);
+}
 
 /** The blog-outline target a project's OWN url patterns already imply (a pattern whose file lives under a blog-like folder), or null. */
 export function blogTargetFromOwnPatterns(urlFileMap) {
@@ -206,6 +232,16 @@ export function detectCapabilityFindings(facts, { now = new Date() } = {}) {
             steps: ['Re-derive the design profile for this project only', 'The article subheading is then recorded from the body headings (bare when they carry no class)', 'Until then the guard ignores the untrusted class and holds the article to the page\'s own styling'] },
         }));
     }
+  }
+  // 5. The same refusal reason on several items: surfaced, with the remedy a person approves when the pattern is understood. Never applied by itself (safe: false).
+  for (const g of repeatedRefusalGroups(facts.refusals)) {
+    const known = KNOWN_REMEDIES.find((k) => k.match.test(g.sample));
+    out.push(finding('repeated-refusal', `${g.generatorId}|${g.shape.slice(0, 80)}`, SEVERITY.WARNING,
+      `${site.name}: ${g.items.size} different "${g.generatorId}" item(s) were refused ${g.total} time(s) this week for the same reason: ${operatorDetail(g.sample, 200)}`, {
+        evidence: { generatorId: g.generatorId, items: g.items.size, refusals: g.total, sampleReason: operatorDetail(g.sample, 300) },
+        proposal: known ? { action: 'review-repeated-refusal', safe: false, derivedFrom: 'the project\'s own refusal history', steps: [known.text] } : null,
+        blocker: known ? null : 'The reason is not one the platform has a known remedy for. Read it: a project setting goes through scripts/apply-url-file-map-proposal.js, a platform bug through a pull request.',
+      }));
   }
   return out;
 }

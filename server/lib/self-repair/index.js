@@ -22,6 +22,10 @@ export async function gatherFacts(siteId, { query = defaultQuery, readContract =
   const noArticlePageAbandoned = await count(`SELECT count(*)::int n FROM drafts WHERE site_id = $1 AND action_type = 'blog-outline' AND status = 'abandoned' AND abandoned_reason ILIKE '%No real "inline-article" page%' AND created_at > now() - interval '30 days'`);
   const blogRefusals = (await tolerant(() => query(
     `SELECT DISTINCT detail FROM generator_outcomes WHERE site_id = $1 AND generator_id = 'blog-outline' AND outcome = 'refused' AND created_at > now() - interval '14 days' LIMIT 20`, [siteId]), { rows: [] })).rows.map((r) => r.detail).filter(Boolean);
+  // Every refusal of the last week, for the repeated-refusal detector (detectors.js). Capped so one noisy project cannot make the query heavy.
+  const refusals = (await tolerant(() => query(
+    `SELECT generator_id AS "generatorId", detail, recommendation_id AS "recommendationId" FROM generator_outcomes
+      WHERE site_id = $1 AND outcome = 'refused' AND created_at > now() - interval '7 days' ORDER BY created_at DESC LIMIT 500`, [siteId]), { rows: [] })).rows;
   const pendingPatterns = (await tolerant(() => query(
     `SELECT id, payload->>'pageType' AS "pageType", payload->>'generatorId' AS "generatorId", created_at AS "createdAt" FROM design_proposals WHERE site_id = $1 AND kind = 'new-page-pattern' AND status = 'pending'`, [siteId]), { rows: [] })).rows;
   const skippedBlogItems = (await tolerant(() => query(
@@ -39,7 +43,7 @@ export async function gatherFacts(siteId, { query = defaultQuery, readContract =
     const c = await tolerant(() => readContract(site, { dir: blog.dir, extension: blog.extension || '.md' }), null);
     if (c && !c.unknown) { siblingConstants = c.siblingConstants || {}; siblingsSampled = c.sampled || 0; requiredKeys = c.requiredKeys || []; }
   }
-  return { site, openBlogRecs, blogDrafts14d, renderMismatchAbandoned, noArticlePageAbandoned, blogRefusals, pendingPatterns, skippedBlogItems, siblingConstants, siblingsSampled, requiredKeys, headingEvidence: headingEvidenceFromProfile(site.url_file_map?.siteRoot?.designProfile), keyword: { gaps, lastRunAt: lastRun, skipReason, blockedPaths, paths: discovery.map((d) => ({ path: d.path, status: d.status })) }, now };
+  return { site, refusals, openBlogRecs, blogDrafts14d, renderMismatchAbandoned, noArticlePageAbandoned, blogRefusals, pendingPatterns, skippedBlogItems, siblingConstants, siblingsSampled, requiredKeys, headingEvidence: headingEvidenceFromProfile(site.url_file_map?.siteRoot?.designProfile), keyword: { gaps, lastRunAt: lastRun, skipReason, blockedPaths, paths: discovery.map((d) => ({ path: d.path, status: d.status })) }, now };
 }
 
 /** Store this project's findings; resolve the ones no longer detected. Returns { open, resolved }. */
