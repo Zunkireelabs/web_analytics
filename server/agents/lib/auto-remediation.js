@@ -1374,8 +1374,23 @@ export async function autoRemediateSafeRecommendations(siteId, {
 // Throws on any failure — callers decide what a failure means (auto-
 // remediation leaves the recommendation open; the learned-repair path also
 // records a failed reuse against the memory it borrowed).
+/** True for an internal-links draft the generator itself marked "already links to every candidate" (no suggestions, no model call made). */
+export function isAlreadyLinkedEmptyDraft(generatorId, draft) {
+  if (generatorId !== 'internal-links') return false;
+  const c = draft?.content;
+  return Array.isArray(c?.suggestions) && c.suggestions.length === 0 && /already links to every candidate/i.test(String(c.note || ''));
+}
+
 export async function shipDraftForRecommendation(siteId, { generatorId, params, findingId, source, findingOrigin = null, memoryRefId = null, waitForDesignAgent = false, deferPr = false, batchBranch = null, reviewFirst = false, holdUnknownPageType = false, site = null }) {
   const draft = await generateDraft(siteId, { generatorId, params, source, findingOrigin, findingId, memoryRefId, waitForDesignAgent });
+
+  // An internal-links draft with nothing to add because the page already links to every candidate is an ANSWER, not a draft to ship. It used to go on to
+  // apply, be abandoned ("already links to every suggested target"), and the same page was redrafted on the next pass (17 abandoned drafts in 30 hours, one
+  // page three times). It is dropped here and the caller closes the recommendation as already resolved (refusal + alreadyResolved).
+  if (isAlreadyLinkedEmptyDraft(generatorId, draft)) {
+    await markDraftAbandoned(siteId, draft.id, 'This page already links to every candidate target, so there is nothing to add.', null).catch(() => {});
+    throw Object.assign(new Error('This page already links to every candidate target, so there is nothing to add.'), { refusal: true, alreadyResolved: true, userFacing: true, status: 422, reason: 'already-linked' });
+  }
 
   const autoSelected = autoSelectMetaTitle(generatorId, draft.content);
   if (autoSelected) {

@@ -23,7 +23,7 @@ export async function enqueueRequest({ siteId = null, generatorId = null, system
 }
 
 /** The caller's side: polls until the request is answered, failed or expired. Never waits longer than `timeoutMs`. */
-export async function waitForRequest(id, { timeoutMs = 10 * 60_000, pollMs = 1500, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now } = {}) {
+export async function waitForRequest(id, { timeoutMs = 10 * 60_000, pollMs = 500, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now } = {}) {
   const deadline = now() + timeoutMs;
   for (;;) {
     const { rows } = await query(`SELECT status, response_text, error, attempts FROM llm_requests WHERE id = $1`, [id]);

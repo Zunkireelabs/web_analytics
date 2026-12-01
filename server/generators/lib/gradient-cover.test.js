@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderBlogOutlineBody } from '../../implementers/lib/newpage-render.js';
-import { gradientCoverSvg, coverConfigFor, buildGradientCover, seedOf, GRADIENT_ALT, PALETTES, palettesFor, ZUNKIREE_PALETTES } from './gradient-cover.js';
+import { gradientCoverSvg, smoothGradientCoverSvg, coverConfigFor, buildGradientCover, seedOf, GRADIENT_ALT, PALETTES, palettesFor, ZUNKIREE_PALETTES } from './gradient-cover.js';
 
 const SITE = { website_domain: 'zunkireelabs.com', url_file_map: { newContentTargets: { 'blog-outline': { dir: 'src/blog', cover: { style: 'gradient', dir: 'src/assets/images/blog', urlBase: '/assets/images/blog/' } } } } };
 
@@ -88,5 +88,39 @@ describe('gradient-cover — palettes belong to the tenant', () => {
   test("Zunkireelabs's own covers still reproduce byte for byte", () => {
     assert.equal(palettesFor({ website_domain: 'https://www.zunkireelabs.com' }), ZUNKIREE_PALETTES);
     assert.equal(gradientCoverSvg('a-post'), gradientCoverSvg('a-post', { palettes: ZUNKIREE_PALETTES }));
+  });
+});
+
+describe('gradient-cover — smooth variant (MOBILISE)', () => {
+  const TEAL = [{ name: 'teal', top: '#12474C', bottom: '#0A919B', left: '#0A919B', right: '#0fb0bb' }];
+  const MOBILISE = { website_domain: 'mobilise.agency', url_file_map: { newContentTargets: { 'blog-outline': { cover: { style: 'gradient', variant: 'smooth', dir: 'src/assets/images/blog', urlBase: '/images/blog', palettes: TEAL } } } } };
+
+  test('is a straight gradient plus light grain: no blurred blobs, no text', () => {
+    const svg = smoothGradientCoverSvg('a-post', { palettes: TEAL });
+    assert.match(svg, /linearGradient/);
+    assert.match(svg, /feTurbulence/);
+    assert.doesNotMatch(svg, /ellipse|feGaussianBlur|<text|<script|href=|<image/);
+    assert.match(svg, new RegExp(`aria-label="${GRADIENT_ALT}"`));
+    assert.match(svg, /#12474C/);
+  });
+
+  test('deterministic per seed', () => {
+    assert.equal(smoothGradientCoverSvg('a', { palettes: TEAL }), smoothGradientCoverSvg('a', { palettes: TEAL }));
+  });
+
+  test('the config picks the look; the default stays the mesh so existing sites are unchanged', () => {
+    assert.equal(coverConfigFor(MOBILISE).variant, 'smooth');
+    assert.equal(coverConfigFor(SITE).variant, 'mesh');
+    const smooth = buildGradientCover(MOBILISE, { slug: 'my-post' });
+    assert.match(smooth.file.content, /linearGradient/);
+    assert.doesNotMatch(smooth.file.content, /ellipse/);
+    assert.equal(smooth.file.path, 'src/assets/images/blog/my-post.svg');
+    assert.equal(smooth.featuredImage.url, '/images/blog/my-post.svg');
+    assert.match(buildGradientCover(SITE, { slug: 'my-post' }).file.content, /ellipse/);
+  });
+
+  test('an unknown variant falls back to the mesh rather than guessing', () => {
+    const odd = { ...MOBILISE, url_file_map: { newContentTargets: { 'blog-outline': { cover: { ...MOBILISE.url_file_map.newContentTargets['blog-outline'].cover, variant: 'neon' } } } } };
+    assert.equal(coverConfigFor(odd).variant, 'mesh');
   });
 });
