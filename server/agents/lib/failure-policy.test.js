@@ -94,3 +94,17 @@ describe('refusal classification', () => {
     assert.notEqual(refusalFamilyKey('schema', { reason: 'a' }), refusalFamilyKey('schema', { reason: 'b' }));
   });
 });
+
+describe('isInfrastructureFailure: a worker that was offline says nothing about the generator', () => {
+  test('the worker-unavailable flag and its messages are infrastructure', async () => {
+    const { isInfrastructureFailure } = await import('./failure-policy.js');
+    assert.equal(isInfrastructureFailure(Object.assign(new Error('x'), { workerUnavailable: true })), true);
+    assert.equal(isInfrastructureFailure(new Error('LLM provider error: The Claude Code worker is not connected, so no fix can be written right now.')), true);
+    assert.equal(isInfrastructureFailure(new Error('The Claude Code worker did not answer in time')), true);
+  });
+  test('an ordinary item failure is not', async () => {
+    const { isInfrastructureFailure } = await import('./failure-policy.js');
+    assert.equal(isInfrastructureFailure(new Error('This block would not look like the rest of the page')), false);
+    assert.equal(isInfrastructureFailure(null), false);
+  });
+});

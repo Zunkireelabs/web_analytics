@@ -36,6 +36,7 @@ import { saveAgentRun } from '../store/agent-runs.js';
 import { listAgentMeta } from '../agents/registry.js';
 import { listGeneratorMeta, getGenerator } from '../generators/registry.js';
 import { runQualityGate } from '../generators/lib/quality-gate.js';
+import { repairDraftForGate } from '../generators/lib/gate-repair.js';
 import { neverSayPhrasesFor } from '../generators/lib/visible-claim-guard.js';
 import { isLockedPage, targetPageOf } from '../generators/lib/locked-pages.js';
 import { ensureClassification, isArticleClassification, resolveContentType, needsTypeReview, typeDependentRestrictionsApply } from '../generators/lib/content-type.js';
@@ -650,6 +651,21 @@ export async function generateDraft(siteId, { generatorId, params, source, findi
         + `${designCorrections ? ' with a design/structure correction' : ''}:`,
         gateResult.issues,
       );
+    }
+  }
+  // REPAIR BEFORE REFUSING. Every attempt failed the gate, but the last draft is usually one edit away (an unsupported statistic, a competitor list, a meta description a few
+  // characters long). The Claude worker is asked to fix ONLY those issues in that draft, and the SAME gate runs again: it is used only if it passes, so no standard is lowered
+  // (generators/lib/gate-repair.js, GATE_REPAIR=off disables). Autonomous runs only: a person waiting on Generate sees the draft and its issues, as before.
+  if (!gateResult.clean && enforceDesignIntegrity !== false) {
+    const fixed = await repairDraftForGate({ content, issues: gateResult.issues, generatorId, siteId }).catch(() => null);
+    if (fixed) {
+      const again = await runQualityGate(fixed.content, generatorId, siteId, { site: effectiveSite, enforceDesignIntegrity, page: params?.page || fixed.content?.page || null, pageType: params?.pageType || null, pageClassification });
+      if (again.clean) {
+        console.log(`[action-center] ${generatorId}: the draft failed every attempt but was repaired (${fixed.repaired.join(', ')}) and then passed the Quality Gate.`);
+        content = fixed.content; gateResult = again; attemptsUsed += 1;
+      } else {
+        console.warn(`[action-center] ${generatorId}: the repair of ${fixed.repaired.join(', ')} still failed the Quality Gate, refusing.`);
+      }
     }
   }
   if (!gateResult.clean) {

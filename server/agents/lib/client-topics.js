@@ -141,7 +141,7 @@ export async function holdOffTopicBlogs(siteId, subjects, { query = null, deps =
   const q = query || await db();
   const abandon = deps.markDraftAbandoned || (await import('../../store/drafts.js')).markDraftAbandoned;
   const reason = 'Not around the subjects this client asked for in its documents. Bring it back from the dashboard if it was wanted.';
-  const out = { gapsRejected: 0, recommendationsDismissed: 0, draftsAbandoned: 0 };
+  const out = { gapsRejected: 0, recommendationsDismissed: 0, draftsAbandoned: 0, judged: true };
   const { rows: requested } = await q(`SELECT topic FROM keyword_gaps WHERE site_id = $1 AND source = 'user_request'`, [siteId]);
   const wanted = [...subjects, ...requested.map((r) => ({ topic: r.topic }))]; // the list plus anything a person asked for by hand
 
@@ -151,7 +151,7 @@ export async function holdOffTopicBlogs(siteId, subjects, { query = null, deps =
   const subjectOf = { gap: (g) => g.topic, rec: (r) => r.params?.topic, draft: (d) => d.input?.topic };
   const candidates = [...gaps.map(subjectOf.gap), ...recs.map(subjectOf.rec), ...drafts.map(subjectOf.draft)].filter((c) => c && !isListedTopic(c, wanted));
   const verdicts = await judgeAround(siteId, subjects, candidates, { ask });
-  if (!verdicts) return out;
+  if (!verdicts) return { ...out, judged: false }; // not cleared: the schedule writes nothing new for this site until a run does clear (keyword-schedule.js)
   const off = (subject) => Boolean(subject) && !isListedTopic(subject, wanted) && verdicts.get(String(subject).trim()) === false;
 
   for (const g of gaps) if (off(g.topic)) { await q(`UPDATE keyword_gaps SET status = 'dismissed', followup_note = $3 WHERE site_id = $1 AND id = $2`, [siteId, g.id, reason]); out.gapsRejected++; }
@@ -172,6 +172,22 @@ export async function offTopicMergedBlogs(siteId, { query = null, ask = null } =
     .map((d) => ({ id: d.id, topic: d.input.topic, file: d.target_file_path || null }));
 }
 
+/**
+ * Once a blog around the client's subjects has been merged (so the client has seen what it asked for), opens ONE pull request into the stage branch that
+ * removes the stage blogs not around those subjects and gives the remaining ones the gradient cover (implementers/lib/blog-topic-cleanup.js). A person
+ * merges it. Nothing happens before a topic blog is merged, on a failed judge, or when there is nothing to change. A failure never stops the daily step.
+ */
+export async function cleanupStageBlogs(siteId, site, subjects, { query = null, deps = {}, ask = null } = {}) {
+  try {
+    const q = query || await db();
+    const { rows } = await q(`SELECT input FROM drafts WHERE site_id = $1 AND action_type = 'blog-outline' AND status = 'implemented'`, [siteId]);
+    if (!rows.some((d) => d.input?.topic && isListedTopic(d.input.topic, subjects))) return { opened: false, reason: 'no-topic-blog-merged-yet' };
+    const open = deps.openTopicCleanupPr || (await import('../../implementers/lib/blog-topic-cleanup.js')).openTopicCleanupPr;
+    const r = await open(site, { subjects, judge: (subj, titles) => judgeAround(siteId, subj.map((s) => ({ topic: s.topic })), titles, { ask }), deps: deps.cleanupDeps || {} });
+    return { opened: r.opened, reason: r.reason || null, prUrl: r.prUrl || null };
+  } catch (err) { console.error(`[client-topics] site ${siteId} stage cleanup skipped: ${err.message}`); return null; }
+}
+
 /** Pure. Is this site held to its documents' subjects? Only when its own blog config opts in. */
 export function topicsOnlyFor(site) {
   return site?.url_file_map?.newContentTargets?.['blog-outline']?.topicsOnly === true;
@@ -184,5 +200,6 @@ export async function enforceClientTopicsForSite(siteId, { site = null, query = 
   const subjects = await currentSubjects(siteId, { query });
   if (!subjects.length) return { enforced: false, ...synced };
   const held = await holdOffTopicBlogs(siteId, subjects, { query, deps, ask: ask?.judge });
-  return { enforced: true, subjects: subjects.length, ...synced, ...held };
+  const cleanup = await cleanupStageBlogs(siteId, site, subjects, { query, deps, ask: ask?.judge });
+  return { enforced: true, subjects: subjects.length, ...synced, ...held, ...(cleanup ? { cleanup } : {}) };
 }

@@ -152,6 +152,8 @@ export function measureBlockStyle([marker, html]) {
   out.blockAlign = mode(bodyEls.filter((e) => ['P', 'DD', 'BLOCKQUOTE', 'LI'].includes(e.tagName) && (e.textContent || '').trim().length > 40 && [...e.childNodes].some((x) => x.nodeType === 3 && x.textContent.trim().length > 40)).map(alignOf));
   out.blockSizes = [...new Set(textEls.map((e) => Math.round(parseFloat(getComputedStyle(e).fontSize))))];
   out.blockColours = [...new Set(textEls.map((e) => rgb(getComputedStyle(e).color)).filter(Boolean).map(key))];
+  // Which tags carry which measured size and colour, so a repair can reach a value the block's HTML never writes (it comes from the site's own css for that tag).
+  out.blockTextEls = [...new Map(textEls.slice(0, 400).map((e) => { const cs = getComputedStyle(e); const c = rgb(cs.color); const row = { tag: e.tagName.toLowerCase(), size: Math.round(parseFloat(cs.fontSize)), colour: c ? key(c) : null }; return [`${row.tag}|${row.size}|${row.colour}`, row]; })).values()].slice(0, 60);
   const bgs = new Set();
   for (const e of els) { const b = rgb(getComputedStyle(e).backgroundColor); if (b && b.a > 0.05 && visible(e)) bgs.add(key(b)); }
   out.blockBackgrounds = [...bgs];
@@ -386,7 +388,7 @@ export async function checkStyleFidelity({ pageUrl, marker, newContentHtml, refe
     const verdict = judgeStyleFidelity(facts, { kind, mobile });
     if (verdict.status === 'skipped') return { ok: true, skip: true, reason: verdict.reason };
     // What the repair needs (repairStyleIssues): the page's own measured sizes, alignment and colours, and what the block used.
-    const measured = { pageSizes: facts.pageSizes || [], blockSizes: facts.blockSizes || [], refAlign: facts.refAlign || null, blockAlign: facts.blockAlign || null, pageColours: facts.pageColours || [], blockColours: facts.blockColours || [] };
+    const measured = { pageSizes: facts.pageSizes || [], blockSizes: facts.blockSizes || [], refAlign: facts.refAlign || null, blockAlign: facts.blockAlign || null, pageColours: facts.pageColours || [], blockColours: facts.blockColours || [], blockTextEls: facts.blockTextEls || [] };
     return { ok: true, passed: verdict.status === 'passed', issues: verdict.issues, warnings: verdict.warnings, injected: facts.injected, measured };
   } catch (err) {
     return { ok: false, reason: 'unreachable', error: err.message };
@@ -414,6 +416,24 @@ const nearest = (v, list) => list.reduce((best, x) => (best == null || Math.abs(
 const hexToRgb = (h) => { const m = /^#?([0-9a-f]{6})$/i.exec(h); return m ? [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16)) : null; };
 const rgbKeyToHex = (k) => { const { r, g, b } = parseKey(k); return `#${[r, g, b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`; };
 
+
+// An inline override on every opening tag of `tags`: how a size or colour that comes from the site's own css for that tag (the block's html never writes it) is moved to a
+// value the page does use. An existing inline value for the same property is replaced, never duplicated. Pure.
+export function addInlineStyle(html, tags, prop, value) {
+  let out = String(html);
+  for (const tag of [...new Set(tags || [])].filter((t) => /^[a-z][a-z0-9]*$/.test(t))) {
+    out = out.replace(new RegExp(`<${tag}(\\s[^>]*)?>`, 'gi'), (m, attrs = '') => {
+      const style = /\sstyle\s*=\s*"([^"]*)"/i.exec(attrs);
+      if (style) {
+        const kept = style[1].split(';').map((x) => x.trim()).filter((x) => x && !new RegExp(`^${prop}\\s*:`, 'i').test(x));
+        return `<${tag}${attrs.replace(style[0], ` style="${[...kept, `${prop}:${value}`].join(';')}"`)}>`;
+      }
+      return `<${tag}${attrs} style="${prop}:${value}">`;
+    });
+  }
+  return out;
+}
+
 /** Pure. @returns {{ html:string, changed:boolean, applied:string[] } | null} null when any issue is not one a repair can act on. */
 export function repairStyleIssues(html, issues, measured) {
   const kinds = new Set((issues || []).map((i) => i.type));
@@ -435,6 +455,12 @@ export function repairStyleIssues(html, issues, measured) {
         .replace(/((?:(?:sm|md|lg|xl):)?)text-(xs|sm|base|lg|xl|[2-6]xl)(?=[\s"'])/g, (m, bp, name) => (Math.abs(TAILWIND_PX[name] - sz) <= 1 ? sizeClass(bp, to) : m))
         .replace(new RegExp(`font-size\\s*:\\s*${sz}(?:\\.\\d+)?px`, 'gi'), `font-size:${to}px`);
       if (out !== before) applied.push(`${sz}px -> ${to}px`);
+      else {
+        // The html never writes this size: it comes from the site's own css for the tag. Move those tags to the page's nearest size inline.
+        const tags = (measured.blockTextEls || []).filter((e) => Math.abs(e.size - sz) <= 1).map((e) => e.tag);
+        const moved = addInlineStyle(out, tags, 'font-size', `${to}px`);
+        if (moved !== out) { out = moved; applied.push(`${sz}px -> ${to}px (inline, on ${[...new Set(tags)].join(', ')})`); }
+      }
     }
   }
   if (kinds.has('off-palette-colour') && measured.pageColours?.length) {
@@ -447,6 +473,11 @@ export function repairStyleIssues(html, issues, measured) {
       const before = out;
       out = out.replace(new RegExp(`text-\\[${hex}\\]`, 'gi'), `text-[${near.hex}]`).replace(new RegExp(`(color\\s*:\\s*)${hex}`, 'gi'), `$1${near.hex}`);
       if (out !== before) applied.push(`${hex} -> ${near.hex}`);
+      else {
+        const tags = (measured.blockTextEls || []).filter((e) => e.colour === key).map((e) => e.tag);
+        const moved = addInlineStyle(out, tags, 'color', near.hex);
+        if (moved !== out) { out = moved; applied.push(`${hex} -> ${near.hex} (inline, on ${[...new Set(tags)].join(', ')})`); }
+      }
     }
   }
   return { html: out, changed: out !== String(html), applied };

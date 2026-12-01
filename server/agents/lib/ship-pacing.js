@@ -3,6 +3,8 @@ import { blogDayMode } from '../../lib/blog-day.js';
 import { blogCycleCeiling } from '../../lib/blog-cycle/ceiling.js';
 import { countRecoveryCyclesByFinding, countRefusalRecoveryCyclesByRecommendation } from '../../store/recommendation-attempts.js';
 import { countRefusalsByRecommendation } from './generator-learning.js';
+import { topicsOnlyFor, isListedTopic, currentSubjects } from './client-topics.js';
+import { query as dbQuery } from '../../db.js';
 
 // Candidate thinning shared by BOTH ship paths — auto-remediation.js's
 // unattended cron run and routes/action-center.js's executeSafeFixes ("Execute
@@ -111,10 +113,29 @@ export function effectiveConvergenceCap(recoveryCycles) {
 // to one each. Returns the candidates in their original priority order, plus
 // the human-readable notes the caller logs — deferrals are never silent, the
 // same rule the daily budget's truncation already follows.
-export async function applyPacing(site, candidates, { recentDraftCheck = hasRecentDraftOfType, countToday = countDraftsOfTypeToday, blogMode = blogDayMode(), blogMax = blogCycleCeiling() } = {}) {
+// The subjects a topics-only site may write blogs about: its documents' subjects plus anything a person queued by hand.
+async function defaultListedTopics(siteId) {
+  const subjects = await currentSubjects(siteId);
+  const { rows } = await dbQuery(`SELECT topic FROM keyword_gaps WHERE site_id = $1 AND source = 'user_request'`, [siteId]);
+  return [...subjects, ...rows];
+}
+
+export async function applyPacing(site, candidates, { recentDraftCheck = hasRecentDraftOfType, countToday = countDraftsOfTypeToday, blogMode = blogDayMode(), blogMax = blogCycleCeiling(), listedTopics = defaultListedTopics } = {}) {
   const timezone = site.timezone || 'UTC';
   const notes = [];
   const dropped = new Set();
+
+  // A topics-only site (MOBILISE) builds ONLY blogs on the subjects its client listed, whatever was booked earlier and whether or not the judge is up:
+  // a blog recommendation whose topic is not one of them is never drafted here. Fails closed: if the list cannot be read, no blog ships this run.
+  if (topicsOnlyFor(site)) {
+    let wanted = null;
+    try { wanted = await listedTopics(site.id); } catch (err) { console.error(`[ship-pacing] site ${site.id}: could not read the client's topics (${err.message}); no blog this run`); }
+    const blogs = candidates.filter((r) => r.recommendation_type === 'blog-outline');
+    const off = blogs.filter((r) => !wanted || !isListedTopic(r.params?.topic, wanted));
+    for (const r of off) dropped.add(r.id);
+    if (off.length) notes.push(`blog-outline: ${off.length} of ${blogs.length} blog(s) held, not on a subject this client listed${wanted ? '' : ' (the list could not be read)'}.`);
+    candidates = candidates.filter((r) => !dropped.has(r.id));
+  }
 
   // One lane's pacing: the requested-topic override, the cadence gap, and the
   // one-per-run rule. Pulled out so the trend lane and the ordinary lane run

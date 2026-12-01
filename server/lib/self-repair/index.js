@@ -6,6 +6,7 @@
 // SELF_REPAIR_MODE: on (default; writes only its own table) | off.
 import { detectCapabilityFindings, headingEvidenceFromProfile } from './detectors.js';
 import { operatorDetail } from '../errors.js';
+import { REMEDY_ACTIONS } from './auto-remedies.js';
 
 export const selfRepairMode = (env = process.env) => (String(env.SELF_REPAIR_MODE || 'on').toLowerCase() === 'off' ? 'off' : 'on');
 const defaultQuery = async (...a) => (await import('../../db.js')).query(...a);
@@ -26,6 +27,8 @@ export async function gatherFacts(siteId, { query = defaultQuery, readContract =
   const refusals = (await tolerant(() => query(
     `SELECT generator_id AS "generatorId", detail, recommendation_id AS "recommendationId" FROM generator_outcomes
       WHERE site_id = $1 AND outcome = 'refused' AND created_at > now() - interval '7 days' ORDER BY created_at DESC LIMIT 500`, [siteId]), { rows: [] })).rows;
+  // Scheduled steps that crashed in the last two days (store/cron-step-errors.js); the table may not exist yet on a deploy that has not migrated.
+  const stepFailures = await tolerant(async () => (await import('../../store/cron-step-errors.js')).recentStepFailures({ days: 2, run: query }), []);
   const pendingPatterns = (await tolerant(() => query(
     `SELECT id, payload->>'pageType' AS "pageType", payload->>'generatorId' AS "generatorId", created_at AS "createdAt" FROM design_proposals WHERE site_id = $1 AND kind = 'new-page-pattern' AND status = 'pending'`, [siteId]), { rows: [] })).rows;
   const skippedBlogItems = (await tolerant(() => query(
@@ -43,7 +46,7 @@ export async function gatherFacts(siteId, { query = defaultQuery, readContract =
     const c = await tolerant(() => readContract(site, { dir: blog.dir, extension: blog.extension || '.md' }), null);
     if (c && !c.unknown) { siblingConstants = c.siblingConstants || {}; siblingsSampled = c.sampled || 0; requiredKeys = c.requiredKeys || []; }
   }
-  return { site, refusals, openBlogRecs, blogDrafts14d, renderMismatchAbandoned, noArticlePageAbandoned, blogRefusals, pendingPatterns, skippedBlogItems, siblingConstants, siblingsSampled, requiredKeys, headingEvidence: headingEvidenceFromProfile(site.url_file_map?.siteRoot?.designProfile), keyword: { gaps, lastRunAt: lastRun, skipReason, blockedPaths, paths: discovery.map((d) => ({ path: d.path, status: d.status })) }, now };
+  return { site, refusals, stepFailures, openBlogRecs, blogDrafts14d, renderMismatchAbandoned, noArticlePageAbandoned, blogRefusals, pendingPatterns, skippedBlogItems, siblingConstants, siblingsSampled, requiredKeys, headingEvidence: headingEvidenceFromProfile(site.url_file_map?.siteRoot?.designProfile), keyword: { gaps, lastRunAt: lastRun, skipReason, blockedPaths, paths: discovery.map((d) => ({ path: d.path, status: d.status })) }, now };
 }
 
 /** Store this project's findings; resolve the ones no longer detected. Returns { open, resolved }. */
@@ -90,15 +93,29 @@ ACTIONS['rederive-design-profile'] = async (siteId, deps) => {
   const queued = await rescan(site, { force: true });
   return { queued: Boolean(queued) };
 };
+Object.assign(ACTIONS, REMEDY_ACTIONS);
+const NEEDS_FROM_PERSON = {
+  'no-evidence': 'Needs a person: none of this project\'s live posts cite a source twice, so the worker has nothing real to trust. Send the official sources this client cites (domains or pages) and they are added to its settings.',
+  'no-own-cover': 'Needs a person: this project has no cover of its own and no usable image source. Either set up a gradient cover for it, or send images it owns, and photo refusals stop.',
+  'no-blog-target': 'Needs a person: this project has no blog target configured, so there is nowhere to apply a blog setting.',
+};
 export async function actOnFindings(siteId, findings, deps = {}) {
   const { selfRepairActMode } = await import('./rerender-blog-drafts.js');
   const done = [];
   if (selfRepairActMode(deps.env) !== 'on') return done;
   for (const f of findings) {
     const run = f.proposal?.safe === true ? (deps.actions || ACTIONS)[f.proposal.action] : null;
+    if (run && !deps.query) deps = { ...deps, query: defaultQuery };
     if (!run) continue;
-    try { const r = await run(siteId, deps); done.push({ kind: f.kind, action: f.proposal.action, result: { restored: r?.restored, stillFailing: r?.stillFailing, queued: r?.queued } }); }
+    try { const r = await run(siteId, deps); done.push({ kind: f.kind, action: f.proposal.action, result: { restored: r?.restored, stillFailing: r?.stillFailing, queued: r?.queued, ...(r && 'applied' in r ? { applied: r.applied, reason: r.reason, key: r.key, before: r.before, after: r.after, added: r.added } : {}) } }); }
     catch (err) { done.push({ kind: f.kind, action: f.proposal.action, error: err.message }); }
+    // The worker tried and the project's own data could not settle it: what is left is something only a person can supply. Say exactly what, in the finding itself
+    // (the dashboard's one line for this project), and stop proposing a remedy that cannot run.
+    const last = done[done.length - 1];
+    const need = NEEDS_FROM_PERSON[last?.result?.reason];
+    if (need && last.result.applied === false) {
+      try { await deps.query(`UPDATE capability_findings SET blocker = $4, proposal = NULL WHERE site_id = $1 AND kind = $2 AND subject = $3 AND status = 'open'`, [siteId, f.kind, f.subject, need]); } catch { /* the finding keeps its remedy text */ }
+    }
   }
   return done;
 }

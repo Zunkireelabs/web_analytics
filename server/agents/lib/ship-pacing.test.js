@@ -16,6 +16,27 @@ function rec(id, { type = 'meta-title', findingIds = [`f${id}`] } = {}) {
 // the path that carries the volume: on 2026-09-01 three bulk runs drafted 61
 // blog-outlines and opened one PR with 42 net-new blog posts. This module
 // exists so both paths apply the identical rule.
+describe('applyPacing: a topics-only site builds only its listed topics', () => {
+  const mobilise = { id: 8874, timezone: 'Asia/Kathmandu', url_file_map: { newContentTargets: { 'blog-outline': { topicsOnly: true } } } };
+  const blog = (id, topic) => ({ id, recommendation_type: 'blog-outline', params: { topic }, finding_ids: [`f${id}`] });
+  const listed = async () => [{ topic: 'Can your positioning survive the comparison spreadsheet?' }];
+
+  test('an old off-topic booking is held; the listed topic ships', async () => {
+    const { paced, notes } = await applyPacing(mobilise, [blog(1, 'B2B marketing agency near me'), blog(2, 'Can your positioning survive the comparison spreadsheet?')], { recentDraftCheck: never, listedTopics: listed });
+    assert.deepEqual(paced.map((r) => r.id), [2]);
+    assert.match(notes.join(' '), /1 of 2 blog\(s\) held/);
+  });
+  test('fails closed: if the list cannot be read, no blog ships', async () => {
+    const { paced } = await applyPacing(mobilise, [blog(2, 'Can your positioning survive the comparison spreadsheet?')], { recentDraftCheck: never, listedTopics: async () => { throw new Error('db down'); } });
+    assert.deepEqual(paced, []);
+  });
+  test('other generators and other sites are untouched', async () => {
+    const meta = { id: 3, recommendation_type: 'meta-title', finding_ids: ['f3'] };
+    assert.deepEqual((await applyPacing(mobilise, [meta], { recentDraftCheck: never, listedTopics: listed })).paced.map((r) => r.id), [3]);
+    assert.deepEqual((await applyPacing(site, [blog(9, 'anything')], { recentDraftCheck: never, listedTopics: async () => assert.fail('not read') })).paced.map((r) => r.id), [9]);
+  });
+});
+
 describe('applyPacing', () => {
   test('thins a paced generator to one per run, keeping the highest-priority candidate', async () => {
     const candidates = [rec(1, { type: 'blog-outline' }), rec(2, { type: 'blog-outline' }), rec(3, { type: 'blog-outline' })];

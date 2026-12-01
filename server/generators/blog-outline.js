@@ -6,6 +6,7 @@ import { callLLMForJson } from '../llm.js';
 import { analyzePageUrl, hasSufficientGroundingContent } from '../agents/lib/page-content.js';
 import { searchImage, buildImageQueries, configured as imagesConfigured } from './lib/pexels-client.js';
 import { usedPhotoIds } from './lib/blog-image-usage.js';
+import { libraryModeFor, libraryImagesFor, pickLibraryImage, libraryUsage } from './lib/blog-image-library.js';
 import { imageQueryContextFor, IMAGE_CANDIDATE_POOL } from './lib/blog-image-query.js';
 import { pageStructureGuidance } from './lib/design-aware-composer.js';
 import { getSeoPolicy } from '../store/site-seo-policy.js';
@@ -445,15 +446,20 @@ export async function generate({ siteId, params }) {
   // buildImageQueries' hardcoded 'artificial intelligence technology'
   // default — see lib/blog-image-query.js for why that default silently made
   // every non-AI tenant's weak-title posts converge on AI stock photos.
-  const excludePhotoIds = imagesConfigured() ? await usedPhotoIds(site) : undefined;
+  const blogTarget = site?.url_file_map?.newContentTargets?.['blog-outline'];
+  // A site that keeps its own images (featuredImage: 'library') gets one from that list; Pexels is never searched for it.
+  const libraryMode = libraryModeFor(blogTarget);
+  const library = libraryImagesFor(blogTarget);
+  const excludePhotoIds = imagesConfigured() && !libraryMode ? await usedPhotoIds(site) : undefined;
   const { fallback } = await imageQueryContextFor(site);
   const sectionHeadings = sections.map((s) => s.heading).filter(Boolean);
   // A site that opted into generated gradient covers (lib/gradient-cover.js)
   // gets no stock photo: the cover is built at apply time from the post's slug.
   // The exception is `featuredImage: 'insights-only'`, where Insights posts keep
   // a Pexels photo and every other post gets the gradient (see stockPhotoWanted).
-  const blogTarget = site?.url_file_map?.newContentTargets?.['blog-outline'];
-  const featuredImage = stockPhotoWanted(blogTarget, { category, hasCover: Boolean(coverConfigFor(site)) })
+  const featuredImage = libraryMode
+    ? pickLibraryImage(library, await libraryUsage(site, library))
+    : stockPhotoWanted(blogTarget, { category, hasCover: Boolean(coverConfigFor(site)) })
     ? await searchImage(
       [...buildImageQueries({ title: parsed.title, topic }), ...sectionHeadings, fallback].filter(Boolean),
       { excludePhotoIds, perPage: IMAGE_CANDIDATE_POOL },

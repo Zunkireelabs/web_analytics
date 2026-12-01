@@ -1,4 +1,5 @@
 import { configured as imagesConfigured } from './pexels-client.js';
+import { coverConfigFor } from './gradient-cover.js';
 
 // A blog post shipping with no featured image at all is visually incomplete
 // on every site's article template (a hero-image slot renders empty) — see
@@ -21,9 +22,14 @@ const CHECKED_GENERATOR_IDS = new Set(['blog-outline']);
  * shipping with no image is expected, not a defect, on a deployment where
  * image search was never on.
  */
-export function findBlogImageIssues(generatorId, content, { enforce = true } = {}) {
+export function findBlogImageIssues(generatorId, content, { enforce = true, site = null } = {}) {
   if (!CHECKED_GENERATOR_IDS.has(generatorId) || !imagesConfigured()) return { issues: [] };
   if (content?.featuredImage) return { issues: [] };
+  // A site with its own cover never needs a stock photo to be complete: a generated gradient cover is built for every post that has no image at apply time
+  // (implementers/frontend.js), and `featuredImage: 'none'` means the site's own `cover:` block is the image. Before this, an Insights post on such a site whose photo
+  // search came back empty failed the gate 15 times in one day and the whole generator was shut off for the run (2026-12-01), though the post would have had its cover.
+  const target = site?.url_file_map?.newContentTargets?.['blog-outline'];
+  if (coverConfigFor(site) || target?.featuredImage === 'none') return { issues: [] };
   return {
     issues: [{
       path: 'featuredImage',

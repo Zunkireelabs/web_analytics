@@ -22,7 +22,7 @@ import { buildPageMetrics } from './growth-scoring.js';
 import { buildSiteCtrCurve } from './site-ctr-curve.js';
 import { loadIndustryMap } from '../../lib/industry-intelligence.js';
 import { loadGrowthStage } from '../../lib/growth-stage.js';
-import { classifyShipFailure, failureFamilyKey, FAILURE_KIND, SYSTEMIC_FAILURE_LIMIT, FAMILY_FAILURE_LIMIT, QUARANTINE_PROBE_EVERY, REFUSAL_FAMILY_LIMIT, REFUSAL_KIND, classifyRefusal, countsAgainstGenerator, refusalReasonOf, refusalFamilyKey } from './failure-policy.js';
+import { isInfrastructureFailure, classifyShipFailure, failureFamilyKey, FAILURE_KIND, SYSTEMIC_FAILURE_LIMIT, FAMILY_FAILURE_LIMIT, QUARANTINE_PROBE_EVERY, REFUSAL_FAMILY_LIMIT, REFUSAL_KIND, classifyRefusal, countsAgainstGenerator, refusalReasonOf, refusalFamilyKey } from './failure-policy.js';
 import { getQueryPageMetrics } from '../../store/read.js';
 import { draftShipState, SHIP_STATE } from '../../lib/draft-ship-state.js';
 import { classifyAbandonReason, RETRY_POLICY, structuredApplyFailure } from '../../lib/attempt-classification.js';
@@ -1047,9 +1047,10 @@ export async function autoRemediateSafeRecommendations(siteId, {
           // this run at most 2 attempts, not the whole remaining budget.
           consecutiveSystemicFailures = 0;
           const familyKey = failureFamilyKey(rec.recommendation_type, err);
-          const count = (familyFailureCounts.get(familyKey) || 0) + 1;
+          const infra = isInfrastructureFailure(err); // a worker that was briefly offline says nothing about this generator: not counted
+          const count = (familyFailureCounts.get(familyKey) || 0) + (infra ? 0 : 1);
           familyFailureCounts.set(familyKey, count);
-          if (count >= FAMILY_FAILURE_LIMIT && !quarantinedGenerators.has(rec.recommendation_type)) {
+          if (count >= FAMILY_FAILURE_LIMIT && !quarantinedGenerators.has(rec.recommendation_type) && !isInfrastructureFailure(err)) {
             quarantinedGenerators.set(rec.recommendation_type, familyKey);
             const note = `${rec.recommendation_type}: quarantined for the rest of this run after ${count} failures matching "${familyKey}" — other generators keep using the remaining budget; retried next run.`;
             quarantineNotes.push(note);

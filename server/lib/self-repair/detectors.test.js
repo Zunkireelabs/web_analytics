@@ -173,6 +173,16 @@ describe('repeated refusals: the same reason on several items is surfaced with i
     assert.match(out[0].proposal.steps[0], /trustedSourceDomains/);
   });
 
+  test('the worker may apply it itself only where the project\'s own data supports it', () => {
+    const b = base().site;
+    const withCover = { ...b, url_file_map: { ...b.url_file_map, newContentTargets: { 'blog-outline': { ...b.url_file_map.newContentTargets['blog-outline'], cover: { style: 'gradient', dir: 'a/b', urlBase: '/a/b' } } } } };
+    const out = detectCapabilityFindings(base({ refusals: five, site: withCover }), { now: NOW });
+    assert.equal(out[0].proposal.action, 'set-blog-featured-image-none'); assert.equal(out[0].proposal.safe, true);
+    const r = [1, 2, 3, 4, 5].map((n) => ({ generatorId: 'blog-outline', recommendationId: n, detail: 'requires sources on every new post' }));
+    const s2 = detectCapabilityFindings(base({ refusals: r }), { now: NOW });
+    assert.equal(s2[0].proposal.action, 'add-trusted-source-domains'); assert.equal(s2[0].proposal.safe, true);
+  });
+
   test('an unknown reason gets a blocker, not an invented fix', () => {
     const r = [1, 2, 3, 4, 5].map((n) => ({ generatorId: 'internal-links', recommendationId: n, detail: 'something nobody has seen before' }));
     const out = detectCapabilityFindings(base({ refusals: r }), { now: NOW });
@@ -191,4 +201,20 @@ describe('repeated refusals: the same reason on several items is surfaced with i
   });
 
   test('no refusals recorded -> nothing', () => assert.deepEqual(detectCapabilityFindings(base({ refusals: [] }), { now: NOW }), []));
+});
+
+describe('a crashed scheduled step is a finding, not just a log line', () => {
+  const crash = (over = {}) => ({ step: 'keyword schedule (worker day) error', message: "Unexpected token 'export'", count: 2, firstSeen: ago(0), lastSeen: ago(0), ...over });
+  test('a code error is high severity and names the deploy as the cause', () => {
+    const out = detectCapabilityFindings(base({ stepFailures: [crash()] }), { now: NOW });
+    assert.deepEqual(kinds(out), ['step-crashed']);
+    assert.equal(out[0].severity, 'high');
+    assert.equal(out[0].evidence.codeError, true);
+    assert.match(out[0].blocker, /pull request and a deploy/);
+  });
+  test('another kind of crash is a warning that says to read the message', () => {
+    const out = detectCapabilityFindings(base({ stepFailures: [crash({ message: 'connection reset by peer' })] }), { now: NOW });
+    assert.equal(out[0].severity, 'warning'); assert.equal(out[0].evidence.codeError, false);
+  });
+  test('no crashes -> no finding', () => assert.deepEqual(detectCapabilityFindings(base({ stepFailures: [] }), { now: NOW }), []));
 });

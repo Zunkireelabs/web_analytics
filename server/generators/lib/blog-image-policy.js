@@ -27,7 +27,7 @@ export function featuredImageWanted(target, { category } = {}) {
 // Insights posts keep a Pexels photo and every other post gets the gradient.
 // A site without covers keeps the long-standing rule (featuredImageWanted).
 export function stockPhotoWanted(target, { category, hasCover = false } = {}) {
-  if (target?.featuredImage === 'none') return false;
+  if (target?.featuredImage === 'none' || target?.featuredImage === 'library') return false;
   if (hasCover) return target?.featuredImage === 'insights-only' && category === INSIGHT_CATEGORY;
   return featuredImageWanted(target, { category });
 }
