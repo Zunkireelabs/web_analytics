@@ -61,7 +61,7 @@ mock.module(resolve('../../github/client.js'), {
 mock.module(resolve('../../store/drafts.js'), { namedExports: { listBatchActionTypes: async () => [], setBatchPrBase: async () => 0 } });
 
 const {
-  pushDraftBranch, openPrForBranch, openRollbackPr, batchBranchName, beginBatchPush, endBatchPush,
+  pushDraftBranch, openPrForBranch, openRollbackPr, batchBranchName, beginBatchPush, endBatchPush, resumeStagedBatch, flushStagedBatch,
   getOrInitBatchBranch, batchBranchConflictError, syncBranchWithBase,
 } = await import('./github-ops.js');
 
@@ -892,5 +892,134 @@ describe('pushDraftBranch refuses to overwrite a file that changed after the ite
   test('off: the guard is skipped entirely', async () => {
     arrange(); process.env.OVERWRITE_GUARD = 'off'; let asked = false; defaults.getFileSha = async () => { asked = true; return 's2'; };
     try { assert.equal((await pushDraftBranch(site, { ...draft, action_type: 'faq' }, [{ path: 'src/faq.md', content: 'x' }], target)).ok, true); assert.equal(asked, false); } finally { restore(); }
+  });
+});
+
+
+// THE DAY'S BATCH WAITS FOR 16:00 (owner, 2026-12-01): before the delivery time endBatchPush saves the staged files and pushes nothing; the next pass loads them back;
+// the delivery pushes the ONE commit and clears them.
+describe('held batch: save before 16:00, push at the delivery', () => {
+  const batchBranch = 'action-center/batch-1-2026-12-01';
+  const fakeStaging = () => {
+    const rows = new Map();
+    return {
+      rows,
+      loadStaged: async (id, b) => rows.get(`${id}:${b}`) || null,
+      saveStaged: async (id, b, v) => { rows.set(`${id}:${b}`, JSON.parse(JSON.stringify(v))); },
+      clearStaged: async (id, b) => { rows.delete(`${id}:${b}`); },
+    };
+  };
+  function stub() {
+    const commits = []; const refUpdates = [];
+    defaults.getBranchSha = async () => 'main-tip-sha';
+    defaults.createBranch = async () => ({});
+    defaults.createCommitObject = async (st, parentSha, files, message) => { commits.push({ parentSha, files, message }); return `c${commits.length}`; };
+    defaults.updateRef = async (st, branch, sha, opts = {}) => { refUpdates.push({ branch, sha, forced: opts.force ?? false }); };
+    defaults.getFileContent = async () => null;
+    defaults.listOpenPullRequestsForBranch = async () => [];
+    return { commits, refUpdates };
+  }
+  const reset = () => {
+    defaults.getBranchSha = async () => { throw new Error('Bad credentials (401)'); };
+    defaults.createBranch = async () => { throw new Error('Bad credentials (401)'); };
+    defaults.createCommitObject = async () => { throw new Error('Bad credentials (401)'); };
+    defaults.updateRef = async () => { throw new Error('Bad credentials (401)'); };
+    defaults.getFileContent = async () => null;
+    defaults.listOpenPullRequestsForBranch = async () => [];
+  };
+
+  test('a held pass pushes nothing and saves what it staged', async () => {
+    const { commits, refUpdates } = stub(); const staging = fakeStaging();
+    try {
+      beginBatchPush(site, batchBranch); await resumeStagedBatch(site, batchBranch, { staging });
+      await pushDraftBranch(site, { ...draft, id: 1 }, [{ path: 'a.njk', content: 'x' }], { branchName: batchBranch, exists: true });
+      const r = await endBatchPush(site, batchBranch, { hold: true, staging });
+      assert.deepEqual(r, { ok: true, pushed: 1, held: true });
+      assert.equal(commits.length, 0); assert.equal(refUpdates.length, 0, 'no commit and no ref move before the delivery');
+      assert.deepEqual(staging.rows.get(`${site.id}:${batchBranch}`).files, [{ path: 'a.njk', content: 'x' }]);
+    } finally { reset(); }
+  });
+
+  test('the next pass loads the saved files back, adds its own, and a later write to the same path replaces the earlier one', async () => {
+    stub(); const staging = fakeStaging();
+    try {
+      beginBatchPush(site, batchBranch); await resumeStagedBatch(site, batchBranch, { staging });
+      await pushDraftBranch(site, { ...draft, id: 1 }, [{ path: 'a.njk', content: 'x' }], { branchName: batchBranch, exists: true });
+      await endBatchPush(site, batchBranch, { hold: true, staging });
+
+      beginBatchPush(site, batchBranch);
+      const resumed = await resumeStagedBatch(site, batchBranch, { staging });
+      assert.equal(resumed.resumed, 1);
+      await pushDraftBranch(site, { ...draft, id: 2 }, [{ path: 'a.njk', content: 'x2' }, { path: 'b.njk', content: 'y' }], { branchName: batchBranch, exists: true });
+      const r = await endBatchPush(site, batchBranch, { hold: true, staging });
+      assert.equal(r.pushed, 2);
+      const saved = staging.rows.get(`${site.id}:${batchBranch}`);
+      assert.deepEqual(saved.files.map((f) => `${f.path}=${f.content}`).sort(), ['a.njk=x2', 'b.njk=y']);
+      assert.equal(saved.entries.length, 2, 'one commit-message line per draft, from both passes');
+    } finally { reset(); }
+  });
+
+  test('a held pass that staged nothing new leaves the saved row alone', async () => {
+    stub(); const staging = fakeStaging();
+    try {
+      beginBatchPush(site, batchBranch); await resumeStagedBatch(site, batchBranch, { staging });
+      await pushDraftBranch(site, { ...draft, id: 1 }, [{ path: 'a.njk', content: 'x' }], { branchName: batchBranch, exists: true });
+      await endBatchPush(site, batchBranch, { hold: true, staging });
+      let saves = 0; const orig = staging.saveStaged; staging.saveStaged = async (...a) => { saves++; return orig(...a); };
+      beginBatchPush(site, batchBranch); await resumeStagedBatch(site, batchBranch, { staging });
+      const r = await endBatchPush(site, batchBranch, { hold: true, staging });
+      assert.equal(r.pushed, 0); assert.equal(saves, 0);
+    } finally { reset(); }
+  });
+
+  test('the delivery pushes the saved files as ONE commit referencing every draft, then clears the row', async () => {
+    const { commits, refUpdates } = stub(); const staging = fakeStaging();
+    try {
+      for (const [id, path] of [[1, 'a.njk'], [2, 'b.njk']]) {
+        beginBatchPush(site, batchBranch); await resumeStagedBatch(site, batchBranch, { staging });
+        await pushDraftBranch(site, { ...draft, id }, [{ path, content: id }], { branchName: batchBranch, exists: true });
+        await endBatchPush(site, batchBranch, { hold: true, staging });
+      }
+      assert.equal(commits.length, 0);
+      const res = await flushStagedBatch(site, batchBranch, { staging });
+      assert.deepEqual(res, { ok: true, pushed: 2 });
+      assert.equal(commits.length, 1); assert.equal(refUpdates.length, 1);
+      assert.deepEqual(commits[0].files.map((f) => f.path).sort(), ['a.njk', 'b.njk']);
+      assert.match(commits[0].message, /draft #1/); assert.match(commits[0].message, /draft #2/);
+      assert.equal(staging.rows.size, 0, 'the saved row is gone once it is on the branch');
+    } finally { reset(); }
+  });
+
+  test('a failed delivery keeps the saved files for the next try', async () => {
+    stub(); const staging = fakeStaging();
+    try {
+      beginBatchPush(site, batchBranch); await resumeStagedBatch(site, batchBranch, { staging });
+      await pushDraftBranch(site, { ...draft, id: 1 }, [{ path: 'a.njk', content: 'x' }], { branchName: batchBranch, exists: true });
+      await endBatchPush(site, batchBranch, { hold: true, staging });
+      defaults.updateRef = async () => { throw new Error('GitHub is down'); };
+      const res = await flushStagedBatch(site, batchBranch, { staging });
+      assert.equal(res.ok, false);
+      assert.equal(staging.rows.size, 1, 'nothing is dropped');
+    } finally { reset(); }
+  });
+
+  test('nothing saved: the delivery is a no-op', async () => {
+    stub();
+    try { assert.deepEqual(await flushStagedBatch(site, batchBranch, { staging: fakeStaging() }), { ok: true, pushed: 0 }); } finally { reset(); }
+  });
+
+  test('after the delivery time a pass pushes at once, including files saved earlier, and clears the row', async () => {
+    const { commits } = stub(); const staging = fakeStaging();
+    try {
+      beginBatchPush(site, batchBranch); await resumeStagedBatch(site, batchBranch, { staging });
+      await pushDraftBranch(site, { ...draft, id: 1 }, [{ path: 'a.njk', content: 'x' }], { branchName: batchBranch, exists: true });
+      await endBatchPush(site, batchBranch, { hold: true, staging });
+      beginBatchPush(site, batchBranch); await resumeStagedBatch(site, batchBranch, { staging });
+      await pushDraftBranch(site, { ...draft, id: 2 }, [{ path: 'b.njk', content: 'y' }], { branchName: batchBranch, exists: true });
+      const r = await endBatchPush(site, batchBranch, { hold: false, staging });
+      assert.equal(r.pushed, 2); assert.equal(commits.length, 1);
+      assert.deepEqual(commits[0].files.map((f) => f.path).sort(), ['a.njk', 'b.njk']);
+      assert.equal(staging.rows.size, 0);
+    } finally { reset(); }
   });
 });

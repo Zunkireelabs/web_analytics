@@ -65,3 +65,30 @@ describe('buildVerifiedSources', () => {
     assert.deepEqual(await buildVerifiedSources([], 't', { propose: async () => [{ url: 'https://www.gov.uk/good', claim: CLAIM }], fetchPage }), []);
   });
 });
+
+test('buildVerifiedSources fills a report saying why nothing was kept', async () => {
+  const { describeSourcesReport } = await import('./verified-sources.js');
+  const sections = [{ heading: 'A', body: 'Student visas need a confirmation of acceptance for studies.' }];
+  const report = {};
+  const kept = await buildVerifiedSources(sections, 'visas', {
+    report,
+    propose: async () => [{ url: 'https://www.britishcouncil.org/study-uk', claim: 'Student visas need a confirmation of acceptance for studies' }],
+    fetchPage: async () => { throw new Error('should not fetch an untrusted host'); },
+  });
+  assert.deepEqual(kept, []);
+  assert.equal(report.proposed, 1);
+  assert.equal(report.rejected['untrusted-host'], 1);
+  assert.ok(report.hosts['britishcouncil.org']);
+  assert.match(describeSourcesReport(report), /britishcouncil\.org/);
+  // the same host is kept once the site names it
+  const ok = await buildVerifiedSources(sections, 'visas', {
+    extraDomains: ['britishcouncil.org'], report: {},
+    propose: async () => [{ url: 'https://www.britishcouncil.org/study-uk', claim: 'Student visas need a confirmation of acceptance for studies' }],
+    fetchPage: async () => ({ ok: true, analysis: { title: 'Study UK', bodyText: 'Student visas need a confirmation of acceptance for studies from a licensed sponsor.', wasRedirected: false } }),
+  });
+  assert.equal(ok.length, 1);
+  // a failed search is reported as such
+  const failed = {};
+  await buildVerifiedSources(sections, 'visas', { report: failed, propose: async () => null });
+  assert.equal(failed.proposeFailed, true);
+});

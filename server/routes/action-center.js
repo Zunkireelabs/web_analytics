@@ -1745,9 +1745,11 @@ export async function finalizeBatchPr(site, branchName, draftIds, {
   dpEndBatchPush = endBatchPush,
   // The autonomous passes hold the PR until the day's delivery time (worker-session.js deliveryHeld): the work is pushed to the day's batch branch (one commit, squashed
   // across passes) and the pull request is opened by the 16:00 delivery step, so a client never sees a PR, or a trail of commits, building up during the day.
+  // 2026-12-01: the PUSH is held too, not only the PR. Before the delivery time the staged files are saved to batch_staging instead of pushed (github-ops.js endBatchPush {hold}),
+  // and the delivery (lib/batch-pr-recovery.js) pushes the one commit, then opens the PR.
   holdPr = false,
 } = {}) {
-  const pushResult = await dpEndBatchPush(site, branchName);
+  const pushResult = await dpEndBatchPush(site, branchName, { hold: holdPr });
   if (!pushResult.ok) return { ok: false, error: pushResult.error, rateLimited: pushResult.rateLimited === true };
   if (pushResult.pushed === 0) {
     return { ok: true, pushed: 0, prNumber: null, prUrl: null };

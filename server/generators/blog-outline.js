@@ -22,7 +22,7 @@ import { baseBranch } from '../implementers/lib/github-ops.js';
 import { verifyBlogTopic } from './lib/blog-topic-verifier.js';
 import { fetchSerp } from '../lib/serp.js';
 import { listPageInventory } from '../store/page-inventory.js';
-import { buildVerifiedSources } from './lib/verified-sources.js';
+import { buildVerifiedSources, describeSourcesReport } from './lib/verified-sources.js';
 import { buildSerpBrief, mergeQuestions } from './lib/serp-brief.js';
 import { topicalPages, siteSections, structurePrompt } from './lib/site-structure.js';
 
@@ -402,8 +402,12 @@ export async function generate({ siteId, params }) {
 
   // REAL SOURCES ONLY: the model proposes, the server fetches each page and keeps only trusted, loading pages that contain the claim (lib/verified-sources.js).
   // None verified means no Sources list, never a guessed one. BLOG_SOURCES=off skips the step.
+  const sourcesReport = {};
   const verifiedSources = process.env.BLOG_SOURCES === 'off' ? []
-    : await buildVerifiedSources(sections, topic, { extraDomains: site?.url_file_map?.newContentTargets?.['blog-outline']?.trustedSourceDomains });
+    : await buildVerifiedSources(sections, topic, { extraDomains: site?.url_file_map?.newContentTargets?.['blog-outline']?.trustedSourceDomains, report: sourcesReport });
+  // Why a post has no Sources list is written down, not swallowed: the draft carries it and a refusal quotes it (implementers/frontend.js checkPostContract).
+  const sourcesDiagnostic = verifiedSources.length || process.env.BLOG_SOURCES === 'off' ? '' : describeSourcesReport(sourcesReport);
+  if (sourcesDiagnostic) console.log(`[blog-sources] "${String(topic).slice(0, 80)}": ${sourcesDiagnostic}`);
 
   // Deterministic agency-credit line (zunkireelabs-growth-policy.js) — added
   // as its OWN section, after sanitizeInlineLinks above, because that guard
@@ -467,6 +471,7 @@ export async function generate({ siteId, params }) {
     suggestedFaqTopics: mergeQuestions(Array.isArray(parsed.suggestedFaqTopics) ? parsed.suggestedFaqTopics : [], serpBrief?.questions),
     suggestedInternalLinks,
     ...(verifiedSources.length ? { sources: verifiedSources } : {}),
+    ...(sourcesDiagnostic ? { sourcesDiagnostic } : {}),
     categories,
     ...(realCategories.lookupFailed ? { categoriesLookupFailed: true } : {}),
     // Stamped ONCE here so the page and the manifest entry agree on the publish time (they were each calling new Date()).

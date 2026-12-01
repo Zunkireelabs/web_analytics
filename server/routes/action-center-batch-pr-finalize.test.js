@@ -120,4 +120,19 @@ describe('finalizeBatchPr — the delivery hold (no client PR before 16:00)', ()
     const r = await finalizeBatchPr(SITE, BRANCH, [11], { ...deps(), holdPr: true });
     assert.equal(r.ok, false);
   });
+  test('the hold reaches endBatchPush, so the push itself waits for 16:00; no hold means push now', async () => {
+    const seen = [];
+    endBatchPushResult = { ok: true, pushed: 1 };
+    const d = { ...deps(), dpEndBatchPush: async (site, branch, opts) => { seen.push(opts); return { ok: true, pushed: 1 }; } };
+    await finalizeBatchPr(SITE, BRANCH, [11], { ...d, holdPr: true });
+    await finalizeBatchPr(SITE, BRANCH, [11], { ...d });
+    assert.deepEqual(seen, [{ hold: true }, { hold: false }]);
+  });
+  test('the hold reaches endBatchPush, so the push itself waits for 16:00; no hold means push now', async () => {
+    const seen = [];
+    const d = { ...deps(), dpEndBatchPush: async (site, branch, opts) => { seen.push(opts); return { ok: true, pushed: 1 }; } };
+    await finalizeBatchPr(SITE, BRANCH, [11], { ...d, holdPr: true });
+    await finalizeBatchPr(SITE, BRANCH, [11], { ...d });
+    assert.deepEqual(seen, [{ hold: true }, { hold: false }]);
+  });
 });

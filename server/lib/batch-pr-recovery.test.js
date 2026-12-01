@@ -60,7 +60,7 @@ const openPr = async (siteId, draftId) => {
   return { pr_number: 77, pr_url: 'https://github.com/acme/site/pull/77' };
 };
 
-const run = (opts = {}) => recoverUnopenedBatchPrs(1, { apply: true, log: null, openPr, ...opts });
+const run = (opts = {}) => recoverUnopenedBatchPrs(1, { apply: true, log: null, openPr, deliverStaged: async () => ({ pushed: 0, failed: [], noPrBranches: [] }), ...opts });
 
 beforeEach(() => {
   calls = { abandoned: [], prOpened: [], cleared: [], attempts: [], openedFor: [] };
@@ -246,5 +246,38 @@ describe('a branch whose PR already MERGED is not mistaken for a failed push (20
     mergedThrows = new Error('rate limited');
     await run();
     assert.deepEqual(calls.abandoned, []);
+  });
+});
+
+
+describe('the 16:00 delivery pushes the day\'s saved batch before opening PRs', () => {
+  test('before the delivery time nothing is pushed', async () => {
+    let called = 0;
+    await run({ hold: true, deliverStaged: async () => { called++; return { pushed: 0, failed: [] }; } });
+    assert.equal(called, 0);
+  });
+
+  test('a dry run never pushes', async () => {
+    let called = 0;
+    await run({ apply: false, deliverStaged: async () => { called++; return { pushed: 0, failed: [] }; } });
+    assert.equal(called, 0);
+  });
+
+  test('past the delivery time it pushes first, then recovery runs', async () => {
+    const order = [];
+    await run({ deliverStaged: async () => { order.push('push'); return { pushed: 3, failed: [] }; } });
+    assert.equal(order[0], 'push');
+  });
+
+  test('a branch whose push failed is left out, so its drafts are never abandoned as a dead batch', async () => {
+    const calls = [];
+    const result = await run({ openPr: async (...a) => { calls.push(a); return { pr_number: 1, pr_url: 'u' }; }, deliverStaged: async () => ({ pushed: 0, failed: ['*'] }) });
+    assert.equal(calls.length, 0);
+    assert.equal(result.abandoned, 0);
+  });
+
+  test('a delivery that throws is treated as failed for every branch, not as a crash', async () => {
+    const result = await run({ deliverStaged: async () => { throw new Error('GitHub is down'); } });
+    assert.equal(result.abandoned, 0); assert.equal(result.opened, 0);
   });
 });
