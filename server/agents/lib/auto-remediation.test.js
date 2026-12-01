@@ -2030,3 +2030,14 @@ describe('page-type hold — an unidentified page type is left for a person, nev
     assert.equal(result.shipped, 1);
   });
 });
+
+describe('isAlreadyLinkedEmptyDraft', () => {
+  test('only an internal-links draft the generator marked "already links to every candidate"', async () => {
+    const { isAlreadyLinkedEmptyDraft } = await import('./auto-remediation.js');
+    const empty = { content: { suggestions: [], note: 'This page already links to every candidate target, so there is nothing to add.' } };
+    assert.equal(isAlreadyLinkedEmptyDraft('internal-links', empty), true);
+    assert.equal(isAlreadyLinkedEmptyDraft('faq', empty), false);
+    assert.equal(isAlreadyLinkedEmptyDraft('internal-links', { content: { suggestions: [], note: 'No other ranking pages found in the recent window to link to.' } }), false);
+    assert.equal(isAlreadyLinkedEmptyDraft('internal-links', { content: { suggestions: [{ anchorText: 'a', targetUrl: 'https://x/y' }], note: 'already links to every candidate' } }), false);
+  });
+});

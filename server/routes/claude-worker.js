@@ -16,7 +16,7 @@ const digest = (s) => crypto.createHash('sha256').update(String(s)).digest();
 export const tokenMatches = (presented, expected) => Boolean(expected && presented) && crypto.timingSafeEqual(digest(presented), digest(expected));
 const WORKER_ID = /^[A-Za-z0-9._-]{3,64}$/;
 const MAX_WAIT_MS = 25_000;
-const POLL_MS = 1000;
+const POLL_MS = 400;
 
 export function requireWorkerToken(req, res, next, env = process.env) {
   const expected = env.LLM_WORKER_TOKEN;
