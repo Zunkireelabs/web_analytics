@@ -575,7 +575,22 @@ function stageDeletionError(site, base, branchName, removed) {
   };
 }
 
-export async function openPrForBranch(site, draft, branchName) {
+// One run at a time per (site, branch). openPrForBranchUnlocked is "list the open PRs for this branch, and open one if there is none": two steps,
+// so three callers arriving together (the 16:00 consolidation, the day-close and its retries) all saw "none" and each opened a PR. That happened on
+// zunkireelabs-web on 2026-12-01 (#164, #165, #166: same branch, same 25 files, opened in the same second). Queued callers run after the first one
+// has opened its PR, so they take the reuse path below. In-process, which is where every caller runs (the app's cron); the key is the branch, so
+// different clients and different days never wait for each other.
+const branchPrQueues = new Map();
+export function openPrForBranch(site, draft, branchName) {
+  const key = `${site?.id ?? ''}:${branchName}`;
+  const run = (branchPrQueues.get(key) || Promise.resolve()).then(() => openPrForBranchUnlocked(site, draft, branchName));
+  const tail = run.catch(() => {});
+  branchPrQueues.set(key, tail);
+  tail.then(() => { if (branchPrQueues.get(key) === tail) branchPrQueues.delete(key); });
+  return run;
+}
+
+async function openPrForBranchUnlocked(site, draft, branchName) {
   try {
     // WHERE this batch's PR goes is decided from everything on the branch, not only this draft (lib/pr-routing.js): a client with a
     // stage branch gets tag-only edits straight into main, and anything else (visible content, landing page, blog post, template fix, or a

@@ -1023,3 +1023,23 @@ describe('held batch: save before 16:00, push at the delivery', () => {
     } finally { reset(); }
   });
 });
+
+describe('openPrForBranch: callers arriving together open ONE pull request', () => {
+  const batch = { id: 9, action_type: 'cookie-policy', branch_name: 'action-center/batch-1-2026-12-01', content: {} };
+  test('three simultaneous calls for the same branch open one PR and the other two reuse it (zunkireelabs-web #164/#165/#166)', async () => {
+    const open = []; let opens = 0;
+    defaults.listOpenPullRequestsForBranch = async () => { await new Promise((r) => setTimeout(r, 15)); return [...open]; };
+    defaults.openPullRequest = async () => { opens++; await new Promise((r) => setTimeout(r, 15)); const pr = { number: 164, html_url: 'u164', base: { ref: 'main' } }; open.push(pr); return { number: 164, url: 'u164' }; };
+    const rs = await Promise.all([1, 2, 3].map(() => openPrForBranch(site, batch, batch.branch_name)));
+    assert.equal(opens, 1);
+    assert.deepEqual(rs.map((r) => r.prNumber), [164, 164, 164]);
+    assert.equal(rs.filter((r) => r.reused).length, 2);
+  });
+  test('a different branch is not made to wait for another one', async () => {
+    let opens = 0;
+    defaults.listOpenPullRequestsForBranch = async () => [];
+    defaults.openPullRequest = async () => ({ number: ++opens, url: 'u' });
+    await Promise.all([openPrForBranch(site, batch, 'action-center/batch-1-a'), openPrForBranch(site, batch, 'action-center/batch-1-b')]);
+    assert.equal(opens, 2);
+  });
+});
