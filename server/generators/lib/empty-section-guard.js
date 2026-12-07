@@ -31,6 +31,12 @@ const NON_ANSWER_RE = /^(n\/?a|tbd|none|unknown|not applicable|no answer|coming 
 // exempt; a genuinely empty or "N/A"-style byline is still a real defect.
 const WORD_COUNT_EXEMPT_FOCUS = new Set(['author-byline']);
 
+// The blog generator ends every non-Zunkiree post with its own team byline as a section, { heading: 'About This Post', body: 'By the Zennly Team' }
+// (blog-outline.js, teamByline in author-profile.js): the same label-not-prose case as 'author-byline' above, 3 to 4 words for most business names. Checked
+// against MIN_SECTION_BODY_WORDS it failed EVERY blog for Chayce, Superrank, Zennly and MOBILISE from the 2026-12-01 change that introduced it, on all
+// attempts and on the repair (the gate rewrites the same fixed string), so no blog shipped for them. Only the length check is exempt: an empty or "N/A" byline is still a defect.
+export const BYLINE_SECTION_HEADING = 'About This Post';
+
 function checkPair(item, path, bodyKey, issues, { skipLengthCheck = false } = {}) {
   const body = (item[bodyKey] ?? '').toString().trim();
   if (!body) {
@@ -60,7 +66,7 @@ export function findEmptySections(content) {
     value.forEach((item, i) => {
       if (!item || typeof item !== 'object') return;
       const path = `${field}[${i}]`;
-      if (typeof item.body === 'string') checkPair(item, path, 'body', issues, { skipLengthCheck });
+      if (typeof item.body === 'string') checkPair(item, path, 'body', issues, { skipLengthCheck: skipLengthCheck || (field === 'sections' && item.heading === BYLINE_SECTION_HEADING) });
       if (typeof item.answer === 'string') checkPair(item, path, 'answer', issues, { skipLengthCheck });
     });
   }

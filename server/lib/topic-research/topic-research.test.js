@@ -93,6 +93,7 @@ describe('the research run (stand-in data sources)', () => {
     return {
       rec,
       deps: {
+        profileTopics: async () => ({ candidates: [], skipped: 'test stand-in' }),
         poolCount: async () => 0, recentProposals: async () => 0, loadSeries: async () => [], loadMonthly: async () => ({}), loadBestPages: async () => new Map(),
         loadGaps: async () => [gap(1, topics.fit, 15), gap(2, topics.fit2, 40), gap(3, topics.off, 90000), gap(4, topics.dup, 2000), gap(5, topics.cannibal, 300)], loadOpenTopics: async () => [],
         getIndex: async () => ({ entries }), recentRelevance: async () => new Map(), judge: async (_s, ts) => { rec.judged.push(...ts); return new Map(ts.map((t) => [t, verdicts[t]])); },

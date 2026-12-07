@@ -16,6 +16,7 @@ import { tenantContextTextFor, loadBusinessContext, businessContextPrompt } from
 import { contentFocusLine } from '../lib/business-profile.js';
 import { attributionNote, globalGrowthNote } from '../agents/lib/zunkireelabs-growth-policy.js';
 import { teamByline } from './lib/author-profile.js';
+import { BYLINE_SECTION_HEADING } from './lib/empty-section-guard.js';
 import { llmFailure } from './lib/llm-error.js';
 import { getFileContent } from '../github/client.js';
 import { loadSiteStyleRules, normalizeContent, styleRulesPrompt } from './lib/site-style-rules.js';
@@ -421,7 +422,7 @@ export async function generate({ siteId, params }) {
   // already accepts the risk of.
   // The post ends with the client's own team byline ("By the MOBILISE Team"), never an agency credit. Zunkiree Labs' own blog (client 1) keeps no such section.
   const creditLine = site?.client_number === 1 ? null : teamByline(site);
-  if (creditLine) sections = [...sections, { heading: 'About This Post', body: creditLine }];
+  if (creditLine) sections = [...sections, { heading: BYLINE_SECTION_HEADING, body: creditLine }];
 
   // Best-effort, same reasoning as the homepage-grounding fetch above: a
   // failed/disabled/no-result image search must never block an otherwise

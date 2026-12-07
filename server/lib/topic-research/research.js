@@ -13,6 +13,8 @@ import { blogCycleCeiling } from '../blog-cycle/ceiling.js';
 
 import { mergeCandidates, risingQueries, seasonalLift } from './signals.js';
 import { operatorDetail } from '../errors.js';
+import { proposeProfileTopics, profileFallbackMode } from './profile-topics.js';
+import { topicsOnlyFor } from '../../agents/lib/client-topics.js';
 
 export const topicResearchMode = (env = process.env) => { const v = String(env.TOPIC_RESEARCH || 'log').toLowerCase(); return ['off', 'log', 'on'].includes(v) ? v : 'log'; };
 export const poolTarget = (env = process.env) => Math.max(blogCycleCeiling(env), Number(env.BLOG_POOL_TARGET) || 0);
@@ -28,6 +30,7 @@ async function defaultDeps() {
     poolCount: st.readyPoolCount, recentProposals: st.recentProposalCount, createProposal: st.createProposal,
     getIndex: (siteId) => ci.getFreshContentIndex(siteId), judge: (siteId, topics) => rel.judgeRelevance(siteId, topics), recentRelevance: log.recentRelevanceVerdicts,
     gather: (siteId, rec, topic) => gather.gatherTopicEvidence(siteId, rec, topic), checkIndex: ne.checkTopicAgainstIndex, record: log.recordTopicDecision,
+    profileTopics: proposeProfileTopics,
     setDecisionRec: async (siteId, decisionId, recId) => { const { query } = await import('../../db.js'); await query('UPDATE topic_decisions SET recommendation_id = $3 WHERE site_id = $1 AND id = $2', [siteId, decisionId, recId]); },
   };
 }
@@ -57,31 +60,49 @@ export async function runTopicResearchForSite(site, { mode = topicResearchMode()
     const rising = risingQueries(series, { bestPageByQuery: bestPages, site, endWeek });
     const candidates = mergeCandidates({ rising, gaps, openTopics, seasonal }).slice(0, MAX_CANDIDATES_JUDGED);
     out.candidates = candidates.length;
-    if (!candidates.length) {
-      await d.record(site.id, { topic: `(research run ${now.toISOString().slice(0, 10)})`, decision: 'deferred', origin: 'research-run', evidence: { found: 0, rising: rising.length, openGaps: gaps.length, seasonality: seasonal.known ? seasonal : seasonal.reason, note: 'No candidate topic in the real data; nothing was proposed (no quota is filled).' }, enforced: mode === 'on' }, { dedupeToday: true, now, timezone: tz }).catch(() => null);
+    const fallbackOn = mode === 'on' && profileFallbackMode() === 'on' && !topicsOnlyFor(site);
+    const noCandidates = async (extra = {}) => {
+      await d.record(site.id, { topic: `(research run ${now.toISOString().slice(0, 10)})`, decision: 'deferred', origin: 'research-run', evidence: { found: 0, rising: rising.length, openGaps: gaps.length, seasonality: seasonal.known ? seasonal : seasonal.reason, note: 'No candidate topic in the real data; nothing was proposed (no quota is filled).', ...extra }, enforced: mode === 'on' }, { dedupeToday: true, now, timezone: tz }).catch(() => null);
       return { ...out, skipped: 'no-candidates' };
-    }
+    };
+    if (!candidates.length && !fallbackOn) return noCandidates();
 
     // 2. the same gate the shipping loop uses
     const { entries } = await d.getIndex(site.id);
-    const reused = await d.recentRelevance(site.id, candidates.map((c) => c.topicKey)).catch(() => new Map());
-    const toJudge = candidates.filter((c) => !reused.has(c.topicKey)).map((c) => c.topic);
-    const judged = toJudge.length ? await d.judge(site.id, toJudge) : new Map();
     const evaluated = [];
-    for (const c of candidates) {
-      const relevance = reused.get(c.topicKey) || judged.get(c.topic) || { verdict: 'unknown', reasons: ['relevance could not be judged'] };
-      const index = d.checkIndex({ topic: c.topic, entries });
-      const ev = await d.gather(site.id, { params: {}, detecting_agents: c.signals.detectors }, c.topic).catch((err) => ({ gsc: { unavailable: String(err.message).slice(0, 100), relatedQueries: [], rankingPages: [] }, demand: null, coverage: null, signals: {} }));
-      // A rising query's own weekly impressions are real search evidence even if the related-query lookup finds nothing else.
-      const gsc = c.recentImpressions ? { ...ev.gsc, relatedQueries: [{ query: c.topic, impressions: c.recentImpressions, clicks: 0, position: null }, ...(ev.gsc.relatedQueries || [])] } : ev.gsc;
-      const result = evaluateTopic({
-        topic: c.topic, relevance, index, coverage: ev.coverage, gsc, demand: c.demand?.searchVolume != null ? c.demand : ev.demand,
-        signals: { competitor: c.signals.competitor || ev.signals.competitor, trend: c.signals.trend || ev.signals.trend, detectors: [...new Set([...(c.signals.detectors || []), ...(ev.signals.detectors || [])])] },
-      });
-      evaluated.push({ c, result });
-    }
-    const ranked = evaluated.filter((e) => e.result.decision === 'accepted')
+    const evaluateAll = async (list) => {
+      if (!list.length) return;
+      const reused = await d.recentRelevance(site.id, list.map((c) => c.topicKey)).catch(() => new Map());
+      const toJudge = list.filter((c) => !reused.has(c.topicKey)).map((c) => c.topic);
+      const judged = toJudge.length ? await d.judge(site.id, toJudge) : new Map();
+      for (const c of list) {
+        const relevance = reused.get(c.topicKey) || judged.get(c.topic) || { verdict: 'unknown', reasons: ['relevance could not be judged'] };
+        const index = d.checkIndex({ topic: c.topic, entries });
+        const ev = await d.gather(site.id, { params: {}, detecting_agents: c.signals.detectors }, c.topic).catch((err) => ({ gsc: { unavailable: String(err.message).slice(0, 100), relatedQueries: [], rankingPages: [] }, demand: null, coverage: null, signals: {} }));
+        // A rising query's own weekly impressions are real search evidence even if the related-query lookup finds nothing else.
+        const gsc = c.recentImpressions ? { ...ev.gsc, relatedQueries: [{ query: c.topic, impressions: c.recentImpressions, clicks: 0, position: null }, ...(ev.gsc.relatedQueries || [])] } : ev.gsc;
+        const result = evaluateTopic({
+          topic: c.topic, relevance, index, coverage: ev.coverage, gsc, demand: c.demand?.searchVolume != null ? c.demand : ev.demand,
+          signals: { competitor: c.signals.competitor || ev.signals.competitor, trend: c.signals.trend || ev.signals.trend, profile: !!c.signals.profile, detectors: [...new Set([...(c.signals.detectors || []), ...(ev.signals.detectors || [])])] },
+        });
+        evaluated.push({ c, result });
+      }
+    };
+    const rankAccepted = () => evaluated.filter((e) => e.result.decision === 'accepted')
       .sort((a, b) => (b.result.priority + Math.min(10, Math.log10(1 + (b.c.projection?.projected || 0)) * 3)) - (a.result.priority + Math.min(10, Math.log10(1 + (a.c.projection?.projected || 0)) * 3)) || a.c.topic.localeCompare(b.c.topic));
+    await evaluateAll(candidates);
+    let ranked = rankAccepted();
+
+    // 2b. STILL SHORT OF THE POOL: ask the Claude worker for topics that fit what this client does (profile-topics.js), judged by the very same gate. A topics-only
+    // site (MOBILISE) never gets this; with no verified business profile nothing is invented.
+    if (fallbackOn && ranked.length < out.need) {
+      const avoid = [...openTopics, ...candidates.map((c) => c.topic)];
+      const fb = await d.profileTopics(site.id, { want: out.need - ranked.length, avoid });
+      out.profile = { asked: out.need - ranked.length, returned: fb.candidates.length, skipped: fb.skipped || null };
+      if (fb.candidates.length) { out.candidates += fb.candidates.length; await evaluateAll(fb.candidates); ranked = rankAccepted(); }
+      else log(`[topic-research] site ${site.id}: business-profile topics: none (${fb.skipped})`);
+    }
+    if (!evaluated.length) return noCandidates({ businessProfile: out.profile || null });
     const alreadyThisCycle = await d.recentProposals(site.id).catch(() => 0);
     const room = Math.max(0, Math.min(out.need, cap - alreadyThisCycle));
     const chosen = ranked.slice(0, room);
@@ -103,7 +124,7 @@ export async function runTopicResearchForSite(site, { mode = topicResearchMode()
         else log(`[topic-research] site ${site.id}: "${e.c.topic}" accepted but not proposed (${p?.reason || 'not eligible'})`);
       }
     }
-    log(`[topic-research] site ${site.id} (${mode}): pool ${out.pool}/${target}, ${candidates.length} candidate(s), ${ranked.length} accepted, ${chosen.length} chosen${mode === 'on' ? `, ${out.proposed} proposed` : ' (log only: nothing created)'}, ${out.rejected} rejected, ${out.deferred} held.`);
+    log(`[topic-research] site ${site.id} (${mode}): pool ${out.pool}/${target}, ${out.candidates} candidate(s), ${ranked.length} accepted, ${chosen.length} chosen${mode === 'on' ? `, ${out.proposed} proposed` : ' (log only: nothing created)'}, ${out.rejected} rejected, ${out.deferred} held.`);
     return out;
   } catch (err) {
     log(`[topic-research] site ${site.id}: ${operatorDetail(err)}`);
