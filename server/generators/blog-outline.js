@@ -4,7 +4,8 @@ import { stockPhotoWanted } from './lib/blog-image-policy.js';
 import { knownDomain, ownDomains, filterOwnDomainPages } from '../agents/lib/site-domain.js';
 import { callLLMForJson } from '../llm.js';
 import { analyzePageUrl, hasSufficientGroundingContent } from '../agents/lib/page-content.js';
-import { searchImage, buildImageQueries, configured as imagesConfigured } from './lib/pexels-client.js';
+import { buildImageQueries, configured as imagesConfigured } from './lib/pexels-client.js';
+import { searchImageAllowingReuse } from './lib/blog-image-reuse.js';
 import { usedPhotoIds } from './lib/blog-image-usage.js';
 import { libraryModeFor, libraryImagesFor, pickLibraryImage, libraryUsage } from './lib/blog-image-library.js';
 import { imageQueryContextFor, IMAGE_CANDIDATE_POOL } from './lib/blog-image-query.js';
@@ -463,9 +464,9 @@ export async function generate({ siteId, params }) {
   const featuredImage = libraryMode
     ? pickLibraryImage(library, await libraryUsage(site, library))
     : stockPhotoWanted(blogTarget, { category, hasCover: Boolean(coverConfigFor(site)) })
-    ? await searchImage(
+    ? await searchImageAllowingReuse(
       [...buildImageQueries({ title: parsed.title, topic }), ...sectionHeadings, fallback].filter(Boolean),
-      { excludePhotoIds, perPage: IMAGE_CANDIDATE_POOL },
+      { site, excludePhotoIds, perPage: IMAGE_CANDIDATE_POOL },
     )
     : null;
 

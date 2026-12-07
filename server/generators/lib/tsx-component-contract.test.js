@@ -64,3 +64,16 @@ test('helpers', () => {
   // a prop name inside a longer word is not a mention
   assert.deepEqual(missingPropMentions('titleCase', ['title']), ['title']);
 });
+
+// Regression (2026-12-07): MOBILISE is an Eleventy site (blog target filename 'index.njk'). Reading any `filename` as Next.js blocked every MOBILISE blog before drafting
+// with "no GeneratedBlogPost component in its repo", so none of its 14 client topics were drafted.
+test('a template site\'s filename (index.njk) is NOT a directory-routed Next.js target; a code page file still is', async () => {
+  const eleventy = { repo_owner: 'o', repo_name: 'r', url_file_map: { newContentTargets: { 'blog-outline': { dir: 'src/blog', mode: 'clone-sibling', filename: 'index.njk', extension: '.njk' } } } };
+  assert.equal(isDirectoryRouted(eleventy, 'blog-outline'), false);
+  let looked = 0;
+  assert.equal(await checkGeneratedComponentContract(eleventy, 'blog-outline', { getFile: async () => { looked++; return null; } }), null);
+  assert.equal(looked, 0, 'no repo read is made for a template site');
+  for (const filename of ['page.tsx', 'page.jsx', 'page.ts', 'page.js']) assert.equal(isDirectoryRouted({ url_file_map: { newContentTargets: { 'blog-outline': { filename } } } }, 'blog-outline'), true, filename);
+  assert.equal(isDirectoryRouted({ url_file_map: { siteRoot: { newContentTargets: { 'blog-outline': { filename: 'page.tsx' } } } } }, 'blog-outline'), true);
+  assert.equal(isDirectoryRouted({ url_file_map: { newContentTargets: { 'blog-outline': { dir: 'src/blog', extension: '.md' } } } }, 'blog-outline'), false);
+});

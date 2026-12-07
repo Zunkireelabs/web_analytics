@@ -1,6 +1,7 @@
 import { getSiteById } from '../store/read.js';
 import { getFileContent, defaultBranchName } from '../github/client.js';
 import { searchImage, buildImageQueries, configured as imagesConfigured } from './lib/pexels-client.js';
+import { searchImageAllowingReuse } from './lib/blog-image-reuse.js';
 import { extractTitle, hasImageField } from './lib/blog-frontmatter.js';
 import { usedPhotoIds } from './lib/blog-image-usage.js';
 import { imageQueryContextFor, IMAGE_CANDIDATE_POOL } from './lib/blog-image-query.js';
@@ -84,7 +85,9 @@ export async function generate({ siteId, params }) {
   // MIN_RELEVANCE_SCORE fell through to an AI stock photo, and every such
   // post on every tenant converged on the same handful of images.
   const { topic, fallback } = await imageQueryContextFor(site);
-  const image = await searchImage(buildImageQueries({ title, topic, fallback }), {
+  // A site other than Chayce may reuse a photo it already used when no NEW relevant one exists (lib/blog-image-reuse.js), but never when the job is to replace a
+  // DUPLICATE: reuse there would hand the post the same duplicate again.
+  const image = await (mode === 'duplicate' ? searchImage : (q, o) => searchImageAllowingReuse(q, { ...o, site }))(buildImageQueries({ title, topic, fallback }), {
     excludePhotoIds,
     // searchImage's default of 5 is enough for a one-off repair and far too
     // few for a batch: every already-used photo is skipped, so a run of N
