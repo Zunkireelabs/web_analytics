@@ -32,9 +32,14 @@ export function candidatePaths(name) {
   return ['tsx', 'jsx', 'ts', 'js'].flatMap((ext) => [`src/components/${name}.${ext}`, `components/${name}.${ext}`]);
 }
 
+// A Next.js App Router target names a CODE page file (filename: 'page.tsx'). A directory-per-post target of a template site also has a `filename`
+// (MOBILISE, Eleventy: filename 'index.njk'), but it is a template, not a component: reading any `filename` as Next.js sent every MOBILISE blog to
+// "no GeneratedBlogPost component in its repo" and blocked all of them before drafting (2026-12-07).
+const CODE_PAGE_FILE = /\.(tsx|jsx|ts|js)$/i;
+
 export function isDirectoryRouted(site, actionType) {
-  return Boolean(site?.url_file_map?.siteRoot?.newContentTargets?.[actionType]?.filename
-    || site?.url_file_map?.newContentTargets?.[actionType]?.filename);
+  return [site?.url_file_map?.siteRoot?.newContentTargets?.[actionType], site?.url_file_map?.newContentTargets?.[actionType]]
+    .some((target) => CODE_PAGE_FILE.test(String(target?.filename || '')));
 }
 
 export function missingPropMentions(source, props) {

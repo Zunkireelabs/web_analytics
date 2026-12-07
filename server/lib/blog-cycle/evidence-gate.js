@@ -38,6 +38,9 @@ export function collectEvidence({ gsc = {}, demand = null, signals = {}, clientR
   if (demand && demand.searchVolume != null && Number(demand.searchVolume) > 0) evidence.push({ kind: 'search-demand', searchVolume: Number(demand.searchVolume) });
   if (signals.competitor) evidence.push({ kind: 'competitor-gap' });
   if (signals.trend) evidence.push({ kind: 'trend' });
+  // A topic proposed from the client's own verified business profile (topic-research/profile-topics.js): a young project has no search history to cite, so the profile is the evidence.
+  // It still has to pass business relevance, duplicate, coverage and cannibalisation like every other topic.
+  if (signals.profile) evidence.push({ kind: 'business-profile' });
   const det = (signals.detectors || []).filter((d) => DATA_DETECTORS.has(d));
   if (det.length) evidence.push({ kind: 'detector', detectors: det });
   if (clientRequested) evidence.push({ kind: 'person-requested' });

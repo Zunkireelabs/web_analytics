@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { findEmptySections } from './empty-section-guard.js';
+import { findEmptySections, BYLINE_SECTION_HEADING } from './empty-section-guard.js';
 
 test('real sections/items produce no issues', () => {
   const content = {
@@ -62,4 +62,18 @@ test('a too-short body under a DIFFERENT focus is still flagged (exemption is fo
   const content = { focus: 'comparison-content', sections: [{ heading: 'A', body: 'Not much here.' }] };
   const issues = findEmptySections(content);
   assert.equal(issues.length, 1);
+});
+
+// Regression (2026-12-07): the blog's closing team byline ("By the Zennly Team", 4 words) failed this guard on every attempt, so no blog shipped for Chayce, Superrank, Zennly or MOBILISE.
+test('the blog\'s closing team byline section is not a too-short section, for any business name length', () => {
+  const real = { heading: 'A real section', body: 'A real paragraph with enough real words in it to count as prose.' };
+  for (const body of ['By the Zennly Team', 'By the Superrank Team', 'By the Chayceproperties Team', 'By the MOBILISE Team']) {
+    assert.deepEqual(findEmptySections({ sections: [real, { heading: BYLINE_SECTION_HEADING, body }] }), [], body);
+  }
+});
+
+test('the byline exemption is only the length check: an empty or N/A byline, and a short body under any other heading, are still flagged', () => {
+  assert.equal(findEmptySections({ sections: [{ heading: BYLINE_SECTION_HEADING, body: '' }] }).length, 1);
+  assert.equal(findEmptySections({ sections: [{ heading: BYLINE_SECTION_HEADING, body: 'N/A' }] }).length, 1);
+  assert.equal(findEmptySections({ sections: [{ heading: 'Pricing', body: 'By the Zennly Team' }] }).length, 1);
 });

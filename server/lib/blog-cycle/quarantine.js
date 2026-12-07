@@ -11,7 +11,7 @@ export async function quarantineArticle(siteId, { topic, content, issues = [], a
   const keep = text.length <= MAX_CONTENT_CHARS ? content : { truncated: true, title: content?.title ?? null, chars: text.length, sections: (content?.sections || []).slice(0, 3) };
   return recordTopicDecision(siteId, {
     topic, decision: 'deferred', origin: 'quarantine',
-    gates: issues.map((i) => ({ gate: i.patternId || 'issue', ok: false, detail: i.detail || '', blocking: i.blocking !== false })),
+    gates: issues.map((i) => ({ gate: i.patternId || 'issue', ok: false, detail: i.detail || [i.path, i.snippet].filter(Boolean).join(' '), blocking: i.blocking !== false })),
     evidence: { quarantined: true, reason: reason || 'failed article validation after repair attempts', attempts, content: keep },
     enforced: true, recommendationId,
   }, opts);
