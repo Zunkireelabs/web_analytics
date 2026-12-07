@@ -137,6 +137,7 @@ function findPageDataObjectRange(content) {
 // "Related guides" section: the template's own renderer, no template change, nothing hand-written touched. It goes before the post's closing "Sources" section when
 // there is one (references stay last), at the end of `sections` otherwise, and re-applying replaces it in place.
 const LINKS_SECTION_HEADING = 'Related guides';
+const ALLOW_LINK_LIST_SECTION = false; // a bulleted list is never written; see computeLinksChange
 const LINKS_KEYS = { question: 'heading', answer: 'body' };
 // Its own marker name, so it can never be mistaken for (or replaced by) the FAQ adapter's managed region on a page that has both.
 const LINKS_MARKERS = { start: '/* SEOAI:INTERNALLINKS:START */', end: '/* SEOAI:INTERNALLINKS:END */' };
@@ -172,6 +173,50 @@ export function buildRelatedGuidesBody(suggestions, fileContent) {
   return lines.length ? { ok: true, body: lines.join('\n'), count: lines.length } : { ok: false };
 }
 
+// ---- INTERNAL LINKS as the template's own related cards --------------------------------------------------------------------------------------------------------------
+// A template whose own source accepts a `relatedSlugs` list (Admizz GeneratedBlogPost, SRANK-49) draws those posts as cards in its existing Related Articles block. That is the ONLY
+// way links are written into a data object: never a bulleted list. Whether a template takes it is a fact about the template, read from its source, never assumed.
+const RELATED_FIELD = 'relatedSlugs';
+
+/** Pure. The post slug a suggested link points at: the last path segment of a same-site URL (absolute on the site's own domain, or relative). null for anything else. */
+export function slugOfTarget(url, domain) {
+  const u = clean(url);
+  if (!u) return null;
+  let path = u;
+  if (/^https?:\/\//i.test(u)) {
+    try { const x = new URL(u); if (domain && x.hostname.replace(/^www\./, '') !== String(domain).replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '')) return null; path = x.pathname; } catch { return null; }
+  } else if (!u.startsWith('/')) return null;
+  const parts = path.split(/[?#]/)[0].split('/').filter(Boolean);
+  return parts.length === 1 && /^[a-z0-9][a-z0-9-]*$/i.test(parts[0]) ? parts[0] : null;
+}
+
+/** Pure. The source path of the template component the page's root call imports through "@/", or null. */
+export function templateImportPath(pageContent) {
+  const call = /return\s*\(?\s*<\s*([A-Z][A-Za-z0-9]*)\b/.exec(pageContent || '');
+  if (!call) return null;
+  const imp = new RegExp(`import\\s+${call[1]}\\s+from\\s+["']@/([^"']+)["']`).exec(pageContent);
+  return imp ? `src/${imp[1]}.tsx` : null;
+}
+
+/** Pure. Adds the slugs to the data object's `relatedSlugs` (creating the field after "slug" when absent), keeping the ones already there. null when nothing new. */
+export function withRelatedSlugs(content, objRange, slugs) {
+  const body = content.slice(objRange.start, objRange.end);
+  const have = /["']?relatedSlugs["']?\s*:\s*\[([^\]]*)\]/.exec(body);
+  const existing = have ? [...have[1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1]) : [];
+  const merged = [...new Set([...existing, ...slugs])];
+  if (merged.length === existing.length) return null;
+  const literal = `"${RELATED_FIELD}": [${merged.map((x) => `"${x}"`).join(', ')}]`;
+  let nextBody;
+  if (have) nextBody = body.replace(have[0], literal);
+  else {
+    const slugLine = /(\n[ \t]*["']?slug["']?\s*:\s*[^\n]*,)/.exec(body);
+    if (!slugLine) return null;
+    const indent = /\n([ \t]*)/.exec(slugLine[1])[1];
+    nextBody = body.replace(slugLine[1], `${slugLine[1]}\n${indent}${literal},`);
+  }
+  return content.slice(0, objRange.start) + nextBody + content.slice(objRange.end);
+}
+
 async function computeLinksChange(site, draft, fetchFile, beforeRef) {
   const page = draft.content?.page || draft.input?.page;
   if (!page) return { ok: false, reason: 'draft-not-ready', error: 'Draft has no page URL' };
@@ -183,6 +228,23 @@ async function computeLinksChange(site, draft, fetchFile, beforeRef) {
   if (!objRange) return { ok: false, reason: 'no-insertion-marker', error: `${filePath}: ${objError}` };
   const sections = findArrayFieldRange(file.content, objRange, 'sections');
   if (!sections) return { ok: false, reason: 'no-insertion-marker', error: `${filePath}'s data object has no "sections" array for the related-guides section to be written into.` };
+  // NEVER a bulleted "Related guides" list (Admizz, 2026-12-07: bare Markdown bullets in posts whose template draws its own Related Articles cards and whose own rule is that nothing adds
+  // design to the page). If the page's template accepts `relatedSlugs`, the links go there and the template draws them as cards. If it does not, this is an ANSWER ("already linked"),
+  // not a draft: it closes the recommendation instead of shipping a list that does not match the site.
+  if (!ALLOW_LINK_LIST_SECTION) {
+    const tplPath = templateImportPath(file.content);
+    const tpl = tplPath ? await fetchFile(site, tplPath, beforeRef).catch(() => null) : null;
+    if (!tpl?.content || !new RegExp(`\\b${RELATED_FIELD}\\b`).test(tpl.content)) {
+      return { ok: false, reason: 'already-linked', error: 'This page\'s template shows related-article cards of its own and takes no hand-picked links, so a plain list of links is not added.' };
+    }
+    const slugs = (draft.content?.suggestions || []).map((sg) => slugOfTarget(sg?.targetUrl, site.website_domain)).filter(Boolean);
+    const newContent = slugs.length ? withRelatedSlugs(file.content, objRange, slugs) : null;
+    if (!newContent) return { ok: false, reason: 'already-linked', error: 'This page already links to every suggested target, so nothing was added.' };
+    return {
+      ok: true, filePath, oldContent: file.content, newContent,
+      changedRegions: [{ field: RELATED_FIELD, markerName: 'AI-managed', before: '(related cards)', after: `${slugs.length} post(s) shown as related cards` }],
+    };
+  }
   const built = buildRelatedGuidesBody(draft.content?.suggestions, file.content.replace(/\/\* SEOAI:INTERNALLINKS:START \*\/[\s\S]*?\/\* SEOAI:INTERNALLINKS:END \*\//, ''));
   if (!built.ok) return { ok: false, reason: 'already-linked', error: 'This page already links to every suggested target, so nothing was added.' };
   const range = linksSectionRange(file.content, sections);

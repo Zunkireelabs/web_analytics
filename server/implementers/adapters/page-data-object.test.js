@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeChange, __testables } from './page-data-object.js';
+import { computeChange, slugOfTarget, withRelatedSlugs, templateImportPath, __testables } from './page-data-object.js';
 
 const { findPageDataObjectRange, findExportedItemsArray, readDataFileConfig, targetFilePath } = __testables;
 
@@ -383,38 +383,53 @@ describe('page-data-object: internal links', () => {
     assert.equal(buildRelatedGuidesBody([{ targetUrl: '/a', anchorText: 'A [x]' }], '').body, '- [A x](/a)', 'brackets in an anchor cannot break the link');
   });
 
-  test('the section lands BEFORE the closing Sources section, as one managed object, and the result is still a valid data object', async () => {
+  test('never writes a bulleted "Related guides" list: the template draws its own related-article cards, so the answer is "already linked"', async () => {
     const r = await computeChange(SITE, draft(SUGG), fetcher(POST_FIXTURE), 'main');
-    assert.equal(r.ok, true, r.error);
-    const out = r.newContent;
-    const iRel = out.indexOf('"Related guides"'); const iSrc = out.indexOf('"heading": "Sources"');
-    assert.ok(iRel > out.indexOf('What is the NOC?') && iRel < iSrc, 'after the hand-written section, before Sources');
-    assert.ok(out.includes('/* SEOAI:INTERNALLINKS:START */') && !/SEOAI:FAQ/.test(out.slice(0, out.indexOf('"faqItems"'))), 'its own marker name, never the FAQ one');
-    assert.match(out, /\{ heading: "Related guides", body: "- \[studying in Australia\]\(\/study-in-australia\)\\n- \[IELTS preparation\]\(https:\/\/admizzeducation\.com\/ielts-preparation\)" \},/);
-    // the hand-written sections, the Sources section and faqItems are byte-for-byte what they were
-    for (const keep of ['"heading": "What is the NOC?"', '"body": "- [Ministry portal](https://noc.moest.gov.np)"', '{ "question": "Is it online?", "answer": "Yes." }']) assert.ok(out.includes(keep), keep);
-    // no hole in the array (a doubled comma would make an undefined element the template would crash on)
-    const sectionsBlock = out.slice(out.indexOf('"sections": ['), out.indexOf('"faqItems"'));
-    assert.ok(!/,\s*,/.test(sectionsBlock.replace(/\/\*[\s\S]*?\*\//g, '')), 'no doubled comma');
-    const objectSource = out.slice(out.indexOf('const post = ') + 13, out.indexOf('};') + 1);
-    const evaluated = new Function(`return (${objectSource})`)();
-    assert.deepEqual(evaluated.sections.map((s) => s.heading), ['What is the NOC?', 'Related guides', 'Sources']);
+    assert.equal(r.ok, false);
+    assert.equal(r.reason, 'already-linked');
+    assert.match(r.error, /related-article cards/);
+    assert.equal(r.newContent, undefined, 'nothing is written to the file');
+    // the same for a post with no Sources section
+    assert.equal((await computeChange(SITE, draft(SUGG), fetcher(NOSRC_FIXTURE), 'main')).reason, 'already-linked');
   });
 
-  test('without a Sources section the managed section goes at the end of `sections`', async () => {
-    const r = await computeChange(SITE, draft(SUGG), fetcher(NOSRC_FIXTURE), 'main');
-    assert.equal(r.ok, true, r.error);
-    const objectSource = r.newContent.slice(r.newContent.indexOf('const post = ') + 13, r.newContent.indexOf('};') + 1);
-    assert.deepEqual(new Function(`return (${objectSource})`)().sections.map((s) => s.heading), ['What is the NOC?', 'Related guides']);
-  });
+  describe('hand-picked links through the template\'s own related cards (relatedSlugs)', () => {
+    const WITH_SLUG = POST_FIXTURE.replace('"title": "NOC for Study Abroad",', '"title": "NOC for Study Abroad",\n  "slug": "how-to-get-your-noc",');
+    const TEMPLATE = 'export interface P { relatedSlugs?: string[] | null }';
+    const byPath = (page, tpl) => async (site, path) => (path === 'src/components/GeneratedBlogPost.tsx' ? (tpl == null ? null : { content: tpl }) : { content: page, sha: 'x' });
+    const LINKS = [{ targetUrl: 'https://admizzeducation.com/5-benefits-of-studying-in-uae', anchorText: 'UAE' }, { targetUrl: '/study-in-australia', anchorText: 'Australia' }, { targetUrl: 'https://other.example/x', anchorText: 'elsewhere' }];
 
-  test('applying again REPLACES the managed section in place (idempotent), never stacks a second one', async () => {
-    const first = await computeChange(SITE, draft(SUGG), fetcher(POST_FIXTURE), 'main');
-    const second = await computeChange(SITE, draft([{ targetUrl: '/study-in-uk', anchorText: 'studying in the UK' }]), fetcher(first.newContent), 'main');
-    assert.equal(second.ok, true, second.error);
-    assert.equal((second.newContent.match(/Related guides/g) || []).length, 1);
-    assert.equal((second.newContent.match(/SEOAI:INTERNALLINKS:START/g) || []).length, 1);
-    assert.ok(second.newContent.includes('study-in-uk') && !second.newContent.includes('ielts-preparation'));
+    test('slugOfTarget: a same-site single-segment link is a slug; other sites, nested paths and junk are not', () => {
+      assert.equal(slugOfTarget('https://admizzeducation.com/5-benefits-of-studying-in-uae', 'admizzeducation.com'), '5-benefits-of-studying-in-uae');
+      assert.equal(slugOfTarget('/study-in-australia', 'admizzeducation.com'), 'study-in-australia');
+      assert.equal(slugOfTarget('https://www.admizzeducation.com/a-post/?x=1', 'https://admizzeducation.com'), 'a-post');
+      assert.equal(slugOfTarget('https://other.example/x', 'admizzeducation.com'), null);
+      assert.equal(slugOfTarget('/a/b', 'admizzeducation.com'), null);
+      assert.equal(slugOfTarget('javascript:x', 'admizzeducation.com'), null);
+    });
+
+    test('templateImportPath follows the page\'s root call to the component file', () => {
+      assert.equal(templateImportPath(POST_FIXTURE), 'src/components/GeneratedBlogPost.tsx');
+      assert.equal(templateImportPath('export default function P() { return <div/>; }'), null);
+    });
+
+    test('a template that takes relatedSlugs gets the slugs (same-site targets only), written once, and no list', async () => {
+      const r = await computeChange({ ...SITE, website_domain: 'admizzeducation.com' }, draft(LINKS), byPath(WITH_SLUG, TEMPLATE), 'main');
+      assert.equal(r.ok, true, r.error);
+      assert.match(r.newContent, /"relatedSlugs": \["5-benefits-of-studying-in-uae", "study-in-australia"\],/);
+      assert.ok(!/Related guides|SEOAI:INTERNALLINKS/.test(r.newContent), 'never a list or a marker block');
+      const again = await computeChange({ ...SITE, website_domain: 'admizzeducation.com' }, draft(LINKS), byPath(r.newContent, TEMPLATE), 'main');
+      assert.equal(again.reason, 'already-linked', 'idempotent: the same links are not added twice');
+    });
+
+    test('new slugs are merged into an existing relatedSlugs, and a template without the prop (or none found) refuses', async () => {
+      const first = await computeChange({ ...SITE, website_domain: 'admizzeducation.com' }, draft([LINKS[0]]), byPath(WITH_SLUG, TEMPLATE), 'main');
+      const second = await computeChange({ ...SITE, website_domain: 'admizzeducation.com' }, draft([LINKS[1]]), byPath(first.newContent, TEMPLATE), 'main');
+      assert.match(second.newContent, /"relatedSlugs": \["5-benefits-of-studying-in-uae", "study-in-australia"\]/);
+      assert.equal((second.newContent.match(/relatedSlugs/g) || []).length, 1);
+      assert.equal((await computeChange({ ...SITE, website_domain: 'admizzeducation.com' }, draft(LINKS), byPath(WITH_SLUG, 'export const x = 1;'), 'main')).reason, 'already-linked');
+      assert.equal((await computeChange({ ...SITE, website_domain: 'admizzeducation.com' }, draft(LINKS), byPath(WITH_SLUG, null), 'main')).reason, 'already-linked');
+    });
   });
 
   test('when every suggested target is already linked it says so (counted as done), and a file with no `sections` array is refused honestly', async () => {

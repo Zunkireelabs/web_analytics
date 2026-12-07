@@ -2,7 +2,7 @@ import { getSiteById } from '../store/read.js';
 import { getRepoTree, getFileContent, defaultBranchName } from '../github/client.js';
 import { configured as imagesConfigured, pexelsPhotoIdFromUrl } from '../generators/lib/pexels-client.js';
 import {
-  extractTitle, extractImageUrl, hasImageField, listPostPaths,
+  extractTitle, extractImageUrl, hasImageField, hasOwnCoverBlock, listPostPaths,
 } from '../generators/lib/blog-frontmatter.js';
 import { featuredImageWanted, extractCategory } from '../generators/lib/blog-image-policy.js';
 import { makeFinding } from './lib/findings.js';
@@ -67,6 +67,7 @@ async function defaultFindPostsNeedingImage(site, target) {
     if (!raw) continue;
     const title = extractTitle(raw);
     if (!title) continue;
+    if (hasOwnCoverBlock(raw)) continue; // its designed cover is its image: never "missing", "broken" or "duplicate"
     if (!hasImageField(raw)) {
       // A site restricted to Insights-only images wants its other posts to stay
       // image-less (the blog's gradient card) — not a defect to repair.

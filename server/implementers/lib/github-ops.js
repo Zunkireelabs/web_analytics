@@ -11,6 +11,7 @@ import { todayInTz } from '../../util/dates.js';
 import * as batchStaging from '../../store/batch-staging.js';
 import { validateRenderingBatch } from './rendering-gate.js';
 import { validateWriteScope } from './write-scope-gate.js';
+import { validateReferencedAssets } from './referenced-asset-gate.js';
 import { validateSectionPreservation } from './section-preservation-gate.js';
 import { actionScopeFor } from './action-scope.js';
 import { findMarkerCorruption, findDuplicateFrontMatterKeys } from './marker-merge.js';
@@ -453,6 +454,14 @@ export async function pushDraftBranch(site, draft, files, target) {
 
   const renderGate = await validateRenderingBatch(site, files);
   if (!renderGate.ok) return renderGate;
+
+  // A page must not be pushed pointing at a local image that is nowhere (zunkireelabs-web, 2026-12-07: two posts with no cover file). Checked against the branch the files land on,
+  // plus this run's staged-but-uncommitted batch files, so a cover committed earlier the same day still counts.
+  const assetGate = await validateReferencedAssets(site, files, {
+    ref: target?.exists ? target.branchName : baseBranch(site),
+    pending: Array.from(activeBatches.get(target?.branchName)?.files?.keys?.() || []),
+  });
+  if (!assetGate.ok) return assetGate;
 
   // A file whose front matter repeats a key does not build (superrank-web PR #15, "duplicated mapping key"). Refused here, before anything is written,
   // for the same reason as the gates around it: this is the one function every implementer funnels through.

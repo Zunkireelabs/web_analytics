@@ -1,7 +1,7 @@
 import { getFileContent } from '../../github/client.js';
 import { baseBranch, pushDraftBranch } from './github-ops.js';
 import { detectConflictMarkers } from './conflict-marker-check.js';
-import { hasImageField, insertFrontMatterFields } from '../../generators/lib/blog-frontmatter.js';
+import { hasImageField, hasOwnCoverBlock, insertFrontMatterFields } from '../../generators/lib/blog-frontmatter.js';
 
 // The generator already knows the EXACT file (from the repo-tree scan the
 // detector did — agents/blog-image.js), so this splices by filePath
@@ -27,6 +27,10 @@ export async function computeBlogImageMerge(site, draft, beforeRef = baseBranch(
   const conflict = detectConflictMarkers(file.content);
   if (conflict) return conflict;
 
+  // Re-checked here as well as when detected: a draft made before this rule, or from an older detector, must not put a stock photo on a post that has its own cover.
+  if (hasOwnCoverBlock(file.content)) {
+    return { ok: false, reason: 'already-has-image', error: `${filePath} has its own designed cover, so no stock photo is added.` };
+  }
   const mode = draft.content?.mode || 'missing';
   const hasImage = hasImageField(file.content);
   if (mode === 'missing' && hasImage) {

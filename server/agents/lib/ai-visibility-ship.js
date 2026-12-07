@@ -1,3 +1,5 @@
+import { buildBoard } from './ai-visibility-board.js';
+
 // Turns one missing prompt into the same blog-outline draft the ai-recommendation agent's
 // "Cover this topic" finding asks for. Shared by the page's "Ship now" button and the daily
 // run (job.js runAiVisibilityShipForAllSites) so both do exactly the same thing.
@@ -21,4 +23,13 @@ export async function shipPromptDraft(siteId, prompt, { findDraftByTopic, setPro
     await setPromptShipError(siteId, prompt.id, err.message).catch(() => {});
     return { ok: false, error: err.message };
   }
+}
+
+// THE AUTOMATIC PART (owner, 2026-12-07: "this to be automatically drafted"). Until now a missing prompt was only ever drafted when a person ticked it on the AI visibility
+// page, so a client nobody opened it for never got a draft. The daily run now queues the most worth-covering prompts itself: the ones no AI engine names the company for,
+// those with the most competitors named first (the board's own order), skipping anything already queued or drafted. A small number per run, so one site cannot flood
+// Action Center; the draft is the same blog-outline draft the button makes and goes through the same gates and approval rules.
+export function pickMissingPrompts({ prompts, runs }, limit = 3) {
+  const board = buildBoard({ prompts: prompts || [], runs: runs || [], pages: [] });
+  return board.missing.filter((row) => !row.ship).slice(0, Math.max(0, limit)).map((row) => row.id);
 }

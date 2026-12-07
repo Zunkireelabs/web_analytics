@@ -1383,11 +1383,26 @@ export async function runAiVisibilityShipForAllSites({
     return shipPromptDraft(siteId, prompt, store);
   },
   perSiteLimit = 5,
+  // Queues the most worth-covering missing prompts itself (see pickMissingPrompts), so drafting does not wait for someone to tick them. Stops while a site already has
+  // maxOpenBlogDrafts blog drafts waiting for a person.
+  autoQueue = async (siteId, limit, maxOpen) => {
+    const store = await import('./store/ai-recommendation.js');
+    if (await store.countOpenBlogDrafts(siteId) >= maxOpen) return 0;
+    const { pickMissingPrompts } = await import('./agents/lib/ai-visibility-ship.js');
+    const ids = pickMissingPrompts(await store.listPromptsWithRuns(siteId), limit);
+    return (await store.requestPromptShip(siteId, ids)).length;
+  },
+  autoQueueLimit = Number(process.env.AI_VISIBILITY_AUTO_QUEUE_PER_RUN ?? 3),
+  maxOpenBlogDrafts = Number(process.env.AI_VISIBILITY_MAX_OPEN_BLOG_DRAFTS ?? 8),
 } = {}) {
   const sites = await listAllSites();
-  const totals = { sites: 0, drafted: 0, failed: 0 };
+  const totals = { sites: 0, drafted: 0, failed: 0, queued: 0 };
   for (const site of sites) {
     try {
+      if (autoQueueLimit > 0) {
+        const queued = await autoQueue(site.id, autoQueueLimit, maxOpenBlogDrafts).catch((err) => { console.error(`[job] ai-visibility auto-queue failed for site ${site.id}:`, err.message); return 0; });
+        totals.queued += queued;
+      }
       const awaiting = await listAwaiting(site.id, perSiteLimit);
       if (!awaiting.length) continue;
       totals.sites++;

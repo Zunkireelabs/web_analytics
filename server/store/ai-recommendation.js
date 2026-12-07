@@ -254,3 +254,13 @@ export async function countActiveCustomPrompts(siteId) {
   );
   return rows[0].n;
 }
+
+// Blog drafts a person has not dealt with yet (not shipped, not abandoned). The daily run stops queueing new AI-visibility prompts once this many are waiting,
+// so automatic drafting never buries the approval queue.
+export async function countOpenBlogDrafts(siteId) {
+  const { rows } = await query(
+    `SELECT count(*)::int AS n FROM drafts WHERE site_id = $1 AND action_type = 'blog-outline' AND status IN ('draft', 'edited', 'approved')`,
+    [siteId]
+  );
+  return rows[0]?.n || 0;
+}

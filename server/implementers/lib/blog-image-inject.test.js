@@ -46,6 +46,15 @@ describe('computeBlogImageMerge', () => {
     assert.match(merged.newContent, /Body\./, 'body text preserved');
   });
 
+  test('never puts a stock photo on a post that has its own designed cover block (Superrank)', async () => {
+    fileFixture = '---\ntitle: "A Real Post"\ncover:\n  kicker: "Guide"\n  heading: "A real post"\n---\n\nBody.';
+    for (const mode of ['missing', 'broken', 'duplicate']) {
+      const merged = await computeBlogImageMerge(SITE, draftWith({ ...FULL_CONTENT, mode }));
+      assert.equal(merged.ok, false, mode);
+      assert.equal(merged.reason, 'already-has-image');
+    }
+  });
+
   test('refuses when the draft has no filePath at all', async () => {
     const merged = await computeBlogImageMerge(SITE, draftWith({ imageUrl: 'x' }));
     assert.equal(merged.ok, false);
