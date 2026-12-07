@@ -61,7 +61,7 @@ export function checkGuards({ site, proposalName, engineDeployed }) {
   if (site === 8864 && !/^chayce-8864-/.test(proposalName)) return 'this proposal does not belong to site 8864';
   if (site === 8871 && !/^superrank-8871-/.test(proposalName)) return 'site 8871 (Superrank) accepts only its own superrank-8871- proposals';
   if (site === 8872 && !/^zennly-8872-eleventy-source-map/.test(proposalName)) return 'site 8872 (Zennly) accepts only the zennly-8872-eleventy-source-map proposal';
-  if (site === 8874 && !/^mobilise-8874-(section-order-off|blog-target)/.test(proposalName)) return 'site 8874 accepts only the mobilise-8874-section-order-off and mobilise-8874-blog-target proposals';
+  if (site === 8874 && !/^mobilise-8874-(section-order-off|blog-target|banned-words)/.test(proposalName)) return 'site 8874 accepts only the mobilise-8874-section-order-off and mobilise-8874-blog-target proposals (and mobilise-8874-banned-words, the client\'s banned words)';
   return null;
 }
 

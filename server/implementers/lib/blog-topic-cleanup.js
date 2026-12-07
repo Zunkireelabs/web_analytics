@@ -74,6 +74,9 @@ export function planCleanup({ site, dir = 'src/blog', posts, listings, exists = 
   const removedSet = new Set(report.removed);
   for (const p of keptPosts) {
     if (removedSet.has(p.slug)) continue;
+    // A post that is live on the default branch is the client's own, hand-made post: neither removed nor given a new cover here (owner, 2026-12-01: leave the 3 older MOBILISE
+    // posts and their photos alone). Only stage-only posts get the gradient.
+    if (p.onDefaultBranch) continue;
     const src = postImageSrc(p.raw);
     if (!src || /\.svg$/i.test(src)) continue; // already a generated cover (or no image slot to fill)
     const cover = buildGradientCover(site, { slug: p.slug });

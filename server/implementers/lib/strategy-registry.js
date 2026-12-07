@@ -83,7 +83,7 @@ export async function getOrDetectStrategy(site, filePath, fileContent, opts = {}
     if (templateRow) {
       const trusted = detectWithTrustedContainer(fileContent, filePath, templateRow.file_kind, templateRow.container_description, opts);
       if (trusted.ok) {
-        await upsertRow(site.id, filePath, templateIdentity, trusted);
+        if (opts.persist !== false) await upsertRow(site.id, filePath, templateIdentity, trusted);
         return { ...trusted, source: 'template-identity' };
       }
       // The trusted container genuinely isn't present on this file — this
@@ -108,13 +108,13 @@ export async function getOrDetectStrategy(site, filePath, fileContent, opts = {}
     if (fresh.ok) {
       // Signature drift — template was redesigned since this row was
       // learned. Re-learn automatically, no manual cache-busting step.
-      await upsertRow(site.id, filePath, templateIdentity, fresh);
+      if (opts.persist !== false) await upsertRow(site.id, filePath, templateIdentity, fresh);
       return { ...fresh, source: 'fresh' };
     }
     return fresh; // detection now fails outright — report honestly, leave the stale row for now (nothing else references file_path incorrectly since it's keyed by this exact file)
   }
 
   const fresh = detectInsertionPoint(fileContent, filePath, opts);
-  if (fresh.ok) await upsertRow(site.id, filePath, templateIdentity, fresh);
+  if (fresh.ok && opts.persist !== false) await upsertRow(site.id, filePath, templateIdentity, fresh);
   return { ...fresh, source: 'fresh' };
 }

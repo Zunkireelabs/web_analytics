@@ -79,6 +79,8 @@ const TIER_BY_GENERATOR = {
   // ── 3. Search-backed expansion ──────────────────────────────────────────
   'expand-content': SEVERITY_TIER.EXPANSION,
   'qa-content': SEVERITY_TIER.EXPANSION,
+  table: SEVERITY_TIER.EXPANSION,
+  cta: SEVERITY_TIER.EXPANSION,
 
   // ── 4. Net-new content ──────────────────────────────────────────────────
   'blog-outline': SEVERITY_TIER.CONTENT,

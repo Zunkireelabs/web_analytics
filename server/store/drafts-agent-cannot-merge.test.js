@@ -10,16 +10,13 @@ import assert from 'node:assert/strict';
 import { query, pool } from '../db.js';
 import { recordAgentReviewState, markDraftImplemented, recordPrState } from './drafts.js';
 import { AGENT_REVIEW_STATE } from '../implementers/lib/pr-self-review.js';
+import { createThrowawaySite, dropThrowawaySite } from '../test-support/throwaway-site.js';
 
 let site;
 let draft;
 
 before(async () => {
-  const s = await query(
-    `INSERT INTO sites (name, gsc_property, ga4_property_id)
-     VALUES ('Agent Merge Guard Site', 'sc-domain:agent-merge-guard.example', 'test-ga4-amg') RETURNING *`
-  );
-  site = s.rows[0];
+  site = await createThrowawaySite(query, { name: 'Agent Merge Guard Site', gsc_property: 'sc-domain:agent-merge-guard.example', ga4_property_id: 'test-ga4-amg' });
   const d = await query(
     `INSERT INTO drafts (site_id, action_type, status, input, content, branch_name, pr_number, pr_url, pr_state)
      VALUES ($1, 'meta-title', 'pr_opened', '{}'::jsonb, '{}'::jsonb, 'action-center/batch-x', 4242, 'https://github.com/x/y/pull/4242', 'open')
@@ -30,8 +27,7 @@ before(async () => {
 });
 
 after(async () => {
-  await query('DELETE FROM drafts WHERE site_id = $1', [site.id]);
-  await query('DELETE FROM sites WHERE id = $1', [site.id]);
+  await dropThrowawaySite(query, site);
   await pool.end();
 });
 

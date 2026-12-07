@@ -39,13 +39,11 @@
 
 export function attributionNote(site) {
   if (site?.client_number === 1) return ''; // Zunkireelabs's own site doesn't credit itself
+  // Owner, 2026-12-01: another client's site and content must not show Zunkireelabs at all. The post speaks as THAT client's own team ("the Zennly team", "the MOBILISE team"),
+  // never as, or about, the agency. (This used to invite a "Website by Zunkireelabs" mention; the quality gate now rejects any such mention: agency-mention.)
   return (
-    'This client\'s own growth is the primary goal of this post — write for THEIR readers first. ' +
-    'Zunkireelabs built and operates this site; where it is truthful and genuinely relevant, you MAY ' +
-    'work in a subtle, natural mention or attribution (e.g. "Website by Zunkireelabs") — only when the ' +
-    'topic actually touches web development, SEO, AI, software, CRM, booking systems, or digital growth. ' +
-    'Never force this in, never invent a Zunkireelabs claim or result, and never let it crowd out the ' +
-    'client\'s own topic. '
+    'This client\'s own growth is the primary goal of this post: write for THEIR readers first, as the client\'s own team. ' +
+    'Never mention Zunkireelabs, Zunkiree Labs or the platform that produced this post, and never credit an agency. '
   );
 }
 
@@ -54,10 +52,10 @@ export function attributionNote(site) {
 // fixed sentence appended as its own section. Returns null (not '') when it
 // must not be drafted, matching authorByline()'s "no section at all" shape
 // for blog-outline.js to check with a plain truthiness test.
-export function agencyCreditLine(site) {
-  if (site?.client_number === 1) return null; // Zunkireelabs doesn't credit itself
-  if (site?.allow_agency_credit === false) return null;
-  return 'Website and content growth by [Zunkireelabs](https://zunkireelabs.com).';
+export function agencyCreditLine(_site) {
+  // Retired 2026-12-01 (owner): "Website and content growth by Zunkireelabs" was appended to every other client's blog (38 Admizz, 27 Chayce, 17 Superrank, 12 Zennly drafts, all 5
+  // MOBILISE topic drafts). Another client's content shows that client's own team instead (author-profile.js teamByline). Kept as a function returning null so callers need no change.
+  return null;
 }
 
 export function globalGrowthNote(site) {

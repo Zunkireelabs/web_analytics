@@ -1,5 +1,6 @@
 import { getRepoTree, getFileContent, searchCodeForString } from '../../github/client.js';
 import { baseBranch } from './github-ops.js';
+import { workerMode } from '../../lib/claude-worker-provider.js';
 import { resolveFile, resolveAdapter, resolveHostScope } from './url-file-map.js';
 import { updateSiteRepoConfig } from '../../db.js';
 import { matchPaginationRoute, parsePaginationFrontMatter } from './pagination-routes.js';
@@ -254,7 +255,7 @@ export async function sharedTargetVeto(site, pageUrl, candidateFile, { routes, f
 // it is already caching for its own gates, so this never re-discovers routes
 // once per page.
 export async function autoHealFileMapping(site, pageUrl, actionType, {
-  fetchTree = getRepoTree, fetchFile = getFileContent, searchCode = searchCodeForString, routes, permalinkIndex,
+  fetchTree = getRepoTree, fetchFile = getFileContent, searchCode = searchCodeForString, routes, permalinkIndex, workerResolve = null,
 } = {}) {
   if (!site.repo_owner || !site.repo_name) return null;
   if (resolveFile(site, pageUrl)) return null; // already resolvable, nothing to heal
@@ -335,6 +336,14 @@ export async function autoHealFileMapping(site, pageUrl, actionType, {
     }],
     ['permalink-search', () => findCandidateFileByCodeSearch(site, pageUrl, { searchCode })],
   ];
+  // LAST TIER: the Claude worker reads the candidate files and the live page and names the file (worker-file-resolver.js). Only with the worker on (or a test passing its own),
+  // and its choice must still carry the page's own heading/permalink AND pass sharedTargetVeto below, so it can never write a guess.
+  const workerTier = workerResolve || (workerMode() ? async () => {
+    const { resolveFileWithWorker } = await import('./worker-file-resolver.js');
+    const { fetchMainPage, normalizeUrl } = await import('../../free-audit/fetchPage.js');
+    return resolveFileWithWorker(site, pageUrl, { tree, fetchFile, branch, fetchLivePage: (u) => fetchMainPage(normalizeUrl(u)) });
+  } : null);
+  if (workerTier) tiers.push(['worker-inference', workerTier]);
 
   let resolvedFile = null;
   let resolvedTier = null;

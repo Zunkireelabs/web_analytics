@@ -60,7 +60,7 @@ export function classifyPageType(site, urlOrPath) {
 export const isGeneratedPage = (site, urlOrPath, opts) => GENERATED_PAGE_TYPES.includes(classifyPageType(site, urlOrPath, opts));
 
 // Actions that rewrite or add prose on an existing page. Wrong for a page whose body is produced by the application from data.
-export const CONTENT_EDIT_ACTIONS = Object.freeze(['faq', 'expand-content', 'qa-content', 'direct-answer', 'comparison-content', 'author-byline', 'internal-links']);
+export const CONTENT_EDIT_ACTIONS = Object.freeze(['faq', 'expand-content', 'qa-content', 'table', 'cta', 'direct-answer', 'comparison-content', 'author-byline', 'internal-links']);
 
 // Why an agent may not edit this page's content, or null when it may. Used as a blocked reason: the finding stays visible for a person.
 export function generatedPageBlockReason(site, urlOrPath, actionType) {

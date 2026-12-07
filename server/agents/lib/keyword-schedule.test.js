@@ -153,6 +153,8 @@ if (!skip) { try { await dbm.query('SELECT schedule_batch FROM keyword_gaps LIMI
 
 // The real planner looks keywords up on Google's results page (a paid, budgeted call), so every schedule test that is not ABOUT merging
 // hands it this stand-in. A test must never reach the real one from a developer machine that has DataForSEO credentials in .env.
+// A fixed ship Sunday (the anchor 2026-11-29 + 14 days): the schedule only ships on a calendar Sunday, so tests that expect a ship must not read the real clock.
+const SHIP_NOW = new Date('2026-12-13T09:00:00Z');
 const NO_MERGE = { serpMergeEnabled: () => false, planSerpMerges: async () => ({ merges: [] }) };
 
 describe('the schedule on a real database', { skip }, () => {
@@ -180,7 +182,7 @@ describe('the schedule on a real database', { skip }, () => {
     await addGap(site.id, 'my own keyword', 'user_request');
     const made = [];
     const create = async (siteId, gap) => { made.push(gap.topic); return { recommendationId: null }; };
-    const out = await runKeywordScheduleForSite(site.id, site, { deps: { createRecommendation: create, serpMerge: NO_MERGE } });
+    const out = await runKeywordScheduleForSite(site.id, site, { now: SHIP_NOW, deps: { createRecommendation: create, serpMerge: NO_MERGE } });
     assert.equal(out.phase, 'ship');
     assert.deepEqual([...made].sort(), ['found one', 'my own keyword'], 'a keyword the coverage check says is already covered is not shipped');
   });
@@ -191,14 +193,14 @@ describe('the schedule on a real database', { skip }, () => {
     for (let i = 0; i < 14; i++) await addGap(site.id, `kw ${String(i).padStart(2, '0')}`);
     const made = [];
     const create = async (siteId, gap) => { made.push(gap.topic); return { recommendationId: null }; };
-    const out = await runKeywordScheduleForSite(site.id, site, { deps: { createRecommendation: create, serpMerge: NO_MERGE } });
+    const out = await runKeywordScheduleForSite(site.id, site, { now: SHIP_NOW, deps: { createRecommendation: create, serpMerge: NO_MERGE } });
     assert.equal(out.phase, 'ship');
     assert.equal(made.length, 10, 'KEYWORD_CYCLE_MAX (10) ship, not half of everything');
     const { rows: [s] } = await dbm.query('SELECT keyword_cycle_count FROM sites WHERE id = $1', [site.id]);
     assert.equal(s.keyword_cycle_count, 1);
     const { rows } = await dbm.query(`SELECT count(*)::int AS n FROM keyword_gaps WHERE site_id = $1 AND schedule_batch = 2`, [site.id]);
     assert.equal(rows[0].n, 4, 'the other four are booked for the next cycle');
-    const again = await runKeywordScheduleForSite(site.id, { ...site, keyword_cycle_count: 1, keyword_cycle_last_at: new Date() }, { deps: { createRecommendation: create, serpMerge: NO_MERGE } });
+    const again = await runKeywordScheduleForSite(site.id, { ...site, keyword_cycle_count: 1, keyword_cycle_last_at: SHIP_NOW }, { now: SHIP_NOW, deps: { createRecommendation: create, serpMerge: NO_MERGE } });
     assert.equal(again.phase, 'wait', 'the next cycle is 15 days later, not tomorrow');
   });
 
@@ -234,7 +236,7 @@ describe('the schedule on a real database', { skip }, () => {
       // fold whichever keyword is shipped first into the other(s): ask for the first two ids to be folded
       let folded;
       const serpMerge = { serpMergeEnabled: () => true, planSerpMerges: async ({ keywords }) => { folded = keywords[0]; return { merges: [{ keywordId: folded.id, topic: folded.topic, intoId: keywords[1].id, intoTopic: keywords[1].topic, shared: 9, note: `Merged into "${keywords[1].topic}": 9 of 10 pages are the same` }] }; } };
-      const out = await runKeywordScheduleForSite(site.id, site, { deps: { createRecommendation: create, serpMerge } });
+      const out = await runKeywordScheduleForSite(site.id, site, { now: SHIP_NOW, deps: { createRecommendation: create, serpMerge } });
       assert.equal(out.merged, 1);
       assert.ok(!made.includes(folded.topic), 'the folded keyword was not queued');
       assert.equal(made.length, 3, 'all 4 qualify and ship (under the cap of 10); one of them was folded away');
@@ -251,7 +253,7 @@ describe('the schedule on a real database', { skip }, () => {
         for (const t of ['a one', 'b two', 'c three', 'd four']) await addGap(site.id, t);
         const made = [];
         const create = async (siteId, gap) => { made.push(gap.topic); return { recommendationId: null }; };
-        const out = await runKeywordScheduleForSite(site.id, site, { deps: { createRecommendation: create, serpMerge } });
+        const out = await runKeywordScheduleForSite(site.id, site, { now: SHIP_NOW, deps: { createRecommendation: create, serpMerge } });
         assert.equal(made.length, 4); assert.equal(out.merged, 0);
         const { rows } = await dbm.query(`SELECT count(*)::int AS n FROM keyword_gaps WHERE site_id = $1 AND status = 'dismissed'`, [site.id]);
         assert.equal(rows[0].n, 0);

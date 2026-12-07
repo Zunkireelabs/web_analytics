@@ -1,5 +1,10 @@
 import { renderRelatedGuides, standardRelatedGuides } from './related-guides-card.js';
 import { groupObservedClass } from '../../design-agent/lib/layout-groups.js';
+import { groundBlockInPage } from './page-design-match.js';
+import { nativeFaqTemplate } from './native-faq-exemplar.js';
+import { renderComponent } from '../../lib/design-protection/component-render.js';
+import { resolveComponent } from '../../lib/design-protection/standard-component.js';
+import { designNativeStrict } from '../../lib/design-protection/mode.js';
 import { projectComponentTemplate, projectExpandContentCard, pageUsesCardSections, cx, projectTable } from '../../design-agent/lib/design-profile.js';
 import { classifyPageType } from '../../design-agent/live-analysis/schema.js';
 import { isSectionScaleTextClass, isFixedHeightClass } from '../../lib/text-scale.js';
@@ -1538,11 +1543,103 @@ export function buildMergeValues(actionType, content, mode = 'visible', componen
   if (guardIssues.length) {
     return { ok: false, reason: 'output-guard', issues: guardIssues, error: `Output guard refused this draft before it reached the file: ${describeIssues(guardIssues)}.` };
   }
-  const { fresh: _fresh, ...rest } = built;
+  const { fresh, ...rest } = built;
+  // Ground the block in the page it lands on (page-design-match.js). Only with the page file in hand (apply/preview); the grounded classes are listed in `notes` so a person sees them.
+  const pageEvidence = options.pageHtml || options.fileContent; // the LIVE page when the caller has it (colours often live in the layout, not the page file)
+  if (pageEvidence && GROUNDED_ACTION_TYPES.has(actionType) && !(actionType === 'internal-links' && (componentTemplates.relatedGuidesCard || componentTemplates.relatedGuidesStandard))) {
+    const notes = [];
+    for (const [field, value] of Object.entries(rest.values || {})) {
+      if (typeof value !== 'string') continue;
+      const part = (fresh && typeof fresh[field] === 'string' && value.includes(fresh[field])) ? fresh[field] : value;
+      const g = groundBlockInPage(part, pageEvidence, { markerName: GROUNDED_MARKER[actionType] });
+      if (!g.changes.length) continue;
+      rest.values[field] = value.replace(part, () => g.html);
+      for (const c of g.changes) notes.push(`<${c.tag}> classes "${c.from}" replaced with the page's own "${c.to}".`);
+    }
+    if (notes.length) rest.notes = [...(rest.notes || []), ...[...new Set(notes)]];
+  }
   return rest;
 }
 
-function buildMergeValuesUnchecked(actionType, content, mode = 'visible', componentTemplates = {}, designProfile = null, { suppressSchema = false, page = null, fileContent = null } = {}) {
+// ---- Verified stored components (design_baselines.components): the site's OWN cards / related-links / prose section / table, taken from its live pages and
+// verified in a browser (lib/design-protection/component-*.js). Internal-links and expand-content render through them when they exist; they never invent markup.
+// Anything the stored component cannot carry faithfully (a bullet list, a link inside a paragraph, a missing image) returns { ok:false, reason }: the caller then
+// falls back to today's behaviour, or, in DESIGN_NATIVE_STRICT mode, stops and says why (mode.js).
+const NO_TOKENS = (what) => ({ ok: false, reason: 'no-reliable-tokens', error: `This site shows no ${what} of its own and its design baseline has no reliable measured typography to style the standard one from, so nothing was generated. A look is never invented.` });
+const hasText = (v) => typeof v === 'string' && v.trim().length > 0;
+
+/** Pure. Internal-links through the template's verified cards (title, description, image, link) or related-links (title, link). null = none stored. */
+export function storedRelatedLinks(suggestions, stored, heading = 'Related guides') {
+  const items = suggestions.map((sg) => ({ url: sg.targetUrl, title: sg.meta?.title || sg.anchorText, text: sg.meta?.description || null, image: sg.meta?.image || null }));
+  const tried = [];
+  if (stored?.cards?.wrapper) {
+    const r = renderComponent('cards', stored.cards, { heading, items });
+    if (r.ok) return { ok: true, html: r.html, kind: 'cards' };
+    tried.push(`cards: ${r.reason}`);
+  }
+  if (stored?.['related-links']?.wrapper) {
+    const r = renderComponent('related-links', stored['related-links'], { heading, items });
+    if (r.ok) return { ok: true, html: r.html, kind: 'related-links' };
+    tried.push(`related-links: ${r.reason}`);
+  }
+  return tried.length ? { ok: false, reason: tried.join('; ') } : null;
+}
+
+/** Pure. Internal-links through the platform's STANDARD cards (or plain related links when no item has a description), styled from this client's tokens. null when the tokens carry no look. */
+export function standardRelatedLinks(suggestions, tokens, heading = 'Related guides') {
+  const items = suggestions.map((sg) => ({ url: sg.targetUrl, title: sg.meta?.title || sg.anchorText, text: sg.meta?.description || null }));
+  const kind = items.every((i) => hasText(i.text)) ? 'cards' : 'related-links';
+  const c = resolveComponent(kind, null, tokens);
+  if (!c) return null;
+  const r = renderComponent(kind, c.rec, { heading, items });
+  return r.ok ? { ok: true, html: r.html, kind } : { ok: false, reason: `${kind}: ${r.reason}` };
+}
+
+/**
+ * Pure. A component that stands ALONE (a table, a CTA): the client's own verified one when it has one, else the universal one styled from its tokens. Neither needs a prose
+ * section or any other component beside it.
+ */
+export function standaloneComponent(kind, content, stored, tokens) {
+  const c = resolveComponent(kind, stored?.[kind], tokens);
+  if (!c) return NO_TOKENS(kind === 'cta' ? 'call-to-action' : kind);
+  const r = renderComponent(kind, c.rec, content);
+  if (!r.ok) return { ok: false, reason: 'component-unfillable', error: `The ${c.via === 'native' ? "site's verified" : 'standard'} ${kind} component could not be filled from this draft (${r.reason}).` };
+  return { ok: true, html: r.html, via: c.via };
+}
+
+/** Pure. Paragraph blocks of a draft body, as escaped inline HTML; null when the body holds anything a paragraph component cannot carry (lists, headings, quotes, tables, links). */
+export function plainParagraphs(body) {
+  const blocks = String(body || '').split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean);
+  if (!blocks.length) return null;
+  const rich = /^(#{1,6}\s|[-*+]\s|\d+[.)]\s|>|\||<)|\n\s*([-*+]|\d+[.)]|\|)\s?|\[[^\]]+\]\(/;
+  if (blocks.some((b) => rich.test(b))) return null;
+  return blocks.map((b) => markdownInline(escapeHtml(b.replace(/\n/g, ' ')), undefined));
+}
+
+/** Pure. Expand-content sections through the template's verified prose section (and table). null = nothing stored for it; { ok:false } = stored but cannot carry this draft. */
+export function storedExpandedSections(sections, stored, tokens = null, { standardSection = false } = {}) {
+  const sec = resolveComponent('content-section', stored?.['content-section'], standardSection ? tokens : null)?.rec; if (!sec?.wrapper) return null;
+  const out = [];
+  for (const s of sections) {
+    const paragraphsHtml = plainParagraphs(s.body);
+    if (!hasText(s.heading) || !paragraphsHtml) return { ok: false, reason: 'section body has lists, links or other markup a paragraph component cannot carry' };
+    const r = renderComponent('content-section', sec, { heading: s.heading, paragraphsHtml });
+    if (!r.ok) return { ok: false, reason: r.reason };
+    out.push(r.html);
+    if (Array.isArray(s.table) && s.table.length) {
+      const tbl = resolveComponent('table', stored?.table, tokens)?.rec; if (!tbl?.wrapper) return { ok: false, reason: 'the draft has a table and the template shows no verified table' };
+      const cols = Object.keys(s.table[0]); const t = renderComponent('table', tbl, { headers: cols.map(toTitleCase), rows: s.table.map((row) => cols.map((c) => String(row?.[c] ?? ''))) });
+      if (!t.ok) return { ok: false, reason: `table: ${t.reason}` };
+      out.push(t.html);
+    }
+  }
+  return { ok: true, html: out.join('\n') };
+}
+
+const GROUNDED_MARKER = { 'expand-content': 'EXPANDEDCONTENT', 'refresh-content': 'EXPANDEDCONTENT', faq: 'FAQ', 'qa-content': 'QACONTENT', 'internal-links': 'INTERNALLINKS' };
+const GROUNDED_ACTION_TYPES = new Set(Object.keys(GROUNDED_MARKER));
+
+function buildMergeValuesUnchecked(actionType, content, mode = 'visible', componentTemplates = {}, designProfile = null, { suppressSchema = false, page = null, fileContent = null, pageHtml = null, storedFaq = null, storedComponents = null, designTokens = null } = {}) {
   // Resolved per call rather than precomputed: only the branch that actually
   // renders visible HTML for this action type ever needs one.
   // sanitizeCapturedTemplate runs here, once, for every actionType that
@@ -1606,12 +1703,27 @@ function buildMergeValuesUnchecked(actionType, content, mode = 'visible', compon
     // over the default selection below, but only if that template really can show FAQ items on this site.
     const pickedKey = typeof content.designTemplate === 'string' ? content.designTemplate : null;
     const picked = pickedKey && isFaqCapableTemplate(componentTemplates[pickedKey]) ? componentTemplates[pickedKey] : null;
+    // The page's OWN accordion, cloned (native-faq-exemplar.js): the LIVE rendered page only (never a source file: JSX/Astro would not survive a clone). Null for anything it cannot clone safely.
+    // Else the template's VERIFIED stored exemplar (design_baselines.components): for a page whose FAQ slot is empty but whose template shows a FAQ elsewhere.
+    const pageNativeFaq = picked ? null : nativeFaqTemplate(pageHtml);
+    const faqRec = storedFaq || storedComponents?.faq || null;
+    const stored = !picked && !pageNativeFaq && faqRec?.wrapper && faqRec?.row ? faqRec : null;
+    // The site's own FAQ in every form it can show it: a person's pick, the page's own, the template's verified stored one, or a captured template of the site.
+    // Only when it shows none is the STANDARD FAQ used, styled from this site's measured tokens (standard-component.js): the same structure for every client, its own look.
+    const siteHasFaqTemplate = Boolean(componentTemplates.faq || (inline && componentTemplates.faqInline));
+    const standardFaq = !picked && !pageNativeFaq && !stored && !siteHasFaqTemplate ? resolveComponent('faq', null, designTokens) : null;
+    if (designNativeStrict() && !picked && !pageNativeFaq && !stored && !siteHasFaqTemplate && !standardFaq) return NO_TOKENS('FAQ component');
     const faqTemplate = picked
       ? sanitizeCapturedTemplate(picked, { inline, groundedHeadingClass })
+      : pageNativeFaq
+        ? pageNativeFaq
       : inline && componentTemplates.faqInline
         ? sanitizeCapturedTemplate(componentTemplates.faqInline)
         : templateFor('faq', componentTemplates.faq, DEFAULT_FAQ_TEMPLATE);
-    const visible = renderFaqHtml(content.items, faqTemplate);
+    // A stored component renders through component-render.js: a JS-driven accordion carries its observed behaviour with it (a plain template fill would leave it inert).
+    const storedOut = stored ? renderComponent('faq', stored, { items: content.items }) : standardFaq ? renderComponent('faq', standardFaq.rec, { items: content.items }) : null;
+    if (storedOut && !storedOut.ok) return { ok: false, reason: 'stored-component-unfillable', error: `The ${stored ? "site's verified" : 'standard'} FAQ component could not be filled from this draft (${storedOut.reason}).` };
+    const visible = storedOut ? storedOut.html : renderFaqHtml(content.items, faqTemplate);
     // suppressSchema: the page already carries an FAQPage schema from the
     // OTHER FAQ/Q&A slot (qa-content) — see backend.js's hasExistingFaqSchema
     // check. 'faq' and 'qa-content' are independent marker fields, so
@@ -1626,7 +1738,7 @@ function buildMergeValuesUnchecked(actionType, content, mode = 'visible', compon
       }
       return { ok: true, values: { faq: schema } };
     }
-    return { ok: true, values: { faq: schema ? `${visible}\n${schema}` : visible } };
+    return { ok: true, ...(stored ? { nativeKind: 'faq', componentOrigin: 'native' } : {}), ...(standardFaq ? { componentOrigin: 'standard', notes: ['This site shows no FAQ of its own, so the standard FAQ was built from its measured typography, colours and spacing. Check how it looks before approving.'] } : {}), values: { faq: schema ? `${visible}\n${schema}` : visible } };
   }
 
   if (actionType === 'schema') {
@@ -1659,9 +1771,29 @@ function buildMergeValuesUnchecked(actionType, content, mode = 'visible', compon
     const items = content.suggestions.map((sg) => ({ url: sg.targetUrl, title: sg.meta?.title || sg.anchorText, description: sg.meta?.description || null, image: sg.meta?.image || null }));
     const ownCard = componentTemplates.relatedGuidesCard?.card && componentTemplates.relatedGuidesCard?.section ? renderRelatedGuides(componentTemplates.relatedGuidesCard, items) : null;
     if (ownCard?.ok) return { ok: true, values: { links: ownCard.html }, notes: [] };
+    // The template's browser-verified native component (cards, else related links) comes before the platform standard card or the plain list.
+    const nativeLinks = storedRelatedLinks(content.suggestions, storedComponents, content.heading || undefined);
+    if (nativeLinks?.ok) return { ok: true, nativeKind: nativeLinks.kind, componentOrigin: 'native', values: { links: nativeLinks.html }, notes: [`Built from the site's own verified ${nativeLinks.kind} component.`] };
+    // the site's own component exists but cannot carry these links: never a generic one in its place
+    if (designNativeStrict() && nativeLinks) return { ok: false, reason: 'native-component-unfillable', error: `The site's verified component could not carry these links (${nativeLinks.reason}), so nothing was generated.` };
     const standard = componentTemplates.relatedGuidesStandard ? standardRelatedGuides(items, componentTemplates.relatedGuidesStandard) : null;
     if (standard?.ok) return { ok: true, values: { links: standard.html }, notes: ['This site has no related-guides card of its own, so the platform standard card was built from its measured look. Check how it looks before approving; once approved it is the site\'s saved standard.'] };
+    const universal = !componentTemplates.relatedGuidesCard && !componentTemplates.relatedGuidesStandard && !nativeLinks ? standardRelatedLinks(content.suggestions, designTokens, content.heading || undefined) : null;
+    if (universal?.ok) return { ok: true, componentOrigin: 'standard', values: { links: universal.html }, notes: [`This site shows no ${universal.kind === 'cards' ? 'card' : 'related-links'} component of its own, so the standard one was built from its measured typography, colours and spacing. Check how it looks before approving.`] };
+    // The site HAS a related-guides card but it could not be built (no usable items, a template missing a slot): a plain list on a card site is a design break, so this draft waits.
+    if (componentTemplates.relatedGuidesCard || componentTemplates.relatedGuidesStandard) {
+      return { ok: false, error: `This site shows related guides as cards, but the card could not be built for this draft (${ownCard?.reason || standard?.reason || 'unknown'}). A plain list would not match the site, so it was not generated.` };
+    }
+    if (designNativeStrict()) return NO_TOKENS('related-guides component');
     return { ok: true, values: { links: renderLinksHtml(content.suggestions, templateFor('internal-links', componentTemplates.internalLinks, DEFAULT_LINKS_TEMPLATE)) } };
+  }
+
+  // Standalone components: each has its own path and needs no prose section or other component beside it.
+  if (actionType === 'table' || actionType === 'cta') {
+    if (mode === 'schema-only') return { ok: false, error: `"${actionType}" has no schema-only representation.` };
+    const r = standaloneComponent(actionType, content, storedComponents, designTokens);
+    if (!r.ok) return r;
+    return { ok: true, componentOrigin: r.via, ...(r.via === 'native' ? { nativeKind: actionType } : {}), values: { [actionType]: r.html }, notes: [r.via === 'native' ? `Built from the site's own verified ${actionType} component.` : `This site shows no ${actionType} component of its own, so the standard one was built from its measured typography, colours and spacing. Check how it looks before approving.`] };
   }
 
   if (actionType === 'canonical') {
@@ -1715,7 +1847,13 @@ function buildMergeValuesUnchecked(actionType, content, mode = 'visible', compon
     const template = COMPACT_EXPAND_FOCUSES.has(content.focus)
       ? { ...baseTemplate, wrapper: appendWrapperClass(baseTemplate.wrapper, 'seoai-content-section--compact') }
       : baseTemplate;
-    const newHtml = renderExpandedHtml(
+    const strict = designNativeStrict();
+    // strict: no site-profile projection; the site's own section, else the standard one from its tokens. Otherwise only the table falls back to the standard (a section keeps today's projection).
+    const nativeExpanded = storedExpandedSections(content.sections, storedComponents, designTokens, { standardSection: strict && !componentTemplates.expandContent });
+    if (strict && !nativeExpanded?.ok && !componentTemplates.expandContent) {
+      return nativeExpanded ? { ok: false, reason: 'native-component-unfillable', error: `The section component could not carry this draft (${nativeExpanded.reason}), so nothing was generated.` } : NO_TOKENS('content section');
+    }
+    const newHtml = nativeExpanded?.ok ? nativeExpanded.html : renderExpandedHtml(
       content.sections,
       template,
       { ...tableStyleFor(componentTemplates, designProfile), ...proseStyleFor(designProfile) },
@@ -1777,7 +1915,7 @@ function buildMergeValuesUnchecked(actionType, content, mode = 'visible', compon
       // whose wording changed) — add alongside what's already there.
       html = `${existing.trim()}\n${taggedHtml}`;
     }
-    return { ok: true, values: { expandedContent: html }, fresh: { expandedContent: newHtml } };
+    return { ok: true, ...(nativeExpanded?.ok ? { nativeKind: 'content-section', componentOrigin: storedComponents?.['content-section']?.wrapper ? 'native' : 'standard' } : {}), values: { expandedContent: html }, fresh: { expandedContent: newHtml } };
   }
 
   if (actionType === 'qa-content') {
@@ -1845,6 +1983,8 @@ const PROBE_CONTENT_BY_ACTION_TYPE = {
   'expand-content': { sections: [{ heading: 'h', body: 'b' }] },
   'refresh-content': { sections: [{ heading: 'h', body: 'b' }] },
   'qa-content': { items: [{ question: 'q', answer: 'a' }] },
+  table: { headers: ['a', 'b'], rows: [['1', '2']] },
+  cta: { heading: 'h', text: 't', linkText: 'l', linkUrl: '/x' },
 };
 
 // The single field name buildMergeValues uses for `actionType`'s rendered
@@ -1854,13 +1994,15 @@ const PROBE_CONTENT_BY_ACTION_TYPE = {
 // (multi-field, provider-dependent, or not a marker-merge action type at
 // all) — callers must treat null as "cannot safely derive," never fall back
 // to a guess.
+// only so the probe of a standalone component (table, cta) can render at all; the key it derives does not depend on the look
+const PROBE_TOKENS = { desktop: { p: { fontSize: 16 }, h2: { fontSize: 24 } }, mobile: null };
 const mergeValueKeyCache = new Map();
 export function deriveMergeValueKey(actionType) {
   if (mergeValueKeyCache.has(actionType)) return mergeValueKeyCache.get(actionType);
   const probe = PROBE_CONTENT_BY_ACTION_TYPE[actionType];
   let key = null;
   if (probe) {
-    const result = buildMergeValuesUnchecked(actionType, probe, 'visible', {}, null);
+    const result = buildMergeValuesUnchecked(actionType, probe, 'visible', {}, null, { designTokens: PROBE_TOKENS });
     const keys = result.ok ? Object.keys(result.values) : [];
     if (keys.length === 1) key = keys[0];
   }

@@ -9,7 +9,7 @@ import { classifyChange, touchesSharedFiles } from './classify-change.js';
 import { templateKeyFor, referencePagesFor, ownPageTemplate, pickSitePattern } from './template.js';
 import { baselineUsability } from './store.js';
 import { decideProtection } from './decide.js';
-import { repairLoop } from './repair.js';
+import { repairLoop, mergeHeadingContext, diagnoseDeviations } from './repair.js';
 import { designProtectionMode, designRepairAttempts } from './mode.js';
 
 const RETRY_POLICY_FOR = { 'awaiting-baseline': 'retry', 'awaiting-verification': 'retry', 'needs-input': 'needs_human', blocked: 'item_defect' };
@@ -18,7 +18,10 @@ export const describeProtection = (r) => {
   if (!r || r.verdict === 'pass' || r.verdict === 'not-visible') return '';
   const why = (r.reasons || []).slice(0, 4).map((x) => `${x.code}${x.detail ? ` (${typeof x.detail === 'string' ? x.detail : JSON.stringify(x.detail).slice(0, 120)})` : ''}`).join('; ');
   const lead = { 'awaiting-baseline': 'The design baseline for this page\'s template is being captured, so this waits rather than ship unchecked', 'awaiting-verification': 'The design check could not run, so this waits rather than ship unchecked', 'needs-input': 'This needs a person: the site has nothing to copy the format from', blocked: 'This change does not match the site\'s design' }[r.verdict] || 'Held';
-  return `${lead}: ${why}.`;
+  const overdue = (r.reasons || []).find((x) => x.detail?.overdue);
+  // A request nobody has worked for a whole window is not "being captured": say so, and name the way out, so a stalled queue is never read as a normal wait.
+  const stalled = overdue ? ` The capture was requested ${overdue.detail.requestedHoursAgo}h ago and has not run: the baseline queue (server cron, 07:00-16:30, off when DESIGN_PROTECTION_MODE=off) is not working this request. Recover with: node server/scripts/capture-requested-baselines.js` : '';
+  return `${lead}: ${why}.${stalled}`;
 };
 
 /**
@@ -53,6 +56,7 @@ export async function protectVisibleChange({ site, change, mode = designProtecti
     const r = await store.getBaseline(site.id, t.key);
     const u = baselineUsability(r);
     if (request && !u.usable && u.reason !== 'capture-requested') await store.requestBaseline(site.id, t.key).catch(() => {});
+    if (request && !u.usable) await store.requestBaseline(site.id, 'site:library').catch(() => {}); // the site-wide component library (store.js SITE_LIBRARY_KEY), idempotent
     return { row: r, usability: u };
   };
   let template = templateKeyFor(profile, change.pageUrl, { pageType: change.pageType || null });
@@ -108,13 +112,16 @@ export async function protectVisibleChange({ site, change, mode = designProtecti
   }
   // Markup that cannot be rendered from source alone (template syntax, JSX) is NOT a pass: it needs a built preview, so it waits as awaiting-verification.
   const canRender = usability.usable && change.html != null && renderUrl && !change.unrenderable;
+  let headingContext = null; // where the block lands, as the gate measured it: the repair of a skipped heading level needs the levels around it
   const renderOnce = async (html) => {
     const check = deps.renderCheck || (await import('./render-check.js')).runDesignRenderCheck;
-    const r = await check({ pageUrl: renderUrl, html, mode: insertMode, marker: change.marker || null, baseline: row });
+    const baselineFor = change.nativeComponent?.ownStyle ? { ...row, nativeOwnStyle: change.nativeComponent.ownStyle } : row;
+    const r = await check({ pageUrl: renderUrl, html, mode: insertMode, marker: change.marker || null, baseline: baselineFor });
+    headingContext = mergeHeadingContext(r?.evidence?.viewports) || headingContext;
     // A first insertion has no marker on the live page yet (the implementer creates it when it applies the change). That is not "could not check":
     // the change is judged where a first insertion really lands, at the end of the body region.
     if (r?.status === 'no-region' && insertMode === 'marker') {
-      const r2 = await check({ pageUrl: renderUrl, html, mode: 'append', marker: null, baseline: row });
+      const r2 = await check({ pageUrl: renderUrl, html, mode: 'append', marker: null, baseline: baselineFor });
       if (r2?.status === 'ok') return { ...r2, evidence: { ...(r2.evidence || {}), markerFallback: change.marker || true } };
     }
     return r;
@@ -127,12 +134,12 @@ export async function protectVisibleChange({ site, change, mode = designProtecti
 
   // 5. bounded repair, enforce mode only (log mode must never alter what ships). Re-checked by the same check that failed it.
   if (decision.verdict === 'blocked' && decision.repairable && mode === 'enforce' && designRepairAttempts() > 0 && canRender) {
-    repair = await repairLoop({ html: change.html, baseline: row, maxAttempts: designRepairAttempts(), initial: decision, check: async (html) => decideFor(await renderOnce(html)) });
+    repair = await repairLoop({ html: change.html, baseline: { ...row, headingContext }, maxAttempts: designRepairAttempts(), initial: decision, origin: change.componentOrigin || (change.nativeComponent ? 'native' : null), check: async (html) => decideFor(await renderOnce(html)) });
     if (repair.final.verdict === 'pass') { finalHtml = repair.html; decision = repair.final; }
     else decision = { ...repair.final, reasons: repair.final.reasons };
   }
 
-  const evidence = { template, patternSource, patternSameKind, baseline: { status: usability.reason, sampleUrls: row?.sample_urls || null, confidence: row?.confidence || null }, render: render ? { status: render.status, ...(render.evidence || {}) } : null, repair: repair ? { attempts: repair.attempts, repaired: repair.repaired } : null, sharedPaths, sharedPreview: sharedPreview && { status: sharedPreview.status } };
+  const evidence = { template, patternSource, patternSameKind, baseline: { status: usability.reason, sampleUrls: row?.sample_urls || null, confidence: row?.confidence || null }, render: render ? { status: render.status, ...(render.evidence || {}) } : null, repair: repair ? { attempts: repair.attempts, repaired: repair.repaired } : null, diagnosis: decision.verdict === 'blocked' || repair ? diagnoseDeviations((repair?.attempts?.[0]?.before || decision.reasons.map((r) => r.code)).map((k) => ({ kind: k })), { origin: change.componentOrigin || (change.nativeComponent ? 'native' : null), hasOwnStyle: Boolean(change.nativeComponent?.ownStyle), ownContrast: change.nativeComponent?.ownStyle?.desktop?.contrast ?? null }) : null, sharedPaths, sharedPreview: sharedPreview && { status: sharedPreview.status } };
   await record(decision, { templateKey: template?.key || null, repaired: repair?.repaired, evidence });
 
   // 6. a held change is QUARANTINED with its content kept (a delivery_items row, never an abandoned draft); siblings are untouched.

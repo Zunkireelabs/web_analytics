@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 
 process.env.BROWSER_SLOT_WAIT_MS = '1500'; // capacity tests must not wait two minutes
+process.env.NEW_PAGE_PATTERN_APPROVAL = 'required'; // this suite checks the HOLD for a new page type; the product default (#266) now auto-infers the layout instead
 const resolve = (p) => new URL(p, import.meta.url).href;
 
 // ── the network edge ────────────────────────────────────────────────────────

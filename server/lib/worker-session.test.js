@@ -183,3 +183,23 @@ describe('the delivery hold (no client PR before 16:00) and the 17:00 promotion'
     assert.equal(stagePromotionCron(), '0 17 * * *');
   });
 });
+
+test('WORKER_CUTOFF_TIME / WORKER_TIMEZONE configure the cut-off, with 16:00 and Asia/Kathmandu as defaults', async () => {
+  const { parseCutoffMinute, workerSessionTimezone: tz } = await import('./worker-session.js');
+  assert.equal(parseCutoffMinute(undefined), 16 * 60);
+  assert.equal(parseCutoffMinute('garbage'), 16 * 60);   // a typo must not move the day's delivery
+  assert.equal(parseCutoffMinute('25:00'), 16 * 60);
+  assert.equal(parseCutoffMinute('15:30'), 15 * 60 + 30);
+  assert.equal(tz({}), 'Asia/Kathmandu');
+  assert.equal(tz({ WORKER_TIMEZONE: 'UTC', WORKER_SESSION_TZ: 'Asia/Kolkata' }), 'UTC');
+  const prev = process.env.WORKER_CUTOFF_TIME;
+  process.env.WORKER_CUTOFF_TIME = '15:30';
+  try {
+    const m = await import('./worker-session.js?cutoff=1530');
+    assert.equal(m.SESSION_CUTOFF_MINUTE, 15 * 60 + 30);
+    assert.equal(m.sessionWindow('UTC', new Date('2026-11-25T15:29:00Z')).open, true);
+    assert.equal(m.sessionWindow('UTC', new Date('2026-11-25T15:30:00Z')).open, false);
+    assert.equal(m.deliveryConsolidationCron(), '30 15 * * *');
+    assert.equal(m.PROMOTION_MINUTE, 16 * 60 + 30);
+  } finally { if (prev === undefined) delete process.env.WORKER_CUTOFF_TIME; else process.env.WORKER_CUTOFF_TIME = prev; }
+});

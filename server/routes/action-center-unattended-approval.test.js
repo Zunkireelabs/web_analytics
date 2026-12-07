@@ -48,3 +48,27 @@ describe('approveAndPublishDraftUnattended', () => {
     );
   });
 });
+
+
+describe('approveAndPublishDraftUnattended: an already-linked page is an answer, not a failure', () => {
+  test('"already links to every suggested target" is rethrown as an already-resolved refusal so the recommendation is closed', async () => {
+    const err = new Error('This page already links to every suggested target, so nothing was added.');
+    const thrown = await approveAndPublishDraftUnattended(1, 42, {}, {
+      approveFn: async () => { throw err; },
+      abandonFn: async () => {},
+    }).catch((e) => e);
+    assert.equal(thrown.refusal, true);
+    assert.equal(thrown.alreadyResolved, true);
+    assert.equal(thrown.reason, 'already-linked');
+    assert.match(thrown.message, /already links to every suggested target/);
+  });
+
+  test('any other failure is rethrown exactly as before (not marked resolved)', async () => {
+    const thrown = await approveAndPublishDraftUnattended(1, 42, {}, {
+      approveFn: async () => { throw new Error('rendering gate rejected the insertion point'); },
+      abandonFn: async () => {},
+    }).catch((e) => e);
+    assert.equal(thrown.alreadyResolved, undefined);
+    assert.equal(thrown.refusal, undefined);
+  });
+});

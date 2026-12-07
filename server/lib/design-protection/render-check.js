@@ -7,6 +7,7 @@
 import { launchBrowser } from '../../design-agent/live-analysis/capture.js';
 import { measureBodyInPage, MEASURE_VIEWPORTS } from '../../design-agent/live-analysis/body-measure.js';
 import { measureInsertedBlockInPage, snapshotOutsideInPage, injectBlockInPage } from './tokens.js';
+import { measurePixelContrast } from './pixel-contrast.js';
 import { compareBlockToBaseline, compareOutside, headingIssues, overflowRegression } from './compare.js';
 
 /**
@@ -18,7 +19,7 @@ import { compareBlockToBaseline, compareOutside, headingIssues, overflowRegressi
  *   baseline  the template baseline row (tokens per viewport, vocabulary, patterns)
  * @returns {Promise<{status:'ok'|'unreachable'|'no-region'|'error', deviations?, outside?, heading?, overflow?, evidence?, error?}>}
  */
-export async function runDesignRenderCheck({ pageUrl, html, mode = 'marker', marker = null, baseline, viewports = MEASURE_VIEWPORTS, launchBrowserFn = launchBrowser, navTimeoutMs = 20000 } = {}) {
+export async function runDesignRenderCheck({ pageUrl, html, mode = 'marker', marker = null, baseline, viewports = MEASURE_VIEWPORTS, launchBrowserFn = launchBrowser, navTimeoutMs = 20000, settleTries = 8, settleGapMs = 700 } = {}) {
   if (!pageUrl || html == null || !baseline) return { status: 'error', error: 'pageUrl, html and a baseline are required.' };
   let browser;
   try { browser = await launchBrowserFn(); } catch (err) { return { status: 'unreachable', error: err.message }; }
@@ -34,8 +35,22 @@ export async function runDesignRenderCheck({ pageUrl, html, mode = 'marker', mar
         // eslint-disable-next-line no-await-in-loop
         const body = await page.evaluate(measureBodyInPage, true);
         if (mode !== 'marker' && !body?.found) return { status: 'no-region', error: 'the page has no body region to put the change in', evidence: out.evidence };
+        // The "before" must be the page at REST: consent banners, widgets and reveal animations mount after load, and a snapshot taken mid-mount makes the page look
+        // changed by our block (measured 2026-12-02: with NO block at all, Zennly's outside signature changed 75 -> 82 elements within 1.5 s). Wait until two
+        // consecutive snapshots are identical. The comparison itself is unchanged and exact; a page that never settles is judged as strictly as before, and says so.
+        const snapArgs = [mode === 'marker' ? marker : null, mode === 'region'];
         // eslint-disable-next-line no-await-in-loop
-        const before = await page.evaluate(snapshotOutsideInPage, [mode === 'marker' ? marker : null, mode === 'region']);
+        let before = await page.evaluate(snapshotOutsideInPage, snapArgs);
+        let pageStable = false; let quiet = 0; // two identical gaps in a row: one identical pair can be a lull between two mounts (Admizz settles 1.4-2 s after load)
+        for (let i = 0; i < settleTries && !pageStable; i++) {
+          // eslint-disable-next-line no-await-in-loop
+          await page.waitForTimeout(settleGapMs);
+          // eslint-disable-next-line no-await-in-loop
+          const again = await page.evaluate(snapshotOutsideInPage, snapArgs);
+          quiet = again.count === before.count && again.sig.every((x, k) => x === before.sig[k]) ? quiet + 1 : 0;
+          pageStable = quiet >= 2;
+          before = again;
+        }
         // eslint-disable-next-line no-await-in-loop
         const injected = await page.evaluate(injectBlockInPage, [mode, marker, html]);
         if (!injected) return { status: 'no-region', error: mode === 'marker' ? `the page has no ${marker} marker to put the change in` : 'no body region', evidence: out.evidence };
@@ -43,11 +58,13 @@ export async function runDesignRenderCheck({ pageUrl, html, mode = 'marker', mar
         const after = await page.evaluate(snapshotOutsideInPage, [mode === 'marker' ? marker : null, mode === 'region']);
         // eslint-disable-next-line no-await-in-loop
         const block = await page.evaluate(measureInsertedBlockInPage);
+        // text over a picture / gradient: contrast from the rendered pixels (worst pixel), combined with the DOM-measured texts (the lower of the two stands)
+        if (block.pixelProbes) { const pc = await measurePixelContrast(page); if (pc != null) block.contrast = block.contrast == null ? pc : Math.min(block.contrast, pc); }
         out.deviations.push(...compareBlockToBaseline(block, baseline, vp.name));
         out.outside.push(...compareOutside(before, after).map((d) => ({ ...d, viewport: vp.name })));
         out.heading.push(...headingIssues(before.heading, after.heading, block).map((d) => ({ ...d, viewport: vp.name })));
         if (vp.name === 'mobile') out.overflow.push(...overflowRegression(before.overflow, after.overflow).map((d) => ({ ...d, viewport: vp.name })));
-        out.evidence.viewports[vp.name] = { text: block.text, headings: block.headings, maxWidth: block.maxWidth, gapBefore: block.gapBefore, outsideElements: before.count, overflowing: block.overflowing };
+        out.evidence.viewports[vp.name] = { headingContext: before.around, radiusDetail: block.radiusDetail, headingLevels: { before: before.heading.join(''), after: after.heading.join('') }, pageStable, text: block.text, headings: block.headings, maxWidth: block.maxWidth, gapBefore: block.gapBefore, outsideElements: before.count, overflowing: block.overflowing };
       } finally { await context.close().catch(() => {}); }
     }
     return out;

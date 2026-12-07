@@ -15,9 +15,12 @@ import { riskTierForGenerator } from './risk-tiers.js';
 // REQUEUE_DAYS, so a page that stays invisible does not pile up links.
 
 export const LOOKBACK_DAYS = 90;
-export const MIN_AGE_DAYS = 30;          // a page younger than this may simply not be indexed yet
+export const MIN_AGE_DAYS = 14;          // a page younger than this may simply not be indexed yet (was 30: a young site's new pages waited a month for their first link)
+// A page Google barely shows is as stuck as one it never shows: with fewer impressions than this over the lookback it is treated as invisible too (was exactly zero, which left a
+// page at 3 impressions a quarter alone for ever).
+export const LOW_VISIBILITY_IMPRESSIONS = 10;
 export const MIN_SITE_IMPRESSIONS = 100; // without real Search Console data, "no impressions" means nothing
-export const MAX_PER_SITE_PER_DAY = 3;
+export const MAX_PER_SITE_PER_DAY = 5;
 export const REQUEUE_DAYS = 30;
 export const AGENT_ID = 'zero-impression-pages';
 
@@ -32,8 +35,9 @@ const segments = (url) => pathOf(url).split('/').filter(Boolean);
  * Returns the invisible pages, orphaned first, then shallowest path first (a top-level page matters more than a deep one).
  */
 export function findZeroImpressionPages({ inventory, gscPages, now = new Date() }) {
-  const seen = new Set(gscPages.filter((p) => Number(p.impressions) > 0).map((p) => normalizePageKey(p.page)));
+  const seen = new Set(gscPages.filter((p) => Number(p.impressions) >= LOW_VISIBILITY_IMPRESSIONS).map((p) => normalizePageKey(p.page)));
   const cutoff = now.getTime() - MIN_AGE_DAYS * 86400000;
+  const shown = new Map(gscPages.map((p) => [normalizePageKey(p.page), Number(p.impressions) || 0]));
   const out = []; const keys = new Set();
   for (const p of inventory) {
     const key = normalizePageKey(p.page);
@@ -41,7 +45,7 @@ export function findZeroImpressionPages({ inventory, gscPages, now = new Date() 
     if (NOT_FOR_SEARCH.test(pathOf(p.page))) continue;
     if (p.firstSeenAt && new Date(p.firstSeenAt).getTime() > cutoff) continue;
     keys.add(key);
-    out.push({ page: p.page, key, orphaned: !!p.orphaned, depth: segments(p.page).length });
+    out.push({ page: p.page, key, orphaned: !!p.orphaned, depth: segments(p.page).length, impressions: shown.get(key) || 0 });
   }
   return out.sort((a, b) => Number(b.orphaned) - Number(a.orphaned) || a.depth - b.depth || a.page.localeCompare(b.page));
 }
@@ -96,8 +100,8 @@ export async function syncZeroImpressionPages(siteId, { now = new Date() } = {})
     await insertRecommendation(siteId, {
       page: source,
       recommendationType: 'internal-links',
-      issue: `Google has not shown ${pathOf(p.page)} in search for ${LOOKBACK_DAYS} days`,
-      reason: `${pathOf(p.page)} is on the site but had no search impressions in the last ${LOOKBACK_DAYS} days${p.orphaned ? ', and no page on the site links to it' : ''}. A link from ${pathOf(source)}, which already earns clicks, helps Google find and rank it.`,
+      issue: p.impressions > 0 ? `Google has barely shown ${pathOf(p.page)} in search in ${LOOKBACK_DAYS} days (${p.impressions} impression${p.impressions === 1 ? '' : 's'})` : `Google has not shown ${pathOf(p.page)} in search for ${LOOKBACK_DAYS} days`,
+      reason: `${pathOf(p.page)} is on the site but ${p.impressions > 0 ? `had only ${p.impressions} search impression${p.impressions === 1 ? '' : 's'}` : 'had no search impressions'} in the last ${LOOKBACK_DAYS} days${p.orphaned ? ', and no page on the site links to it' : ''}. A link from ${pathOf(source)}, which already earns clicks, helps Google find and rank it.`,
       params: { page: source, mustLinkTo: p.page, measurePage: p.page },
       findingId,
       detectingAgent: AGENT_ID,

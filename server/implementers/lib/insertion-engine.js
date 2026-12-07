@@ -1,6 +1,7 @@
 import { ensureMarkers, hasMarker, isHeadScopedField, isLineConventionField, isAttrFile, explainAttrGap, explainLineGap } from './marker-merge.js';
 import { detectHeadRegion, isJsxFile, wrapRootWithMarker } from './structural-detect.js';
 import { getOrDetectStrategy } from './strategy-registry.js';
+import { isLegalPageFile, legalPolicyApproved } from './legal-page-policy.js';
 import { refineMarkerPlacement, refineRelatedGuidesPlacement } from './expand-placement.js';
 
 // The universal insertion engine's single entry point: "make sure every
@@ -111,7 +112,11 @@ export async function resolveInsertion(site, fileContent, filePath, markerMap, o
       unresolved.push({ field, markerName, reason, error: `No safe place for "${field}" could be found/annotated in ${filePath} (${reason}).` });
       continue;
     }
-    const result = await ensureBodyMarker(site, content, filePath, markerName, { layoutSlotsContent: options.layoutSlotsContent === true });
+    if (isLegalPageFile(filePath) && !legalPolicyApproved(site)) {
+      unresolved.push({ field, markerName, reason: 'legal-page-needs-policy', error: `${filePath} is a legal page. A generated block is held until a person approves a content policy for legal pages (url_file_map.contentPolicy.legalPages.approved).` });
+      continue;
+    }
+    const result = await ensureBodyMarker(site, content, filePath, markerName, { layoutSlotsContent: options.layoutSlotsContent === true, persist: options.persist }); // persist:false = a dry run that writes nothing (template-preparer.js)
     if (result.ok) { content = result.content; continue; }
     unresolved.push({ field, markerName, reason: result.reason, error: result.error });
   }

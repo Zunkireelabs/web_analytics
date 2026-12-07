@@ -140,7 +140,7 @@ export async function checkPreconditions(ctx = {}) {
 // TSX-contract checks register themselves the same way.
 // ---------------------------------------------------------------------------
 
-const PROSE_ACTION_TYPES = new Set(['expand-content', 'qa-content', 'faq', 'direct-answer', 'internal-links']);
+const PROSE_ACTION_TYPES = new Set(['expand-content', 'qa-content', 'faq', 'table', 'cta', 'direct-answer', 'internal-links']);
 
 // Wraps the existing structural-fit check rather than reimplementing it, so
 // there is one answer to "does this page have a prose region" and it cannot

@@ -2,6 +2,7 @@ import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { pool, query } from '../db.js';
 import { insertUsageRow, usageRow, usageOverview, saveUsageLimit, resetUsageCount } from './llm-usage.js';
+import { createThrowawaySite, dropThrowawaySite } from '../test-support/throwaway-site.js';
 
 // The real SQL against a real Postgres (migrations 278 and 279): totals per project, the allowance, and a reset that hides nothing.
 let site;
@@ -9,12 +10,12 @@ const NOW = new Date('2026-12-12T06:00:00Z');
 const add = (created, inp, out, gen = 'faq') => insertUsageRow({ ...usageRow({ provider: 'claude-worker', model: 'm', usage: { input: inp, output: out }, siteId: site.id, generatorId: gen }, {}) }).then(() => query('UPDATE llm_usage SET created_at = $1 WHERE id = (SELECT max(id) FROM llm_usage WHERE site_id = $2)', [created, site.id]));
 
 before(async () => {
-  site = (await query(`INSERT INTO sites (name, gsc_property, ga4_property_id, repo_owner, repo_name) VALUES ('usage-panel-test','sc-domain:usage-panel.example','x','o','r') RETURNING id, name`)).rows[0];
+  site = await createThrowawaySite(query, { name: 'usage-panel-test', gsc_property: 'sc-domain:usage-panel.example', ga4_property_id: 'x', repo_owner: 'o', repo_name: 'r' });
   await add('2026-12-02T05:00:00Z', 600000, 100000);
   await add('2026-12-09T05:00:00Z', 400000, 100000, 'blog-outline');
   await add('2026-11-20T05:00:00Z', 7000000, 1000000); // last month: never counted in December
 });
-after(async () => { await query('DELETE FROM llm_usage WHERE site_id = $1', [site.id]); await query('DELETE FROM llm_usage_limits WHERE site_id = $1', [site.id]); await query('DELETE FROM sites WHERE id = $1', [site.id]); await pool.end(); });
+after(async () => { await dropThrowawaySite(query, site); await pool.end(); });
 
 const mine = async (month = null) => (await usageOverview({ sites: [{ id: site.id, name: site.name }], now: NOW, month })).projects.find((p) => p.siteId === site.id);
 

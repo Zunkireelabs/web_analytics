@@ -10,6 +10,8 @@ import { computeBlogPaginationMerge, pushBlogPaginationBranch, previewLiveBlogPa
 import { pushDraftBranch, openPrForBranch, getOrInitBatchBranch, resolveBatchBranch, baseBranch, batchBranchConflictError } from './lib/github-ops.js';
 import { getFileContent, getRepoTree } from '../github/client.js';
 import { stripManagedMarkers } from '../lib/managed-markers.js';
+import { templateKeyFor } from '../lib/design-protection/template.js';
+import { loadVerifiedComponents, loadBaselineTokens } from '../lib/design-protection/store.js';
 import { MARKDOWN_NATIVE_TYPES, isMarkdownFile, canUseCapturedTemplateInstead, learnMarkdownConventions, renderMarkdownNative, placeMarkdownMarker, loadSiblingMarkdown, planMarkdownTitleField, expandedContentBelowClosingSection } from './lib/markdown-native.js';
 import { searchRepoLocalForStrings } from './lib/repo-local-search.js';
 import { planRedirect } from './lib/redirect-writer.js';
@@ -30,6 +32,8 @@ import { injectTemplateBreadcrumbs, hasTemplateBreadcrumbs } from './lib/templat
 import { setViewportMeta, getViewportMeta } from './lib/viewport-inject.js';
 import { rewriteHref, stripLink, getAnchorsForHref, hrefVariants } from './lib/href-rewrite-inject.js';
 import { inspectRenderMode, hasExistingFaqSchema, CONFIDENCE_THRESHOLD, INSPECTABLE_ACTION_TYPES } from './lib/render-inspector.js';
+import { siteOriginFor } from '../agents/lib/site-domain.js';
+import { fetchHtml } from '../agents/lib/page-content.js';
 import { decideFaqRenderMode, checkSchemaOnlyFaqMatchesVisible, faqSchemaRequiresVisible } from './lib/faq-render-mode.js';
 import { learnHtmlFaqTemplate } from '../generators/lib/html-faq-learn.js';
 import { learnSectionSignals } from './lib/section-signals.js';
@@ -56,7 +60,7 @@ export const meta = {
   id: 'backend',
   name: 'Backend/SEO Implementer',
   description: 'Applies machine-readable draft content (schema markup, meta tags, FAQ schema, internal links, llms.txt/robots.txt, security headers, html lang, sitemap additions) as a real pull request.',
-  handles: ['schema', 'meta-title', 'faq', 'internal-links', 'llms-txt', 'security-headers', 'html-lang', 'viewport', 'robots-fix', 'robots-bootstrap', 'indexnow', 'redirect-fix', 'redirect-add', 'broken-link-fix', 'canonical', 'open-graph', 'expand-content', 'refresh-content', 'qa-content', 'sitemap', 'sitemap-removal', 'sitemap-frontmatter-exclude', 'blog-pagination', 'analytics-install', 'duplicate-id-fix', 'breadcrumbs', 'schema-repair', 'alt-text', 'content-integrity-repair', 'blog-image', 'soft-404-nginx', 'redirect-chain-nginx', 'compression-nginx'],
+  handles: ['schema', 'meta-title', 'faq', 'internal-links', 'llms-txt', 'security-headers', 'html-lang', 'viewport', 'robots-fix', 'robots-bootstrap', 'indexnow', 'redirect-fix', 'redirect-add', 'broken-link-fix', 'canonical', 'open-graph', 'expand-content', 'refresh-content', 'qa-content', 'table', 'cta', 'sitemap', 'sitemap-removal', 'sitemap-frontmatter-exclude', 'blog-pagination', 'analytics-install', 'duplicate-id-fix', 'breadcrumbs', 'schema-repair', 'alt-text', 'content-integrity-repair', 'blog-image', 'soft-404-nginx', 'redirect-chain-nginx', 'compression-nginx'],
 };
 
 // Every backend.js type with a real merge strategy — see lib/marker-merge.js
@@ -71,9 +75,9 @@ export const meta = {
 // marker-merge action types this implementer actually handles, rather than
 // keeping its own independent, driftable copy of the list.
 // Visible body blocks that may use an empty page body when the layout slots it (layout-slot.js). FAQ stays out: a layout-driven page declares its own FAQ in front matter.
-const BODY_SLOT_ACTION_TYPES = new Set(['expand-content', 'refresh-content', 'qa-content', 'internal-links']);
+const BODY_SLOT_ACTION_TYPES = new Set(['expand-content', 'refresh-content', 'qa-content', 'internal-links', 'table', 'cta']);
 
-export const MARKER_MERGE_TYPES = new Set(['meta-title', 'faq', 'schema', 'internal-links', 'canonical', 'open-graph', 'expand-content', 'refresh-content', 'qa-content', 'analytics-install', 'breadcrumbs']);
+export const MARKER_MERGE_TYPES = new Set(['meta-title', 'faq', 'schema', 'internal-links', 'canonical', 'open-graph', 'expand-content', 'refresh-content', 'qa-content', 'table', 'cta', 'analytics-install', 'breadcrumbs']);
 
 // MARKER_FIELD_BY_ACTION_TYPE (imported above, from url-file-map.js — the
 // same table PLATFORM_DEFAULT_MARKERS now builds its defaults from) is used
@@ -1633,8 +1637,26 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   if (draft.action_type === 'internal-links' && (componentTemplatesForMerge?.relatedGuidesCard || componentTemplatesForMerge?.relatedGuidesStandard) && Array.isArray(draft.content?.suggestions)) {
     contentForBuild = { ...draft.content, suggestions: await enrichSuggestionsWithMeta(site, draft.content.suggestions) };
   }
+  // The LIVE page is the design evidence for grounding the block (page-design-match.js); best effort, the page file is the fallback.
+  let pageHtml = null;
+  if (!markdownNative && page) {
+    try { const r = await fetchHtml(new URL(page, `${siteOriginFor(site)}/`).href); pageHtml = r.ok ? r.html : null; } catch { pageHtml = null; }
+  }
+  // The template's verified FAQ exemplar (only when verified, fresh, and the site's design fingerprint is unchanged); null otherwise, which keeps today's behaviour.
+  let storedComponents = null; let designTokens = null;
+  const KINDS_FOR = { faq: ['faq'], 'internal-links': ['cards', 'related-links'], 'expand-content': ['content-section', 'table'], 'refresh-content': ['content-section', 'table'], table: ['table'], cta: ['cta'] };
+  if (KINDS_FOR[draft.action_type] && !markdownNative && page) {
+    try {
+      const key = templateKeyFor(site.url_file_map?.siteRoot?.designProfile, page)?.key;
+      if (key) {
+        storedComponents = await loadVerifiedComponents(site.id, key, KINDS_FOR[draft.action_type], { siteFingerprint: site.design_fingerprint || null });
+        // only to style the STANDARD component of a kind this site does not show itself; the site's own verified one always wins (standard-component.js)
+        if (KINDS_FOR[draft.action_type].some((k) => !storedComponents[k])) designTokens = await loadBaselineTokens(site.id, key);
+      }
+    } catch { storedComponents = null; designTokens = null; }
+  }
   const built = markdownNative ? { ok: true, values: { [MARKER_FIELD_BY_ACTION_TYPE[draft.action_type]]: markdownNative.rendered.value } } : buildMergeValues(draft.action_type, contentForBuild, mode, componentTemplatesForMerge, site.url_file_map?.siteRoot?.designProfile, {
-    suppressSchema, page, fileContent: file.content,
+    suppressSchema, page, fileContent: file.content, pageHtml, storedComponents, designTokens,
     // A link target must resolve in this site's url_file_map; a site with no
     // page map at all is not judged on it (nothing to resolve against).
     resolveLinkTarget: hasLinkMap ? (url) => isPageMapped(site, url, 'internal-links') : null,
@@ -1738,7 +1760,7 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   // ships the repaired markup when a bounded repair passed the same check. The checks above keep enforcing meanwhile.
   if (mode === 'visible' && componentField && marker && built.values[componentField]) {
     const { protectMarkerSplice, toPendingError } = await import('../lib/design-protection/hooks.js');
-    const protection = await protectMarkerSplice({ site, draft, page, marker, html: built.values[componentField] })
+    const protection = await protectMarkerSplice({ site, draft, page, marker, html: built.values[componentField], componentOrigin: built.componentOrigin || null, nativeComponent: built.nativeKind && storedComponents?.[built.nativeKind]?.ownStyle ? { kind: built.nativeKind, ownStyle: storedComponents[built.nativeKind].ownStyle } : null })
       .catch((err) => ({ ok: true, verdict: 'error', error: err.message, html: built.values[componentField], reasons: [] })); // protection's own failure never ships or blocks by itself
     if (!protection.ok) {
       if (protection.pending) throw await toPendingError(protection, page);

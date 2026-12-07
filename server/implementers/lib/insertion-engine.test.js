@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { pool, query } from '../../db.js';
 import { resolveInsertion, buildUnresolvedInsertionFailure } from './insertion-engine.js';
 import { hasMarker, spliceMarkers } from './marker-merge.js';
+import { createThrowawaySite, dropThrowawaySite } from '../../test-support/throwaway-site.js';
 
 // Same real-DB convention as strategy-registry.test.js (this module's whole
 // job is orchestrating that DB-backed registry) — one throwaway site,
@@ -11,16 +12,11 @@ import { hasMarker, spliceMarkers } from './marker-merge.js';
 let site;
 
 before(async () => {
-  const { rows } = await query(
-    `INSERT INTO sites (name, gsc_property, ga4_property_id, repo_owner, repo_name)
-     VALUES ('insertion-engine-test-site', 'sc-domain:insertion-engine-test.example', 'test-ga4', 'test-owner', 'test-repo')
-     RETURNING *`
-  );
-  site = rows[0];
+  site = await createThrowawaySite(query, { name: 'insertion-engine-test-site', gsc_property: 'sc-domain:insertion-engine-test.example', ga4_property_id: 'test-ga4', repo_owner: 'test-owner', repo_name: 'test-repo' });
 });
 
 after(async () => {
-  await query('DELETE FROM sites WHERE id = $1', [site.id]);
+  await dropThrowawaySite(query, site);
   await pool.end();
 });
 
@@ -165,5 +161,18 @@ describe('buildUnresolvedInsertionFailure — the terminal-state contract backen
     const failure = buildUnresolvedInsertionFailure('page.html', { ok: false, missingMarkers: ['SCHEMA'] }, unresolved);
     const occurrences = failure.error.match(/SEOAI:SCHEMA/g) || [];
     assert.equal(occurrences.length, 1);
+  });
+});
+
+describe('legal pages: no new generated block without an approved content policy', () => {
+  const legal = '---\nimport Legal from \'../layouts/Legal.astro\';\n---\n<Legal title="Privacy">\n<h1>Privacy Policy</h1>\n<p>Some text about privacy.</p>\n</Legal>\n';
+  test('held by default (even with the layout proven), released only by an explicit approval; an existing marker is never touched', async () => {
+    const held = await resolveInsertion(site, legal, 'src/pages/privacy.astro', { faqMarkup: 'FAQ' }, { layoutSlotsContent: true, persist: false });
+    assert.equal(held.unresolved[0].reason, 'legal-page-needs-policy'); assert.equal(held.content, legal);
+    const approved = { ...site, url_file_map: { contentPolicy: { legalPages: { approved: true } } } };
+    const ok = await resolveInsertion(approved, legal, 'src/pages/privacy.astro', { faqMarkup: 'FAQ' }, { layoutSlotsContent: true, persist: false });
+    assert.equal(ok.unresolved.length, 0); assert.ok(ok.content.indexOf('Some text') < ok.content.indexOf('SEOAI:FAQ:START') && ok.content.indexOf('SEOAI:FAQ:START') < ok.content.indexOf('</Legal>'));
+    const marked = legal.replace('</Legal>', '<!-- SEOAI:FAQ:START --><!-- SEOAI:FAQ:END -->\n</Legal>');
+    assert.equal((await resolveInsertion(site, marked, 'src/pages/privacy.astro', { faqMarkup: 'FAQ' }, { persist: false })).unresolved.length, 0);
   });
 });

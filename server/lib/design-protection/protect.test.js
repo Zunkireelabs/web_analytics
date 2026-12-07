@@ -39,7 +39,7 @@ describe('a NEW page (no live URL yet) is judged in a real page of the same temp
     const store = fakeStore(null);
     const r = await run(change({ ...NEW, pageUrl: '/guides/new', pageType: 'guide' }), { store });
     assert.deepEqual([r.verdict, r.reason], ['awaiting-baseline', 'baseline-missing']);
-    assert.deepEqual(store.calls.requested, [[8864, 'type:guide:guides']], 'the capture is requested; with no live pages it will record that as its failure, making the gap visible');
+    assert.deepEqual(store.calls.requested, [[8864, 'type:guide:guides'], [8864, 'site:library']], 'the capture (and the site-wide component library, which finds components the template does not show) is requested; with no live pages it will record that as its failure, making the gap visible');
   });
 });
 
@@ -76,14 +76,14 @@ describe('protectVisibleChange', () => {
     const s1 = fakeStore(old); const r1 = await run(change(), { store: s1 });
     assert.deepEqual([r1.verdict, r1.reason, s1.calls.requested.length], ['awaiting-baseline', 'baseline-stale', 1]);
     const s2 = fakeStore({ ...BASELINE_ROW, status: 'unstable', disagreements: [{ field: 'p.fontSize' }] }); const r2 = await run(change(), { store: s2 });
-    assert.deepEqual([r2.reason, s2.calls.requested.length], ['baseline-unstable', 1]);
+    assert.deepEqual([r2.reason, s2.calls.requested.length], ['baseline-unstable', 2]); // an unstable template also asks for the site library, where a component it cannot show may live
   });
   test('a live page that matches no captured template is judged against ITSELF (its own page baseline), not parked forever', async () => {
     const store = fakeStore(); const r = await run(change({ pageUrl: 'https://x.test/mystery/page' }), { store });
     assert.equal(r.verdict, 'pass'); assert.deepEqual(store.calls.got, [[8864, 'page:/mystery/page']]);
     assert.equal(store.calls.decisions[0].templateKey, 'page:/mystery/page');
     const s2 = fakeStore(null); const r2 = await run(change({ pageUrl: 'https://x.test/mystery/page' }), { store: s2 });
-    assert.deepEqual([r2.verdict, r2.reason, s2.calls.requested], ['awaiting-baseline', 'baseline-missing', [[8864, 'page:/mystery/page']]]);
+    assert.deepEqual([r2.verdict, r2.reason, s2.calls.requested], ['awaiting-baseline', 'baseline-missing', [[8864, 'page:/mystery/page'], [8864, 'site:library']]]);
   });
   test('no page URL at all still has no baseline to assume', async () => {
     const store = fakeStore(); const r = await run(change({ pageUrl: null }), { store });

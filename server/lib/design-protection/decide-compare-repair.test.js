@@ -2,7 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { compareBlockToBaseline, compareOutside, headingIssues, overflowRegression, describeDeviations } from './compare.js';
 import { decideProtection } from './decide.js';
-import { adoptSiteClasses, fixHeadingLevels, wrapWideElements, repairsFor, repairLoop } from './repair.js';
+import { adoptSiteClasses, fixHeadingLevels, mergeHeadingContext, wrapWideElements, repairsFor, repairLoop } from './repair.js';
 import { baselineUsability } from './store.js';
 import { designProtectionMode, designRepairAttempts } from './mode.js';
 
@@ -136,6 +136,11 @@ describe('bounded repair uses the site\'s OWN design and never ships a failure',
     assert.ok(!out.includes('text-4xl') && !out.includes('style=') && !out.includes('my-own-box') && !out.includes('class="lead'));
     assert.ok(out.includes('class="blog-list"') && out.includes('class="faq-item"'));
   });
+  test('mergeHeadingContext: a sidebar that stacks in on a phone constrains the block on every viewport', () => {
+    const ctx = mergeHeadingContext({ desktop: { headingContext: { prev: 3, next: null } }, mobile: { headingContext: { prev: 3, next: 4 } } });
+    assert.deepEqual(ctx, { prev: 3, next: 4 });
+    assert.equal(fixHeadingLevels('<h2>FAQ</h2><p>x</p>', ctx), '<h3>FAQ</h3><p>x</p>');
+  });
   test('fixHeadingLevels: an H1 becomes an H2 and a skipped level is closed', () => {
     assert.equal(fixHeadingLevels('<h1>T</h1><p>x</p><h4>S</h4>'), '<h2>T</h2><p>x</p><h3>S</h3>');
     assert.equal(fixHeadingLevels('<h2>A</h2><h3>B</h3><h2>C</h2>'), '<h2>A</h2><h3>B</h3><h2>C</h2>');
@@ -187,7 +192,29 @@ describe('repairs that keep a measured change from being parked', async () => {
     assert.equal(matchBodyLineHeight('<table></table>', { tokens: {} }), '<table></table>', 'no baseline value, nothing invented');
   });
   test('container-width and line-height now map to repairs, and a stray inline width is stripped', () => {
-    assert.deepEqual(repairsFor([{ kind: 'container-width' }, { kind: 'line-height' }]), ['adoptSiteClasses', 'matchBodyLineHeight', 'wrapWideElements']);
+    assert.deepEqual(repairsFor([{ kind: 'container-width' }, { kind: 'line-height' }]), ['adoptSiteClasses', 'reassertNativeStyle', 'matchBodyLineHeight', 'wrapWideElements']);
     assert.ok(!/width:1100/.test(applyRepairs('<table style="width:1100px"></table>', ['adoptSiteClasses'], { vocabulary: ['x'] })));
   });
+});
+
+test('a block from a verified component is judged against that component\'s own style and classes; invented classes and a wrong size are still flagged', () => {
+  const baseline = { tokens: { desktop: { p: { fontSize: 18, lineHeightRatio: 1.6, fontWeight: '400', family: 'outfit', color: 'rgb(107, 98, 85)' }, containerWidth: 900, radii: [] } }, vocabulary: ['prose'] };
+  const block = { found: true, text: { family: 'outfit', fontSize: 16, fontWeight: '400', color: 'rgb(35, 33, 29)', lineHeightRatio: 1.5 }, classes: ['prose', 'final-cta'], maxWidth: 800, radii: [] };
+  // without the component's own evidence the body prose is the yardstick: body-size and text-colour are reported (unchanged behaviour)
+  const kinds = (b) => compareBlockToBaseline(block, b, 'desktop').map((d) => d.kind).sort();
+  assert.deepEqual(kinds(baseline), ['body-size', 'foreign-classes', 'text-color']);
+  const own = { desktop: { text: { family: 'outfit', fontSize: 16, fontWeight: '400', color: 'rgb(35, 33, 29)', lineHeightRatio: 1.5 }, classes: ['final-cta'], radii: [] } };
+  assert.deepEqual(kinds({ ...baseline, nativeOwnStyle: own }), [], 'matches its own original: nothing to report');
+  // the stricter half: a size that is NOT the component\'s own, and a class neither the template nor the original uses, are still caught
+  const wrong = { ...block, text: { ...block.text, fontSize: 22 }, classes: ['prose', 'final-cta', 'invented-class'] };
+  assert.deepEqual(compareBlockToBaseline(wrong, { ...baseline, nativeOwnStyle: own }, 'desktop').map((d) => d.kind).sort(), ['body-size', 'foreign-classes']);
+});
+
+import { fixHeadingLevels as fitHeadings } from './repair.js';
+test('fixHeadingLevels(ctx): a block landing between an h3 and an h4 shifts so it skips no level on either side', () => {
+  const lv = (h) => [...h.matchAll(/<h([1-6])/g)].map((m) => Number(m[1]));
+  assert.deepEqual(lv(fitHeadings('<h2>A</h2><p>x</p>', { prev: 3, next: 4 })), [3]);
+  assert.deepEqual(lv(fitHeadings('<h2>A</h2><h3>B</h3>', { prev: 3, next: 4 })), [2, 3]); // already ends at next-1
+  assert.deepEqual(lv(fitHeadings('<h2>A</h2>', { prev: 2, next: 2 })), [2]); // nothing to fix: unchanged
+  assert.deepEqual(lv(fitHeadings('<h2>A</h2>', null)), [2]);
 });

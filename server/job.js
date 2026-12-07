@@ -1,5 +1,5 @@
 import { getOrCreateSite, query, resumeDueAutoRemediationPauses } from './db.js';
-import { safeMessage } from './lib/errors.js';
+import { safeMessage, operatorDetail } from './lib/errors.js';
 import { callDataAnalystAgent } from './lib/data-analyst-client.js';
 import { findingsGateEnabled, gateForSite, loadFindingsGate } from './agents/lib/analyst-findings-gate.js';
 import { ensureAnalystRegistered } from './lib/tenant-provisioning.js';
@@ -1127,7 +1127,17 @@ export async function runHourlyCatchupForAllSites(tz) {
 // richer approval path). Where both would touch the same page+generator,
 // findOpenRecommendation's existing-row check makes the second call a safe
 // no-op — nothing here needed to change that idempotency contract.
-export async function runAnalystFusionForAllSites({ listSites = listConnectedSites, gate: injectedGate, fuse = runAnalystFusion } = {}) {
+// Why a night's analyst step wrote nothing for a site used to exist only as a log line, and every container restart wipes those: the analyst was silent for 5 nights
+// (evidence last written 2026-11-26 for all six sites) and nobody could say why. A skipped, stale or failed site is now also recorded in cron_step_errors (the
+// table the self-repair step reads), so the silence has a reason on record. Best-effort: recording never breaks the run.
+async function recordFusionSilence(recordFailure, siteId, reason) {
+  try {
+    const record = recordFailure || (await import('./store/cron-step-errors.js')).recordStepFailure;
+    await record(`analyst fusion site ${siteId}`, new Error(String(reason).slice(0, 400)));
+  } catch { /* a missing table is not a second failure */ }
+}
+
+export async function runAnalystFusionForAllSites({ listSites = listConnectedSites, gate: injectedGate, fuse = runAnalystFusion, recordFailure = null } = {}) {
   const sites = await listSites();
   const totals = { sites: 0, created: 0, monitored: 0, stale: 0, blocked: 0 };
   const gate = injectedGate !== undefined ? injectedGate : (findingsGateEnabled() ? await loadFindingsGate() : null);
@@ -1137,15 +1147,20 @@ export async function runAnalystFusionForAllSites({ listSites = listConnectedSit
       if (!allowed.allowed) {
         totals.blocked++;
         console.warn(`[job] analyst fusion: site ${site.id} "${site.name}" skipped — ${allowed.reason}. No recommendation was created from unconfirmed findings.`);
+        await recordFusionSilence(recordFailure, site.id, `skipped by the findings gate: ${allowed.reason}`);
         continue;
       }
       const result = await fuse(site.id, { site });
       totals.sites++;
       totals.created += result.created;
       totals.monitored += result.monitored;
-      if (result.freshness?.verdict === 'stale') totals.stale++;
+      if (result.freshness?.verdict === 'stale') {
+        totals.stale++;
+        await recordFusionSilence(recordFailure, site.id, `inputs stale (${result.freshness?.verdict})`);
+      }
     } catch (err) {
       console.error(`[job] analyst fusion failed for site ${site.id} "${site.name}":`, err.message);
+      await recordFusionSilence(recordFailure, site.id, `failed: ${operatorDetail(err)}`);
     }
   }
   if (totals.created || totals.stale) {
@@ -1661,8 +1676,9 @@ export async function refreshContentGapRecommendationsForAllSites() {
 // shipSiteWithLocks under a per-site time budget (see lib/site-run.js). Resolves { timedOut: true } when the
 // site overran, otherwise what shipSiteWithLocks returns. An abandoned run can still ship after we stop
 // waiting, so callers re-read the platform-wide remainder from the database rather than assuming zero.
-async function shipWithDeadline(site, globalRemaining, { drainOnly = false } = {}) {
-  const run = await runSiteWithDeadline(site, ({ deadlineAt }) => shipSiteWithLocks(site, globalRemaining, { deadlineAt, drainOnly }),
+async function shipWithDeadline(site, globalRemaining, { drainOnly = false, windowEndsAt = null } = {}) {
+  // The worker's cut-off also bounds the item loop: the item in hand finishes (its draft goes into the day's batch), no new item starts after the cut-off.
+  const run = await runSiteWithDeadline(site, ({ deadlineAt }) => shipSiteWithLocks(site, globalRemaining, { deadlineAt: windowEndsAt ? Math.min(deadlineAt ?? Infinity, windowEndsAt) : deadlineAt, drainOnly }),
     { label: 'shipping run', timeoutMs: SHIP_SITE_TIMEOUT_MS, onTimeout: recordSiteRunTimeout });
   if (run.timedOut) return { timedOut: true };
   if (!run.ok) throw run.error;
@@ -1809,7 +1825,7 @@ export async function runAutoRemediationForAllSites({ windowEndsAt = null, drain
       // 2026-09-08 laptop-vs-VPS double-run) is unchanged: two processes
       // still cannot ship the same site, or spend the same credential's
       // budget, at the same time.
-      const outcome = await shipWithDeadline(site, globalRemaining, { drainOnly });
+      const outcome = await shipWithDeadline(site, globalRemaining, { drainOnly, windowEndsAt });
       if (outcome.timedOut) { await recordSkippedShipRun(site, SKIP_REASON.TIMED_OUT, 'The project\'s shipping run exceeded its time limit and was left behind.', { drainOnly }); results.push({ siteId: site.id, error: 'timed-out' }); globalRemaining = await globalRemainingSeed(); return; }
       const { ran, reason, result } = outcome;
       if (!ran) {
@@ -1854,7 +1870,7 @@ export async function runAutoRemediationForAllSites({ windowEndsAt = null, drain
   for (const site of unreachable) {
     if (globalRemaining <= 0 || windowClosed(windowEndsAt)) break;
     try {
-      const outcome = await shipWithDeadline(site, globalRemaining);
+      const outcome = await shipWithDeadline(site, globalRemaining, { windowEndsAt });
       if (outcome.timedOut) { results.push({ siteId: site.id, error: 'timed-out' }); globalRemaining = await globalRemainingSeed(); continue; }
       const { ran, result } = outcome;
       if (!ran) { results.push({ siteId: site.id, skipped: 'locked' }); continue; }
@@ -2111,6 +2127,8 @@ export async function checkDesignChangesForAllSites({
   fingerprint = async (url) => (await import('./design-agent/lib/design-fingerprint.js')).computeDesignFingerprint(url),
   queueRescan = (site) => queueDesignProfileRescanForSite(site, { force: true }),
   save = async (siteId, fp) => query('UPDATE sites SET design_fingerprint = $2, design_fingerprint_at = now() WHERE id = $1', [siteId, fp]),
+  // A redesign voids the stored baselines and component references (design_baselines): they are re-requested and recaptured, never served stale.
+  invalidateBaselines = async (siteId) => (await import('./lib/design-protection/store.js')).invalidateSiteBaselines(siteId),
 } = {}) {
   const sites = (await listAllSites()).filter((s) => s.auto_remediation_enabled && s.repo_owner && s.repo_name && isActiveSite(s));
   let changed = 0;
@@ -2122,7 +2140,7 @@ export async function checkDesignChangesForAllSites({
       if (!fp) continue;
       if (site.design_fingerprint && site.design_fingerprint !== fp) {
         console.log(`[job] design-change: site ${site.id} "${site.name}" stylesheets changed since last week — queueing a full design re-capture.`);
-        if (await queueRescan(site)) changed++;
+        if (await queueRescan(site)) { changed++; await invalidateBaselines(site.id).catch((err) => console.error(`[job] could not invalidate design baselines for site ${site.id}:`, err.message)); }
         else continue; // not queued (a job is already pending, or no usable profile yet): keep the old fingerprint so the change is seen again next week
       }
       if (site.design_fingerprint !== fp) await save(site.id, fp);

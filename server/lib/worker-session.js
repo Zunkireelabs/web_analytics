@@ -12,12 +12,20 @@ import { hourInTimezone } from './ship-window.js';
 // The window is counted in the laptop's own time zone (Nepal), NOT the server's: the server runs on India time (+05:30, TZ=Asia/Kolkata), which would make
 
 // "17:00" 5:15 PM in Nepal. Override with WORKER_SESSION_TZ.
-export const workerSessionTimezone = (env = process.env) => env.WORKER_SESSION_TZ || 'Asia/Kathmandu';
+export const workerSessionTimezone = (env = process.env) => env.WORKER_TIMEZONE || env.WORKER_SESSION_TZ || 'Asia/Kathmandu'; // WORKER_SESSION_TZ is the older name, still honoured
+
+/** WORKER_CUTOFF_TIME "HH:MM" (24h) -> minute of day. A missing or malformed value falls back to 16:00 rather than moving the day's delivery by accident. */
+export function parseCutoffMinute(value) {
+  const m = /^\s*([01]?\d|2[0-3]):([0-5]\d)\s*$/.exec(String(value ?? ''));
+  return m ? Number(m[1]) * 60 + Number(m[2]) : 16 * 60;
+}
+const hhmm = (min) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
 
 export const SESSION_START_MINUTE = 10 * 60 + 30; // 10:30
 // THE DAY (owner's rule, 2026-11-29): the worker writes fixes from 10:30 to 16:00. Nothing opens a pull request on a client's repo before 16:00; at 16:00 each client gets ONE commit,
 // ONE push and ONE pull request holding the whole day's work. From 16:00 to 17:00 people review and merge on stage, and at 17:00 the batches that were merged are promoted to main.
-export const SESSION_CUTOFF_MINUTE = 16 * 60;     // 16:00 = the delivery time (was 17:00 until 2026-11-29)
+export const SESSION_CUTOFF_MINUTE = parseCutoffMinute(process.env.WORKER_CUTOFF_TIME); // default 16:00 = the delivery time; read once at start, like the crons derived from it
+export const CUTOFF_LABEL = hhmm(SESSION_CUTOFF_MINUTE);
 /**
  * The cron expression that ticks the session, DERIVED from the window so the two can never disagree. They were two hand-edited numbers:
  * on 2026-11-25 the cut-off in code said 16:00 while the deployed cron line still stopped at 13:55, so no pass could start after 14:00.
@@ -39,7 +47,7 @@ export const deliveryCloseCron = () => `${CLOSE_RETRY_MIN.map((x) => (SESSION_CU
 export const closeIsForced = (timezone, now = new Date()) => minuteOfDay(timezone, now) >= SESSION_CUTOFF_MINUTE + CLOSE_FORCE_AFTER_MIN;
 
 export const DELIVERY_MINUTE = SESSION_CUTOFF_MINUTE;
-export const PROMOTION_MINUTE = 17 * 60;           // 17:00: the batches merged on stage are promoted to main (lib/stage-promotion.js)
+export const PROMOTION_MINUTE = SESSION_CUTOFF_MINUTE + 60; // an hour after the cut-off (17:00 by default): the batches merged on stage are promoted to main (lib/stage-promotion.js)
 export const stagePromotionCron = () => `${PROMOTION_MINUTE % 60} ${Math.floor(PROMOTION_MINUTE / 60)} * * *`;
 
 /**
@@ -114,9 +122,9 @@ export function describeSession({ timezone, now = new Date(), workerOnline, last
   if (!workerMode(env)) return { mode: 'api', message: 'Fixes are written by the AI provider API.' };
   const w = sessionWindow(timezone, now);
 
-  if (workerOnline && w.open) return { mode: 'worker', state: last?.running ? 'writing' : 'connected', message: last?.running ? 'The laptop worker is writing today\'s fixes.' : `The laptop worker is connected. Today\'s fixes are written until 17:00 (${w.minutesLeft} min left).` };
-  if (workerOnline) return { mode: 'worker', state: 'connected-outside-window', message: 'The laptop worker is connected. Fixes are written between 10:30 and 17:00; anything left is picked up then.' };
-  if (w.open) return { mode: 'worker', state: 'waiting', message: `Waiting for the laptop worker. Open the laptop and start it: the day's fixes are written until 17:00 (${w.minutesLeft} min left).` };
+  if (workerOnline && w.open) return { mode: 'worker', state: last?.running ? 'writing' : 'connected', message: last?.running ? 'The laptop worker is writing today\'s fixes.' : `The laptop worker is connected. Today\'s fixes are written until ${CUTOFF_LABEL} (${w.minutesLeft} min left).` };
+  if (workerOnline) return { mode: 'worker', state: 'connected-outside-window', message: `The laptop worker is connected. Fixes are written between 10:30 and ${CUTOFF_LABEL}; anything left is picked up then.` };
+  if (w.open) return { mode: 'worker', state: 'waiting', message: `Waiting for the laptop worker. Open the laptop and start it: the day's fixes are written until ${CUTOFF_LABEL} (${w.minutesLeft} min left).` };
 
   return { mode: 'worker', state: 'idle', message: 'The laptop worker is not connected. It is next needed from 10:30.' };
 }

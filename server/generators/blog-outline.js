@@ -14,7 +14,8 @@ import { getSiteProfile } from '../store/data-analyst.js';
 import { tenantIndustries } from '../agents/lib/seo-tenant-context.js';
 import { tenantContextTextFor, loadBusinessContext, businessContextPrompt } from '../lib/tenant-context.js';
 import { contentFocusLine } from '../lib/business-profile.js';
-import { attributionNote, globalGrowthNote, agencyCreditLine } from '../agents/lib/zunkireelabs-growth-policy.js';
+import { attributionNote, globalGrowthNote } from '../agents/lib/zunkireelabs-growth-policy.js';
+import { teamByline } from './lib/author-profile.js';
 import { llmFailure } from './lib/llm-error.js';
 import { getFileContent } from '../github/client.js';
 import { loadSiteStyleRules, normalizeContent, styleRulesPrompt } from './lib/site-style-rules.js';
@@ -418,7 +419,8 @@ export async function generate({ siteId, params }) {
   // sentence in its own section is also never subject to the "did the model
   // invent this" grounding concern attributionNote()'s soft in-body mention
   // already accepts the risk of.
-  const creditLine = agencyCreditLine(site);
+  // The post ends with the client's own team byline ("By the MOBILISE Team"), never an agency credit. Zunkiree Labs' own blog (client 1) keeps no such section.
+  const creditLine = site?.client_number === 1 ? null : teamByline(site);
   if (creditLine) sections = [...sections, { heading: 'About This Post', body: creditLine }];
 
   // Best-effort, same reasoning as the homepage-grounding fetch above: a

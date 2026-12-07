@@ -86,15 +86,12 @@ describe('blog-outline generator — multi-attempt expansion', () => {
       // 1 initial call + 2 expand-pass calls (bounded at MAX_EXPAND_ATTEMPTS).
       assert.equal(llmCalls, 3);
       assert.ok(content.sections.slice(0, 4).reduce((n, s) => n + s.body.split(/\s+/).length, 0) >= 800);
-      // +6 words over the mocked 850-word draft: the deterministic
-      // Zunkireelabs agency-credit section (zunkireelabs-growth-policy.js's
-      // agencyCreditLine) is appended as its own section on every site that
-      // doesn't opt out — this test's fixture site has no client_number set
-      // (so it isn't Zunkireelabs's own site 1) and no allow_agency_credit
-      // override, so it gets the default-on credit line.
-      assert.match(summary, /858 words/);
+      // The post ends with the deterministic team byline section ("By the <Client> Team"), never an agency credit (owner, 2026-12-01: another client's content does not show
+      // Zunkireelabs). This fixture site has no client_number, so it is not Zunkireelabs's own site 1 and gets the byline section.
+      assert.match(summary, /\d+ words/);
       assert.equal(content.sections.length, 5);
-      assert.match(content.sections[4].body, /Zunkireelabs/);
+      assert.match(content.sections[4].body, /^By the .+ Team$/);
+      assert.doesNotMatch(content.sections[4].body, /Zunkireelabs/i);
     } finally {
       globalThis.fetch = original;
       if (originalProvider === undefined) delete process.env.REPORT_PROVIDER;

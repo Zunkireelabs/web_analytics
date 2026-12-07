@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { detectDeclines, MIN_BASELINE_IMPRESSIONS } from './decline-detection.js';
+import { detectDeclines, MIN_BASELINE_IMPRESSIONS, baselineFloorFor, MIN_FLOOR_IMPRESSIONS } from './decline-detection.js';
 
 // Pure over two metric maps — no database, no GSC. The maps are the exact
 // shape growth-scoring.js's buildPageMetrics returns.
@@ -122,5 +122,29 @@ describe('detectDeclines — leading map', () => {
     const prior = m([['/a', { impressions: 1000, clicks: 50, ctr: 0.05, avgPosition: 4 }]]);
     const { declines, leading } = detectDeclines(prior, prior);
     assert.equal(declines.size + leading.size, 0);
+  });
+});
+
+
+describe('baselineFloorFor: the volume bar scales to the size of the site', () => {
+  const m = (...imps) => new Map(imps.map((i, n) => [`/p${n}`, { impressions: i, clicks: 0, ctr: 0, avgPosition: 10 }]));
+  test('a large site keeps the original 100-impression bar', () => {
+    assert.equal(baselineFloorFor(m(900, 400, 300, 250, 200), {}), MIN_BASELINE_IMPRESSIONS);
+  });
+  test('a small site (median page 12 impressions a week) is held at the noise floor, not at 100', () => {
+    assert.equal(baselineFloorFor(m(60, 30, 12, 9, 7, 5, 3), {}), 9 < MIN_FLOOR_IMPRESSIONS ? MIN_FLOOR_IMPRESSIONS : 9);
+  });
+  test('a mid-size site uses its own median page', () => {
+    assert.equal(baselineFloorFor(m(200, 80, 60, 45, 30), {}), 60);
+  });
+  test('no data keeps the original bar, and the env override wins', () => {
+    assert.equal(baselineFloorFor(new Map(), {}), MIN_BASELINE_IMPRESSIONS);
+    assert.equal(baselineFloorFor(m(900, 400), { DECLINE_MIN_BASELINE_IMPRESSIONS: '25' }), 25);
+  });
+  test('a page below the default bar is now judged on a small site (it fell 60% and its position slid)', () => {
+    const prior = new Map([['/a', { impressions: 40, clicks: 4, ctr: 0.1, avgPosition: 6 }]]);
+    const current = new Map([['/a', { impressions: 14, clicks: 1, ctr: 0.07, avgPosition: 9 }]]);
+    assert.equal(detectDeclines(current, prior).declines.size, 0);
+    assert.equal(detectDeclines(current, prior, { minBaseline: 20 }).declines.size, 1);
   });
 });

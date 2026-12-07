@@ -86,3 +86,28 @@ describe('forecast skill gate on the nightly sync', () => {
   });
 });
 
+
+describe('the analyst going silent is recorded with its reason', () => {
+  test('a site skipped by the findings gate, a stale site and a failing site each leave a record', async () => {
+    const recorded = [];
+    await runAnalystFusionForAllSites({
+      listSites: async () => [{ id: 1, name: 'A' }, { id: 2, name: 'B' }, { id: 3, name: 'C' }],
+      gate: { state: 'complete', covered: new Set([2, 3]), excluded: { 1: 'run_predictions: page_query is 55 day(s) old' } },
+      fuse: async (id) => { if (id === 3) throw new Error('boom'); return { created: 0, monitored: 1, freshness: { verdict: 'stale' } }; },
+      recordFailure: async (step, err) => { recorded.push({ step, message: err.message }); },
+    });
+    assert.deepEqual(recorded.map((r) => r.step), ['analyst fusion site 1', 'analyst fusion site 2', 'analyst fusion site 3']);
+    assert.match(recorded[0].message, /findings gate.*55 day/);
+    assert.match(recorded[1].message, /stale/);
+    assert.match(recorded[2].message, /failed: boom/);
+  });
+  test('a recording that throws never breaks the run', async () => {
+    const totals = await runAnalystFusionForAllSites({
+      listSites: async () => [{ id: 2, name: 'B' }],
+      gate: { state: 'complete', covered: new Set([2]), excluded: {} },
+      fuse: async () => ({ created: 0, monitored: 1, freshness: { verdict: 'stale' } }),
+      recordFailure: async () => { throw new Error('db down'); },
+    });
+    assert.equal(totals.stale, 1);
+  });
+});
