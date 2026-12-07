@@ -73,26 +73,26 @@ describe('daily sync on a real database', { skip }, () => {
     const site = await dbm.createClientSite({ name: `zero-imp-${d}`, websiteDomain: d, timezone: 'UTC', propertyType: 'website' });
     created.push(site.id);
     const day = new Date(Date.now() - 5 * 86400000).toISOString().slice(0, 10);
-    const ranking = ['/', '/blog/hit', '/blog/hit2', '/blog/hit3', '/blog/hit4'];
+    const ranking = ['/', '/blog/hit', '/blog/hit2', '/blog/hit3', '/blog/hit4', '/blog/hit5'];
     for (const [i, p] of ranking.entries()) {
       await dbm.query(`INSERT INTO gsc_query_page (site_id, date, query, page, clicks, impressions, ctr, position) VALUES ($1,$2,$3,$4,$5,200,0.05,4)`,
         [site.id, day, `q${i}`, `https://${d}${p}`, 30 - i]);
     }
-    for (const p of ['/blog/a', '/blog/b', '/blog/c', '/blog/d', '/privacy', ...ranking]) {
+    for (const p of ['/blog/a', '/blog/b', '/blog/c', '/blog/d', '/blog/e', '/blog/f', '/privacy', ...ranking]) {
       await dbm.query(`INSERT INTO page_inventory (site_id, page, discovered_via, first_seen_at) VALUES ($1, $2, 'sitemap', now() - interval '60 days')`, [site.id, `https://${d}${p}`]);
     }
     const first = await syncZeroImpressionPages(site.id);
-    assert.equal(first.invisible, 4);
+    assert.equal(first.invisible, MAX_PER_SITE_PER_DAY + 1); // one more than the cap, so the cap is what limits it
     assert.equal(first.created, MAX_PER_SITE_PER_DAY);
     const recs = (await dbm.query(`SELECT * FROM recommendations WHERE site_id = $1 ORDER BY id`, [site.id])).rows;
-    assert.equal(recs.length, 3);
+    assert.equal(recs.length, MAX_PER_SITE_PER_DAY);
     for (const r of recs) {
       assert.equal(r.recommendation_type, 'internal-links');
       assert.equal(r.risk_tier, 'safe');
       assert.match(r.page, /\/blog\/hit\d?$/, 'linked from a page in the same section');
-      assert.match(r.params.mustLinkTo, /\/blog\/[abcd]$/);
+      assert.match(r.params.mustLinkTo, /\/blog\/[a-f]$/);
     }
-    assert.equal(new Set(recs.map((r) => r.page)).size, 3, 'each source page carries one open link fix');
+    assert.equal(new Set(recs.map((r) => r.page)).size, MAX_PER_SITE_PER_DAY, 'each source page carries one open link fix');
     const second = await syncZeroImpressionPages(site.id);
     assert.equal(second.created, 1, 'only the one page not yet queued');
     assert.equal((await syncZeroImpressionPages(site.id)).created, 0, 'nothing is queued twice within 30 days');

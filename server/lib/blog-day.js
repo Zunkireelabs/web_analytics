@@ -1,5 +1,5 @@
-// Blog days. Every Nth day is a shared blog day for all projects: that day's queue holds the blog drafts plus any high-priority fixes, nothing else,
-// so the day's AI writing is the blogs. The other days hold no blog and run the normal fixes. That keeps blog writing (the heaviest requests) to one day in three and
+// Blog days. Every Nth day is a shared blog day for all projects: that day's queue writes the blogs first, then the normal fixes.
+// The other days hold no blog and run the normal fixes. That keeps blog writing (the heaviest requests) to one day in three and
 // the other days lighter. Off unless BLOG_DAY_EVERY_N_DAYS is set to 2 or more (the plan is 3): with it unset, 0 or 1 a blog is queued daily exactly as before, so
 // deploying this code changes nothing by itself.
 const DAY_MS = 86_400_000;
@@ -33,6 +33,8 @@ export function blogDayMax(env = process.env) {
 
 export function applyBlogDay(candidates, mode) {
   if (!Array.isArray(candidates) || mode === 'off' || !mode) return candidates;
-  if (mode === 'blog') return candidates.filter((r) => r?.recommendation_type === BLOG || r?.priority === 'high');
+  // A blog day writes the blogs FIRST and then runs the day's fixes (owner's rule, 2026-12-01). It used to drop every non-high fix, which read as "30 eligible, taking 0".
+  // The blogs already run first (placeReservedContentEarly, and the blog-first order in the run loop), so nothing is filtered here.
+  if (mode === 'blog') return candidates;
   return candidates.filter((r) => r?.recommendation_type !== BLOG);
 }

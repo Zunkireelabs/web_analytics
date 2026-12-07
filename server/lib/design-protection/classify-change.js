@@ -18,7 +18,7 @@ export const CONFIRMED_NOT_VISIBLE = new Set([
 export const VISIBLE_KINDS = Object.freeze({
   'blog-outline': 'article', 'new-page': 'page', 'landing-page': 'page', 'service-page': 'page', 'location-page': 'page', 'comparison-page': 'page',
   faq: 'faq', 'qa-content': 'faq', 'direct-answer': 'prose', 'expand-content': 'prose', 'refresh-content': 'prose', 'internal-links': 'related-links',
-  breadcrumbs: 'breadcrumbs', 'blog-image': 'image', 'meta-title': 'headline', table: 'table', 'comparison-table': 'table',
+  breadcrumbs: 'breadcrumbs', 'blog-image': 'image', 'meta-title': 'headline', table: 'table', 'comparison-table': 'table', cta: 'cta',
 });
 
 // Kinds that are a FORMAT: the page must already show one of these somewhere on the template, or the agent would be inventing a design.

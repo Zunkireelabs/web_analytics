@@ -11,7 +11,7 @@
 //   blocked              measured to differ from the template (or damage something outside the change)
 // `blocked` (the flag) is mode-aware: only 'enforce' holds. `wouldBlock` is true in every mode, so the log period measures false positives.
 
-export const REPAIRABLE_KINDS = new Set(['foreign-classes', 'font-family', 'text-color', 'link-color', 'font-weight', 'heading-scale', 'body-size', 'line-height', 'table-text-size', 'faq-question-style', 'radius', 'second-h1', 'skipped-heading-level', 'mobile-overflow', 'container-width']);
+export const REPAIRABLE_KINDS = new Set(['foreign-classes', 'font-family', 'text-color', 'link-color', 'font-weight', 'heading-scale', 'body-size', 'line-height', 'table-text-size', 'faq-question-style', 'radius', 'low-contrast', 'section-text-color', 'second-h1', 'skipped-heading-level', 'mobile-overflow', 'container-width']);
 // Never repaired by rewriting the change: they say the change reached outside itself. (container-width IS repairable: the repair strips the block's own inline
 // widths and scroll-wraps wide tables, and the same render check must then measure it inside the template's column before anything ships.)
 export const NOT_REPAIRABLE_KINDS = new Set(['outside-changed', 'unrelated-pages-changed']);

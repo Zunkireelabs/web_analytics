@@ -9,11 +9,11 @@ const LOCAL = /@(localhost|127\.0\.0\.1):55432\//.test(process.env.DATABASE_URL 
 const SITE_A = 990001; const SITE_B = 990002;
 
 describe('design protection store + baseline queue (real local Postgres)', { skip: !LOCAL }, () => {
-  let store; let db; let capture; let server; let base;
+  let store; let db; let capture; let server; let base; let ref;
   const launch = () => chromium.launch({ headless: true, args: ['--no-sandbox'] });
   before(async () => {
-    store = await import('./store.js'); db = await import('../../db.js'); capture = await import('../../design-agent/protection/capture-baseline.js');
-    for (const id of [SITE_A, SITE_B]) await db.query(`INSERT INTO sites (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`, [id, `dp-test-${id}`]);
+    store = await import('./store.js'); db = await import('../../db.js'); capture = await import('../../design-agent/protection/capture-baseline.js'); ref = await import('./component-reference.js');
+    for (const id of [SITE_A, SITE_B, 990003]) await db.query(`INSERT INTO sites (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`, [id, `dp-test-${id}`]);
     await db.query(`DELETE FROM design_baselines WHERE site_id = ANY($1)`, [[SITE_A, SITE_B]]); await db.query(`DELETE FROM design_protection_decisions WHERE site_id = ANY($1)`, [[SITE_A, SITE_B]]);
     const css = '<style>body{font:16px/1.4 Arial,sans-serif;margin:0}.wrap{max-width:700px;margin:0 auto}.post p{font-size:17px;line-height:1.7;color:#222}.post h2{font-size:30px}</style>';
     const p = (n) => `<p>${'Real article text that is long enough to be a body paragraph in the column. '.repeat(n)}</p>`;
@@ -21,7 +21,7 @@ describe('design protection store + baseline queue (real local Postgres)', { ski
     server = http.createServer((req, res) => { res.writeHead(req.url.startsWith('/blog/') ? 200 : 404, { 'content-type': 'text/html' }); res.end(pg); });
     await new Promise((r) => server.listen(0, '127.0.0.1', r)); base = `http://127.0.0.1:${server.address().port}`;
   });
-  after(async () => { server?.close(); await db.query(`DELETE FROM sites WHERE id = ANY($1)`, [[SITE_A, SITE_B]]); await db.pool?.end?.(); });
+  after(async () => { server?.close(); await db.query(`DELETE FROM sites WHERE id = ANY($1)`, [[SITE_A, SITE_B, 990003]]); await db.pool?.end?.(); });
 
   test('requesting is idempotent, and a baseline belongs to ONE project and ONE template', async () => {
     await store.requestBaseline(SITE_A, 'group:g1'); await store.requestBaseline(SITE_A, 'group:g1');
@@ -61,5 +61,22 @@ describe('design protection store + baseline queue (real local Postgres)', { ski
     assert.equal(saved.tokens.desktop.p.fontSize, 17); assert.equal(saved.tokens.mobile.p.fontSize, 17); assert.equal(store.baselineUsability(saved).usable, true);
     assert.equal(store.baselineUsability(await store.getBaseline(SITE_A, 'group:empty')).reason, 'capture-failed');
     assert.equal(await store.getBaseline(SITE_A, 'group:blog'), null, 'the other project got nothing from this capture');
+  });
+
+  const SITE_C = 990003;
+  test('components are saved onto an existing baseline only, read back only when verified+fresh+same fingerprint, scoped to project and template', async () => {
+    const cand = ref.buildFaqCandidate('<section><h2>FAQ</h2><details><summary>Q?</summary><p>A</p></details></section>');
+    const rec = ref.componentRecord(cand, { desktop: { ok: true }, mobile: { ok: true } }, { designFingerprint: 'fp1' });
+    assert.equal(await store.saveComponents(SITE_C, 'group:x', { faq: rec }), false, 'no baseline row yet: nothing is created');
+    await store.saveBaseline(SITE_C, 'group:x', { status: 'ready', tokens: { desktop: {} }, sampleUrls: ['/a'] });
+    assert.equal(await store.saveComponents(SITE_C, 'group:x', { faq: rec }), true);
+    assert.ok((await store.loadVerifiedComponent(SITE_C, 'group:x', 'faq', { siteFingerprint: 'fp1' })).component?.wrapper);
+    assert.equal((await store.loadVerifiedComponent(SITE_C, 'group:x', 'faq', { siteFingerprint: 'fp2' })).reason, 'design-changed');
+    assert.equal((await store.loadVerifiedComponent(SITE_C, 'group:other', 'faq')).component, null, 'another template never sees it');
+    assert.equal((await store.loadVerifiedComponent(SITE_B, 'group:x', 'faq')).component, null, 'another project never sees it');
+  });
+  test('a design change invalidates the project\'s baselines (re-requested for recapture), and its stored component is no longer served as a ready baseline', async () => {
+    assert.equal(await store.invalidateSiteBaselines(SITE_C), 1);
+    assert.equal(store.baselineUsability(await store.getBaseline(SITE_C, 'group:x')).reason, 'capture-requested');
   });
 });

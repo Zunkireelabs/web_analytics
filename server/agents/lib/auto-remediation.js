@@ -1,20 +1,26 @@
 import { applyBlogDay, blogDayMode } from '../../lib/blog-day.js';
 import { deliveryHeld, deferToWorker } from '../../lib/worker-session.js';
 import { makePageSourceResolver } from '../../implementers/lib/page-source-resolver.js';
-import { listOpenRecommendations, closeRecommendation, blockRecommendation } from '../../store/recommendations.js';
+import { listOpenRecommendations, closeRecommendation, blockRecommendation, refreshRecommendationBlockState } from '../../store/recommendations.js';
+import { attemptSummaryByFinding } from '../../store/recommendation-attempts.js';
 import { getDraft, getDraftedFindingIds, getPendingDraftFilePaths, submitDraftForApproval, updateDraft, markDraftAbandoned, recordMergeFailure, requeueUnpushedBatchDraft } from '../../store/drafts.js';
 import { getSiteById } from '../../store/read.js';
 import { recordItemOutcome } from '../../lib/delivery-cycle.js';
 import { workerSessionTimezone } from '../../lib/worker-session.js';
-import { resolveFile } from '../../implementers/lib/url-file-map.js';
+import { resolveFile, resolveMarkers } from '../../implementers/lib/url-file-map.js';
 import { generateDraft, approveAndPublishDraftUnattended, autoSelectMetaTitle, finalizeBatchPr, pushDraftBranch, openDraftPr } from '../../routes/action-center.js';
-import { batchBranchName, beginBatchPush, resumeStagedBatch, pushDraftBranch as pushFileEditsOntoBatch } from '../../implementers/lib/github-ops.js';
+import { baseBranch, batchBranchName, beginBatchPush, resumeStagedBatch, pushDraftBranch as pushFileEditsOntoBatch } from '../../implementers/lib/github-ops.js';
 import { classifyRecommendation, AUTONOMY_DECISION } from './autonomy-decision.js';
 import { getLearnedConfidenceMap, recordOutcome, PROBATION_COOLDOWN_MS } from './generator-learning.js';
 import { maybeEscalateToCodeRepair } from './code-self-repair.js';
 import { isOnboardingAnalysisPending } from '../../implementers/lib/onboarding-readiness.js';
+import { workerMode } from '../../lib/claude-worker-provider.js';
+import { restoreGeneratorIfValidated } from './generator-learning.js';
+import { resolveBlockedRows, pickControlledRetries, reviewOnlyDecision, diagnoseDemotedGenerator } from './worker-led.js';
+import { query } from '../../db.js';
+import { settleCasesForRecommendation } from '../../store/recovery-cases.js';
 import { applyPacing, applyConvergenceCap, applyRefusalCap } from './ship-pacing.js';
-import { getLastKnownRateLimit, RATE_LIMIT_RESERVE } from '../../github/client.js';
+import { getLastKnownRateLimit, RATE_LIMIT_RESERVE, getFileContent } from '../../github/client.js';
 import { buildDailyQueue } from './daily-queue.js';
 import { loadDeclines } from './decline-detection.js';
 import { listActionableAnalystEvidence } from '../../store/analyst-evidence.js';
@@ -39,7 +45,7 @@ import { getProtectedPageSet } from '../../store/protected-pages.js';
 import { getSuppressionSet, isSuppressed, isSuppressionEnforcing } from '../../store/fix-suppressions.js';
 import { makeAllowance, countTrialsThisWeek, isRestore, recordTrial } from './protected-title-trials.js';
 import { checkPreconditions, isPreconditionsEnforcing } from './preconditions.js';
-import { splitProtectedQueueItems, splitProtectedFileEdits, protectedFilePaths } from './protected-pages.js';
+import { splitProtectedQueueItems, splitProtectedFileEdits, protectedFilePaths, isProtectedChange } from './protected-pages.js';
 import { sanitizeForCustomer } from '../../lib/errors.js';
 import { verifyRecommendation, VERIFICATION_DECISION } from '../../generators/lib/verification-layer.js';
 import { needsTypeReview } from '../../generators/lib/content-type.js';
@@ -265,6 +271,27 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
   // Protected-page title changes: a few a week ship on their own and are put back if they cost clicks
   // (protected-title-trials.js). Read once per run; a failed count means no allowance this run, never an unlimited one.
   const titleAllowance = makeAllowance(await countTrialsThisWeek(siteId).catch(() => Infinity));
+  const workerLed = workerMode();
+  // WORKER-LED (worker-led.js): first clear what blocks the top of the list. The gates run again with their self-heal on (including the worker-assisted file lookup); a row whose
+  // blocker clears is drafted like any other, one that stays blocked keeps its exact reason and is reported.
+  const reviewOnlyIds = new Set();
+  const workerState = { demoted: new Map(), diagnosed: new Set() };
+  if (workerLed) {
+    try {
+      const { createRecommendationGates } = await import('./recommendation-gates.js');
+      const gates = createRecommendationGates(siteId, site);
+      const prepareForRec = async (rec) => {
+        const markers = resolveMarkers(site, rec.page, rec.recommendation_type);
+        if (!markers) return { status: 'blocked', reason: 'no marker configuration for this generator on this page' };
+        const { prepareTemplate } = await import('../../implementers/lib/template-preparer.js');
+        const { fetchMainPage, normalizeUrl } = await import('../../free-audit/fetchPage.js');
+        return prepareTemplate(site, rec.page, markers, { fetchFile: getFileContent, fetchLivePage: (u) => fetchMainPage(normalizeUrl(u)), branch: baseBranch(site) });
+      };
+      const res = await resolveBlockedRows(rows, gates, { refresh: refreshRecommendationBlockState, siteId, prepare: prepareForRec, log: (m) => console.log(`[auto-remediation] ${clientLabel}: ${m}`) });
+      if (res.tried) console.log(`[auto-remediation] ${clientLabel}: worker-led — ${res.tried} blocked item(s) re-checked with repair on: ${res.cleared} cleared, ${res.dropped} no longer real, ${res.stillBlocked.length} still blocked.`);
+      for (const b of res.stillBlocked.slice(0, 10)) console.log(`[auto-remediation] ${clientLabel}:   still blocked ${b.type} #${b.id}: ${b.reason}`);
+    } catch (err) { console.error(`[auto-remediation] ${clientLabel}: worker-led blocker resolution failed (${err.message}); blocked items stay held this run.`); }
+  }
   const eligible = rows.filter((r) => {
     if (r.finding_ids.some((fid) => draftedFindingIds.has(fid))) return false;
     if (pendingDraftFilePaths.has(resolveFile(site, r.page))) return false;
@@ -284,6 +311,22 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
     const classified = classifyRecommendation(r, learnedMap, protectedPages);
     if (classified.decision === AUTONOMY_DECISION.SAFE_TO_AUTO_EXECUTE) return true;
     if (titleAllowance.allow(r, classified)) return true;
+    // WORKER-LED (owner's rule, 2026-12-02): what the overnight agents found goes to the Claude worker, which fixes it or clears what blocked it. A blocked item, a
+    // non-safe generator and a demoted generator are no longer held back here. The one thing still held is a change to a page that already earns clicks/impressions
+    // (title/meta/canonical/content): that is the protected-pages rule and the worker does not override it. What is taken here instead of held is PREPARED for approval
+    // (reviewOnlyIds): it is drafted and validated but left as a draft, not shipped unattended.
+    if (workerLed) {
+      const d = reviewOnlyDecision(r, classified, { protectedHeld: isProtectedChange(r, protectedPages), isDemoted: !!learnedMap.get(r.recommendation_type)?.demote, state: workerState });
+      // Once per demoted generator per run: find WHY it fails and send that to the platform's code self-repair (a PR for a person to merge). Never blocks the item.
+      if (learnedMap.get(r.recommendation_type)?.demote && !workerState.diagnosed.has(r.recommendation_type)) {
+        workerState.diagnosed.add(r.recommendation_type);
+        diagnoseDemotedGenerator(siteId, r.recommendation_type, { queryFn: query, escalate: maybeEscalateToCodeRepair, restore: (sid, gid) => restoreGeneratorIfValidated(sid, gid, { learnedMap }) })
+          .then((dx) => console.log(`[auto-remediation] ${clientLabel}: demoted generator ${dx.generatorId}: ${dx.status}${dx.rootCause ? ` — cause "${dx.rootCause.slice(0, 120)}" (${dx.count}/${dx.total})` : ''}${dx.intervention ? `. Needs: ${dx.intervention}` : ''}`))
+          .catch((err) => console.error(`[auto-remediation] ${clientLabel}: diagnosing demoted generator ${r.recommendation_type} failed: ${err.message}`));
+      }
+      if (d.take) { reviewOnlyIds.add(r.id); return true; }
+      return false; // held: a protected page, a blocker that did not clear, or a demoted generator's attempts for today are used (the one-off probation probe is replaced by this)
+    }
     return isProbationProbe(r);
   });
   for (const generatorId of probedGeneratorIds) {
@@ -321,6 +364,8 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
   // item-specific reason stops being auto-drafted. It stays open and fully
   // visible — what stops is spending a model call per run to reach the same
   // error. See ship-pacing.js for the measured churn this ends.
+  // Worker-led: the caps on items that failed/refused before do not hold them back; the worker is the one who retries them (still once per day, and a generator that
+  // fails twice in one run is still quarantined for the rest of that run by the loop below, so nothing spins).
   const { converged, notes: convergenceNotes } = await applyConvergenceCap(site, paced);
   for (const note of convergenceNotes) console.log(`[auto-remediation] ${clientLabel}: ${note}`);
 
@@ -328,8 +373,18 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
   // refusal never creates one, so a permanently-refusing item slipped past
   // both it and the learned score. See applyRefusalCap for the live case (one
   // item refused 22 times, re-attempted hourly).
-  const { kept: candidates, notes: refusalNotes } = await applyRefusalCap(site, converged);
+  const { kept: cappedKept, notes: refusalNotes } = await applyRefusalCap(site, converged);
   for (const note of refusalNotes) console.log(`[auto-remediation] ${clientLabel}: ${note}`);
+  // Worker-led: an item the caps held gets ONE controlled retry a day (never within 20h of its last attempt, a few per site), prepared for approval, not shipped.
+  let candidates = cappedKept;
+  if (workerLed && cappedKept.length < paced.length) {
+    const retries = pickControlledRetries(paced, cappedKept, await attemptSummaryByFinding(siteId).catch(() => new Map()));
+    for (const r of retries) reviewOnlyIds.add(r.id);
+    if (retries.length) {
+      candidates = [...cappedKept, ...retries];
+      console.log(`[auto-remediation] ${clientLabel}: worker-led — ${retries.length} item(s) held by the failure/refusal caps get one controlled retry today (review-only): ${retries.map((r) => `#${r.id}`).join(', ')}.`);
+    }
+  }
 
   // Daily budget. `remaining` can go negative if the limit was lowered
   // mid-day after work was already done — Math.max keeps that a clean "no
@@ -522,7 +577,7 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
     console.log(`[auto-remediation] ${clientLabel}: ${candidates.length} eligible, taking ${budgeted.length} within today's budget (${spentToday}/${dailyLimit} already used); ${candidates.length - budgeted.length} deferred to tomorrow.`);
   }
 
-  return { ctx: { titleAllowance, budgeted, candidates, ceiling, dailyLimit, eligible, fileEditsQueueItems, learnedRepairQueueItems, now, preconditionsEnforced, queue, remaining, rows, selection, selectionDeferred, spentToday, surge } };
+  return { ctx: { reviewOnlyIds, titleAllowance, budgeted, candidates, ceiling, dailyLimit, eligible, fileEditsQueueItems, learnedRepairQueueItems, now, preconditionsEnforced, queue, remaining, rows, selection, selectionDeferred, spentToday, surge } };
 }
 
 export async function autoRemediateSafeRecommendations(siteId, {
@@ -559,7 +614,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
 
   const selection_ = await selectRemediationCandidates(site, siteId, { globalRemaining, onboardingAnalysisPending, finish, clientLabel });
   if (selection_.done) return selection_.done;
-  const { titleAllowance, budgeted, candidates, ceiling, dailyLimit, eligible, fileEditsQueueItems, learnedRepairQueueItems, now, preconditionsEnforced, queue: selectedQueue, remaining, rows, selection, selectionDeferred: selectedDeferred, spentToday, surge } = selection_.ctx;
+  const { reviewOnlyIds, titleAllowance, budgeted, candidates, ceiling, dailyLimit, eligible, fileEditsQueueItems, learnedRepairQueueItems, now, preconditionsEnforced, queue: selectedQueue, remaining, rows, selection, selectionDeferred: selectedDeferred, spentToday, surge } = selection_.ctx;
   const queue = drainOnly ? [] : selectedQueue;
   const selectionDeferred = drainOnly ? [] : selectedDeferred;
 
@@ -873,7 +928,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
         // Lets draftShipState tell a live commit on THIS run's branch from a
         // ghost on a prior day's (see lib/draft-ship-state.js).
         batchBranch: branchName,
-        reviewFirst,
+        reviewFirst: reviewFirst || reviewOnlyIds.has(rec.id),
         holdUnknownPageType: true,
         site,
       });
@@ -907,6 +962,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
         shipped++;
         liftQuarantine(rec.recommendation_type);
         recordOutcome(siteId, rec.recommendation_type, 'shipped', { recommendationId: rec.id, draftId: approved.id }).catch(() => {});
+        settleCasesForRecommendation(siteId, rec.id, { ok: true, detail: 'already shipped' });
         consecutiveSystemicFailures = 0;
         continue;
       }
@@ -980,6 +1036,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
         break;
       }
       failed++;
+      settleCasesForRecommendation(siteId, rec.id, { ok: false, detail: err?.message || 'failed' });
       // A REFUSAL is not a fault, and must not feed the systemic breaker.
       //
       // Generators deliberately throw { status: 4xx, userFacing: true } when a
@@ -1318,6 +1375,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
         // logging problem must not turn a real shipped fix into a reported
         // failure. recordOutcome already swallows its own errors internally.
         recordOutcome(siteId, rec.recommendation_type, 'shipped', { recommendationId: rec.id, draftId: draft.id }).catch(() => {});
+        settleCasesForRecommendation(siteId, rec.id, { ok: true, detail: `draft ${draft.id} in the day's batch` });
         if (titleAllowance.granted.has(rec.id)) {
           const full = draft.content ? draft : await getDraft(siteId, draft.id).catch(() => draft);
           await recordTrial(siteId, rec, full);

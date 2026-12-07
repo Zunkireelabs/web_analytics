@@ -116,6 +116,8 @@ test('every registered generator has a considered dedup identity', async () => {
     // bootstrap — the page alone is the identity, same as meta-title/schema
     // for the same URL shape (see agents/lib/location-service-gap.js).
     'location-service-bootstrap',
+    // One CTA block and one table block per page (a single marker slot each, like faq): the page alone is the identity.
+    'cta', 'table',
   ]);
   const metas = await listGeneratorMeta();
   const undeclared = metas

@@ -110,6 +110,8 @@ const INTENT_BY_GENERATOR = {
   'expand-content': 'expand-existing',
   'faq': 'expand-existing',
   'qa-content': 'expand-existing',
+  table: 'expand-existing',
+  cta: 'expand-existing',
   'direct-answer': 'expand-existing',
   'internal-links': 'internal-link',
   'meta-title': 'meta',

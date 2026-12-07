@@ -7,3 +7,9 @@ export const designProtectionMode = (env = process.env) => {
 };
 // Bounded repair: how many times a failing change may be repaired and re-checked before it is quarantined.
 export const designRepairAttempts = (env = process.env) => Math.max(0, Math.min(Number(env.DESIGN_PROTECTION_REPAIR_ATTEMPTS ?? 2) || 0, 3));
+// DESIGN_NATIVE_STRICT=on enforces design PRESERVATION, it never blocks generation of a missing component:
+//   - the site's own component exists but cannot carry the draft  -> stop and say why (never a generic or projected look in its place)
+//   - the site shows no such component                            -> the standard one, styled from this site's measured tokens (standard-component.js)
+//   - no reliable tokens to style it from                         -> stop and say so (a look is never invented)
+// Off (default): today's fallbacks (the site's design-profile projections) remain for the kinds that have them. Turning it on changes which drafts can ship: the owner's call.
+export const designNativeStrict = (env = process.env) => ['on', '1', 'true'].includes(String(env.DESIGN_NATIVE_STRICT || '').toLowerCase());

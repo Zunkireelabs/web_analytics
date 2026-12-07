@@ -21,6 +21,9 @@ const resolve = (p) => new URL(p, import.meta.url).href;
 process.env.CREDENTIAL_RETRY_DELAY_MS = '0';
 
 let recommendations;
+let gateVerdicts = {}; // worker-led: the gates' verdict per page
+let protectedSet = { pages: new Set(), unknown: false };
+let attemptsLastAt = new Map(); // finding_id -> { lastAt }
 let draftedFindingIds;
 let pendingDraftFilePaths;
 let site;
@@ -63,6 +66,11 @@ let recordedItems = []; // delivery-cycle's recordItemOutcome: every per-item ou
 let preflightImpl; // (rec, ctx) => verification result — simulates verifyRecommendation's pre-flight "already resolved?" check
 
 function reset() {
+  gateVerdicts = {};
+  protectedSet = { pages: new Set(), unknown: false };
+  attemptsLastAt = new Map();
+  delete process.env.LLM_WORKER_MODE;
+  delete process.env.DELIVERY_HOLD;
   recordedItems = [];
   draftClassification = null;
   site = { id: 1, timezone: 'Asia/Kolkata', auto_remediation_enabled: true, auto_remediation_daily_limit: 30 };
@@ -122,15 +130,23 @@ function rec(id, { riskTier = 'safe', type = 'meta-title', detectingAgents = ['o
 // the loop itself, so nothing is protected (the guard has its own tests in
 // protected-pages.test.js).
 mock.module(resolve('../../store/protected-pages.js'), {
-  namedExports: { getProtectedPageSet: async () => ({ pages: new Set(), unknown: false }) },
+  namedExports: { getProtectedPageSet: async () => protectedSet },
 });
 mock.module(resolve('../../store/recommendations.js'), {
   namedExports: {
     listOpenRecommendations: async () => recommendations,
     closeRecommendation: async (id) => { calls.closed.push(id); },
     blockRecommendation: async (id, reason) => { calls.blocked.push({ id, reason }); },
+    refreshRecommendationBlockState: async (id, v) => { calls.refreshed = calls.refreshed || []; calls.refreshed.push({ id, ...v }); },
   },
 });
+// worker-led mode re-runs the gates (with self-heal) for blocked rows; the real gates need a repo, so a test supplies the verdicts.
+mock.module(resolve('./recommendation-gates.js'), {
+  namedExports: { createRecommendationGates: () => ({ evaluate: async (type, params) => gateVerdicts[params.page] ?? { drop: null, blockedReason: 'still blocked' } }) },
+});
+// worker mode turns on the staged-batch store (the day's files wait for 16:00); it needs a database, which this suite replaces.
+mock.module(resolve('../../store/batch-staging.js'), { namedExports: { loadStaged: async () => null, saveStaged: async () => {}, clearStaged: async () => {}, listStagedBranches: async () => [] } });
+
 mock.module(resolve('../../store/drafts.js'), {
   namedExports: {
     // github-ops.js imports these two; they were added after this mock was written, which left the
@@ -170,6 +186,8 @@ mock.module(resolve('../../store/read.js'), {
 mock.module(resolve('./generator-learning.js'), {
   namedExports: {
     getLearnedConfidenceMap: async () => learnedMap ?? new Map(),
+    restoreGeneratorIfValidated: async () => ({ restored: false, reason: 'mocked' }),
+    MISLABELED_OUTAGE_DETAIL: '%did not return valid JSON%',
     recordOutcome: async (siteId, generatorId, outcome) => { recordedOutcomes.push({ generatorId, outcome }); },
     // Feeds ship-pacing.js's applyRefusalCap — mocked to "nothing has ever
     // been refused" (an empty Map), same no-op-collaborator stance as the
@@ -249,7 +267,7 @@ mock.module(resolve('../../store/autonomous-slots.js'), {
 });
 const realAttempts = await import(resolve('../../store/recommendation-attempts.js'));
 mock.module(resolve('../../store/recommendation-attempts.js'), {
-  namedExports: { ...realAttempts, recordAttempt: async () => {}, countRecoveryCyclesByFinding: async () => new Map(), countRefusalRecoveryCyclesByRecommendation: async () => new Map(), attemptSummaryByFinding: async () => new Map(), listAttemptsForRecommendation: async () => [] },
+  namedExports: { ...realAttempts, recordAttempt: async () => {}, countRecoveryCyclesByFinding: async () => new Map(), countRefusalRecoveryCyclesByRecommendation: async () => new Map(), attemptSummaryByFinding: async () => attemptsLastAt, listAttemptsForRecommendation: async () => [] },
 });
 const realDeliveryCycle = await import(resolve('../../lib/delivery-cycle.js'));
 mock.module(resolve('../../lib/delivery-cycle.js'), {
@@ -2068,5 +2086,65 @@ describe('recentActEvidence: the analyst lane only trusts recent evidence', () =
   test('a row with no readable date does not count; no rows is fine', () => {
     assert.deepEqual(recentActEvidence([{ finding_id: 'x' }], { now }), []);
     assert.deepEqual(recentActEvidence(null, { now }), []);
+  });
+});
+
+
+// WORKER-LED (worker-led.js): what used to be filtered as "not eligible" is prepared by the worker instead. The worker is off unless LLM_WORKER_MODE=on.
+describe('autoRemediateSafeRecommendations — worker-led fixing', () => {
+  beforeEach(() => { reset(); process.env.LLM_WORKER_MODE = 'on'; process.env.DELIVERY_HOLD = 'off'; /* the staged-batch hold needs a database; not what is under test */ });
+
+  test('a blocked item whose blocker the gates clear is drafted and shipped; one that stays blocked is not forced', async () => {
+    recommendations = [{ ...rec(1), blocked_reason: 'No url_file_map entry resolves this page' }, { ...rec(2), blocked_reason: 'template not designed' }, rec(3)];
+    gateVerdicts = { '/p1': { drop: null, blockedReason: null } };
+    const result = await autoRemediateSafeRecommendations(1);
+    assert.deepEqual(calls.generated.sort(), ['f1', 'f3'], 'the cleared one is fixed with the rest; the still-blocked one is left with its reason');
+    assert.equal(result.shipped, 2);
+    assert.deepEqual(calls.refreshed.map((r) => [r.id, r.blockedReason, r.riskTier]), [[1, null, 'safe']], 'the cleared block is saved so the card stops saying blocked');
+  });
+
+  test('a manual-tier generator is prepared for approval: drafted, never shipped', async () => {
+    recommendations = [rec(1, { riskTier: 'manual', type: 'translation' }), rec(2)];
+    const result = await autoRemediateSafeRecommendations(1);
+    assert.deepEqual(calls.generated.sort(), ['f1', 'f2']);
+    assert.equal(result.selection.draftedForReview, 1, 'the manual one waits for a person');
+    assert.equal(result.shipped, 1, 'the safe one ships as before');
+    assert.deepEqual(calls.approved, ['d-f2']);
+  });
+
+  test('a demoted generator is tried a bounded number of times, prepared for approval', async () => {
+    learnedMap = new Map([['meta-title', { demote: true, reason: 'failed before' }]]);
+    recommendations = [1, 2, 3, 4, 5].map((i) => rec(i));
+    const result = await autoRemediateSafeRecommendations(1);
+    assert.equal(calls.generated.length, 3, 'WORKER_DEMOTED_ATTEMPTS_PER_GENERATOR defaults to 3');
+    assert.equal(result.shipped, 0);
+    assert.equal(result.selection.draftedForReview, 3);
+  });
+
+  test('an item held by the failure cap gets one controlled retry (review-only); not if it was tried in the last 20 hours', async () => {
+    failedAttempts = new Map([['f1', 9], ['f2', 9]]);
+    attemptsLastAt = new Map([['f2', { lastAt: new Date() }]]);
+    recommendations = [rec(1), rec(2), rec(3)];
+    const result = await autoRemediateSafeRecommendations(1);
+    assert.deepEqual(calls.generated.sort(), ['f1', 'f3'], '#2 was just attempted, so it waits; #1 is retried');
+    assert.equal(result.selection.draftedForReview, 1, 'the retry is left for approval');
+    assert.deepEqual(calls.approved, ['d-f3']);
+  });
+
+  test('protected pages stay held, whatever the worker could do', async () => {
+    protectedSet = { pages: new Set(['/p1']), unknown: false };
+    // canonical, not meta-title: a protected page's title may be let through by the weekly title trial (protected-title-trials.js), which is not what this test is about
+    recommendations = [rec(1, { type: 'canonical' }), rec(2, { riskTier: 'manual', type: 'canonical', page: '/p1' }), rec(3)];
+    recommendations[1].params.page = '/p1';
+    await autoRemediateSafeRecommendations(1);
+    assert.deepEqual(calls.generated, ['f3'], 'a change to a page that earns clicks is never taken, safe tier or not');
+  });
+
+  test('with the worker off nothing changes: blocked, manual and capped items stay out', async () => {
+    delete process.env.LLM_WORKER_MODE;
+    failedAttempts = new Map([['f4', 9]]);
+    recommendations = [{ ...rec(1), blocked_reason: 'x' }, rec(2, { riskTier: 'manual' }), rec(3), rec(4)];
+    await autoRemediateSafeRecommendations(1);
+    assert.deepEqual(calls.generated, ['f3']);
   });
 });

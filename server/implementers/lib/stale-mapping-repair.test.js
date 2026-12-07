@@ -12,11 +12,12 @@ const PAGE = 'https://zunkireelabs.com/';
 const STALE = 'src/pages/index.njk';
 const tpl = (permalink) => ({ content: `---\npermalink: ${permalink}\n---\n<h1>x</h1>` });
 
-function harness({ tree, files, site = mkSite(), live = site, fail = {} } = {}) {
+function harness({ tree, files, site = mkSite(), live = site, fail = {}, liveHtml = '' } = {}) {
   const calls = { writes: [], audits: [], fetched: [] };
   return {
     calls,
     deps: {
+      fetchLivePage: async () => ({ html: liveHtml }), // never the network; no heading by default, so the page-identity tier finds nothing unless a test gives one
       fetchTree: async () => { if (fail.tree) throw new Error(fail.tree); return tree ?? { files: Object.keys(files), truncated: false }; },
       fetchFile: async (_s, path) => {
         calls.fetched.push(path);
@@ -180,5 +181,39 @@ describe('repairStaleFileMapping', () => {
     assert.equal(r.outcome, 'no-match');
     assert.equal(r.auditFailed, true);
     assert.match(staleMappingBlockedReason(PAGE, r), /audit record of this attempt could not be saved/);
+  });
+});
+
+describe('stale mapping: page-identity tier (sites whose files declare no permalink; found on a real private repo)', () => {
+  const PAGE2 = 'https://zunkireelabs.com/careers';
+  const mk = () => mkSite({ url_file_map: { pages: { '/careers': { file: 'src/careers/index.njk' } } } });
+  const live = '<html><body><h1>Build your career with our global team</h1></body></html>';
+  const body = (h1) => ({ content: `<main><h1>${h1}</h1><p>text</p></main>` });
+
+  test('a moved file is re-found by its heading, passes the shared-file veto, and is re-mapped with the evidence', async () => {
+    const site = mk();
+    const h = harness({ site, liveHtml: live, files: { 'src/careers/list.njk': body('Build your career with our global team'), 'src/careers/other.njk': body('Something else entirely') } });
+    const r = await repairStaleFileMapping(site, PAGE2, 'src/careers/index.njk', h.deps);
+    assert.equal(r.outcome, 'repaired'); assert.equal(r.newFile, 'src/careers/list.njk');
+    assert.equal(h.calls.audits.at(-1).evidenceTier, 'page-identity');
+    assert.equal(h.calls.writes.length, 1);
+  });
+
+  test('two files carrying the heading is ambiguous; no readable heading finds nothing; nothing is written either way', async () => {
+    const site = mk();
+    const two = harness({ site, liveHtml: live, files: { 'src/careers/a.njk': body('Build your career with our global team'), 'src/careers/b.njk': body('Build your career with our global team') } });
+    assert.equal((await repairStaleFileMapping(site, PAGE2, 'src/careers/index.njk', two.deps)).outcome, 'ambiguous');
+    const none = harness({ site, liveHtml: '', files: { 'src/careers/a.njk': body('Build your career with our global team') } });
+    assert.equal((await repairStaleFileMapping(site, PAGE2, 'src/careers/index.njk', none.deps)).outcome, 'no-match');
+    assert.equal(two.calls.writes.length + none.calls.writes.length, 0);
+  });
+});
+
+describe('stale mapping: page-identity candidates must follow the site\'s mapping convention', () => {
+  test('a file elsewhere that merely repeats the heading is not used (real private repo: product-pages/*.html)', async () => {
+    const site = mkSite({ url_file_map: { pages: { '/mcp': { file: 'src/pages/mcp.astro' }, '/a': { file: 'src/pages/a.astro' }, '/b': { file: 'src/pages/b.astro' }, '/c': { file: 'src/pages/c.astro' } } } });
+    const h = harness({ site, liveHtml: '<h1>Workflows for MCP</h1>', files: { 'src/product-pages/mcp-workflows.html': { content: '<main><h1>Workflows for MCP</h1></main>' } } });
+    const r = await repairStaleFileMapping(site, 'https://zunkireelabs.com/mcp', 'src/pages/mcp.astro', h.deps);
+    assert.notEqual(r.outcome, 'repaired'); assert.equal(h.calls.writes.length, 0);
   });
 });

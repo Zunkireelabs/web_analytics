@@ -81,6 +81,25 @@ async function filesDeclaringPermalink(site, tree, pagePath, { fetchFile, branch
   return { matches: matches.sort(), scanned: templates.length };
 }
 
+const defaultFetchLivePage = async (u) => { const { fetchMainPage, normalizeUrl } = await import('../../free-audit/fetchPage.js'); return fetchMainPage(normalizeUrl(u)); };
+
+/** Files whose path resembles the page's AND whose text carries the live page's heading or permalink. Never throws: a failure is "no evidence". */
+async function filesCarryingPageIdentity(site, pageUrl, tree, { fetchFile, branch, fetchLivePage }) {
+  const { shortlistFiles, pageFingerprint, fileMatchesPage, followsMappingConvention } = await import('./worker-file-resolver.js');
+  const shortlist = shortlistFiles(pageUrl, tree.files);
+  let fp; try { fp = pageFingerprint((await fetchLivePage(pageUrl))?.html); } catch { return { matches: [], kinds: [], read: 0 }; }
+  if (!fp.h1) return { matches: [], kinds: [], read: 0 };
+  const matches = []; const kinds = []; let read = 0;
+  for (const path of shortlist.slice(0, 8)) {
+    const f = await fetchFile(site, path, branch).catch(() => null);
+    if (f?.content == null) continue;
+    read++;
+    const ev = fileMatchesPage(String(f.content), pageUrl, fp);
+    if (ev && followsMappingConvention(path, site, { excludeFile: null, pagePath: normalizedPath(pageUrl) })) { matches.push(path); kinds.push(ev.kind); }
+  }
+  return { matches: matches.sort(), kinds, read };
+}
+
 export async function repairStaleFileMapping(site, pageUrl, staleFile, {
   fetchTree = getRepoTree,
   fetchFile = getFileContent,
@@ -88,6 +107,7 @@ export async function repairStaleFileMapping(site, pageUrl, staleFile, {
   persist = updateSiteRepoConfig,
   record = recordCapabilityRepair,
   routes,
+  fetchLivePage = defaultFetchLivePage,
   timeoutMs = 60000,
   log = console,
 } = {}) {
@@ -132,8 +152,15 @@ export async function repairStaleFileMapping(site, pageUrl, staleFile, {
       // Conflicting evidence: the gate saw the file as missing but the tree lists it. Never "repair" a mapping that may be valid.
       if (tree.files.includes(staleFile)) throw new Unverifiable(`${staleFile} is still listed in ${site.repo_owner}/${site.repo_name}@${branch}; the mapping may not be stale`);
 
-      const { matches, scanned } = await filesDeclaringPermalink(site, tree, pagePath, { fetchFile, branch });
-      const evidence = { method: 'permalink-frontmatter', permalink: pagePath, branch, templatesScanned: scanned };
+      let { matches, scanned } = await filesDeclaringPermalink(site, tree, pagePath, { fetchFile, branch });
+      let evidence = { method: 'permalink-frontmatter', permalink: pagePath, branch, templatesScanned: scanned };
+      // Most sites do not declare permalinks (found on a real private repo: MOBILISE's files do not), so a permalink-only search can never re-find a moved or renamed file there.
+      // Second evidence tier: candidate files whose path resembles the page's, kept only when the file's own text carries the LIVE page's heading (worker-file-resolver.js).
+      // Same standard as every other tier: exactly one file, then the shared-file veto below.
+      if (matches.length === 0) {
+        const id = await filesCarryingPageIdentity(site, pageUrl, tree, { fetchFile, branch, fetchLivePage });
+        if (id.matches.length) { matches = id.matches; evidence = { method: 'page-identity', kinds: id.kinds, branch, candidatesRead: id.read }; }
+      }
 
       if (matches.length === 0) {
         return blocked('no-match', { evidence }, { candidates: [], evidence });
@@ -166,7 +193,7 @@ export async function repairStaleFileMapping(site, pageUrl, staleFile, {
       const oldEntry = cfg.pages[key] || null;
       cfg.pages[key] = { ...(oldEntry || {}), file: newFile };
       // The audit row comes FIRST: a mapping is never changed without a record of the old one, the new one and the evidence.
-      if (!(await audit('repaired', { newFile, oldEntry, newEntry: cfg.pages[key], evidence }, 'permalink-frontmatter'))) {
+      if (!(await audit('repaired', { newFile, oldEntry, newEntry: cfg.pages[key], evidence }, evidence.method))) {
         throw new Unverifiable('the audit record could not be saved, so the mapping was NOT changed');
       }
       const updated = await persist({ siteId: site.id, urlFileMap: cfg });

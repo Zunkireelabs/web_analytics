@@ -62,6 +62,12 @@ export function stripPlatformMarkers(html) {
 /** Pure. The live pages (as the profile knows them: paths or URLs) that make up a template key's baseline sample. Inverse of templateKeyFor. */
 export function urlsForTemplateKey(profile, key, { max = 3 } = {}) {
   const k = String(key || '');
+  if (k === 'site:library') {
+    // the whole site, not one template: the home page plus one page per distinct (page type, first path segment), so a component that lives on /services or /compare is found
+    const seen = new Set(); const out = [];
+    for (const p of [{ url: '/', pageType: 'home' }, ...(profile?.pages || [])]) { const key = `${p.pageType}:${firstSegment(p.url)}`; if (p.url && !seen.has(key)) { seen.add(key); out.push(p.url); } }
+    return out.slice(0, Math.max(max, 8));
+  }
   if (k.startsWith('page:')) return [k.slice(5)];
   if (k.startsWith('group:')) {
     const id = k.slice(6);

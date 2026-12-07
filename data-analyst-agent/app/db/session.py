@@ -10,9 +10,12 @@ from app.config import settings
 # against another fails with "prepared statement ... does not exist".
 # Session-mode pgbouncer (and a direct connection) don't have this failure
 # mode, but leaving the cache off costs nothing there either.
+# command_timeout bounds EVERY database call (seconds; 0 = none). Without it a call that stalls (a lock, a dropped pooler connection) waits for ever: on 2026-11-26 the nightly
+# 'investigating' stage, which only talks to the database, never finished, and the analysis job (max_instances=1) then skipped every later night. A timed-out statement raises, the
+# stage fails and is recorded, and the job's own deadline (app/ingestion/deadline.py) is the second net.
 engine = create_async_engine(
     settings.database_url, pool_pre_ping=True,
-    connect_args={"statement_cache_size": 0},
+    connect_args={"statement_cache_size": 0, **({"command_timeout": settings.db_command_timeout_seconds} if settings.db_command_timeout_seconds else {})},
 )
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 

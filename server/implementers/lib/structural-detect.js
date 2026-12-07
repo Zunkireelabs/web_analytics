@@ -2,6 +2,7 @@ import * as cheerio from 'cheerio';
 import { parse as babelParse } from '@babel/parser';
 import babelTraverse from '@babel/traverse';
 import { safeMessage } from '../../lib/errors.js';
+import { parseComponentTag } from './astro-tag.js';
 
 // Structural (AST/DOM-based) detection of a "real content container" — the
 // universal insertion engine's first layer (see insertion-engine.js). Answers
@@ -494,6 +495,43 @@ function detectAstroPrebuiltBody(fileContent, filePath) {
   return { ok: true, fileKind: 'astro-prebuilt-body', insertBeforeOffset: bodyStart + insertBody, containerDescription: 'main (its prebuilt body, after it)' };
 }
 
+// ASTRO page that is nothing but ONE layout component around its content (`<Legal title=".."> ...content... </Legal>`), where the caller has READ that layout and seen
+// its single unnamed `<slot />` sit in <main> (layout-slot.js sets opts.layoutSlotsContent). The children ARE the page body, so the blocks go last among them, before
+// the closing tag. Refused when the shape is any less plain: no proof, a self-closing or repeated root tag, or anything after the root (then end of root is not end of page).
+function detectAstroLayoutSlotBody(fileContent, filePath, opts = {}) {
+  const no = (reason, error) => ({ ok: false, reason, error });
+  if (!/\.astro$/i.test(filePath || '')) return no('not-astro', 'Not an Astro page.');
+  if (!opts.layoutSlotsContent) return no('layout-slot-unproven', 'The root layout was not read and proven to print this page body in a single <main> slot.');
+  const fm = /^---\r?\n[\s\S]*?\r?\n---[ \t]*\r?\n/.exec(fileContent);
+  const start = fm ? fm[0].length : 0;
+  const tpl = fileContent.slice(start).replace(/<!--[\s\S]*?-->/g, (c) => ' '.repeat(c.length)); // same offsets, comments (our markers too) invisible
+  const open = /^\s*<([A-Z]\w*)\b/.exec(tpl);
+  if (!open) return no('no-root-component', 'The page template does not start with one layout component.');
+  const tag = parseComponentTag(fileContent, start + open[0].lastIndexOf('<'));
+  if (!tag || /\/>$/.test(fileContent.slice(tag.start, tag.end))) return no('root-not-wrapping', `<${open[1]}> is self-closing or unparseable, so it holds no body.`);
+  const close = `</${open[1]}>`;
+  const trimmed = tpl.trimEnd();
+  if (!trimmed.endsWith(close)) return no('content-after-layout', `Something follows </${open[1]}>, so the end of the layout is not the end of the page.`);
+  if ((tpl.match(new RegExp(`<${open[1]}\\b`, 'g')) || []).length !== 1) return no('layout-repeated', `<${open[1]}> appears more than once in the template.`);
+  const closeAt = start + trimmed.length - close.length;
+  const lineStart = fileContent.lastIndexOf('\n', closeAt - 1) + 1;
+  return { ok: true, fileKind: 'astro-layout-slot', insertBeforeOffset: /^[ \t]*$/.test(fileContent.slice(lineStart, closeAt)) ? lineStart : closeAt, containerDescription: `<${open[1]}> slot (before its closing tag)` };
+}
+
+// WHY an Astro page that no strategy could place a block in is not a page to place one in. Diagnosis only: the caller still gets the same failing `reason`.
+//  redirect-stub: noindex + meta refresh, forwards at once: no visible page, never indexed.
+//  collection-template: one file builds many pages from a content collection; a block here would repeat on every page, per-page blocks belong in the entries.
+function diagnoseAstroBlock(fileContent) {
+  const head = String(fileContent);
+  if (/<meta[^>]+http-equiv=["']refresh["']/i.test(head) && /<meta[^>]+name=["']robots["'][^>]+noindex/i.test(head)) {
+    return { diagnosis: 'redirect-stub', error: 'This page is a noindex redirect stub (meta refresh and a script forward visitors at once). It has no visible content and is never indexed, so there is nowhere to place a block.' };
+  }
+  if (/getStaticPaths\s*\(/.test(head) && /getCollection\s*\(|getEntry\s*\(|<Content\s*\/>/.test(head)) {
+    return { diagnosis: 'collection-template', error: 'This is one template that builds many pages from a content collection. A block here would repeat on every page; per-page blocks belong in each entry file (map the pages to their content files).' };
+  }
+  return null;
+}
+
 // Single entry point — an ordered fallback CHAIN, not a single strategy
 // keyed off file extension. This is what lets an unrecognized/custom
 // template shape still resolve: try the detector best-suited to what the
@@ -523,6 +561,7 @@ export function detectInsertionPoint(fileContent, filePath, opts = {}) {
     attempts.push(() => detectLayoutFragmentContainer(fileContent, { minText: fragmentMinText }));
     attempts.push(() => detectBeforeFooterContainer(fileContent));   // last resort: only reached when everything above failed
     attempts.push(() => detectAstroPrebuiltBody(fileContent, filePath));   // last resort for an Astro page whose <main> only renders a prebuilt body
+    attempts.push(() => detectAstroLayoutSlotBody(fileContent, filePath, opts));   // last of all: only with proof the layout prints the children in <main>
   }
 
   // A RECOGNIZED component-shaped extension (.jsx/.tsx/.vue/.svelte) never
@@ -559,6 +598,10 @@ export function detectInsertionPoint(fileContent, filePath, opts = {}) {
     if (result.ok) return result;
     if (!firstFailure) firstFailure = result;
   }
+  if (firstFailure && /\.astro$/i.test(filePath || '') && firstFailure.reason === 'no-confident-html-container') {
+    const why = diagnoseAstroBlock(fileContent);
+    if (why) return { ...firstFailure, diagnosis: why.diagnosis, error: why.error }; // `reason` stays: expand-content-structural-fit.js matches on it
+  }
   return firstFailure || { ok: false, reason: 'unsupported-file-type', error: `No structural-detection strategy succeeded for "${filePath}".` };
 }
 
@@ -591,6 +634,9 @@ export function detectWithTrustedContainer(fileContent, filePath, fileKind, cont
   }
   if (fileKind === 'astro-prebuilt-body') {
     return detectAstroPrebuiltBody(fileContent, filePath);
+  }
+  if (fileKind === 'astro-layout-slot') {
+    return detectAstroLayoutSlotBody(fileContent, filePath, opts); // re-proven per page: a cached row never skips the layout check
   }
   if (fileKind === 'vue' || fileKind === 'svelte') {
     const extracted = extractComponentTemplateBlock(fileContent, filePath);

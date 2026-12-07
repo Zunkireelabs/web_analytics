@@ -39,6 +39,8 @@ let server; let base; let canLaunch = true;
 const PAGES = {
   '/blog/a': page({ title: 'A', faq: true, polluted: true }), '/blog/b': page({ title: 'B', marker: true }), '/blog/c': page({ title: 'C', faq: true }),
   '/blog/odd': page({ title: 'Odd', css: '.blog-post-body p{font-size:22px!important}' }), '/blog/nomarker': page({ title: 'NoMarker', marker: false }),
+  // Chayce's real shape: an H4 in a sticky sidebar column that comes AFTER the article in the DOM but sits beside it on screen
+  '/blog/sidebar': page({ title: 'Side' }).replace('<footer', '<aside class="blog-sidebar" style="position:sticky;top:0"><h4>Planning a move?</h4></aside><footer'),
   '/blog/empty': '<!doctype html><html><body><p>hi</p></body></html>',
   // a preview of a shared-file change: the nav is restyled on /legal/x and untouched on /legal/y
   '/live/x': page({ title: 'X' }), '/live/y': page({ title: 'Y' }), '/preview/x': page({ title: 'X', css: 'nav.site-nav{background:red;padding:40px}' }), '/preview/y': page({ title: 'Y' }),
@@ -128,6 +130,11 @@ describe('render before/after in the real template at 1440 and 390', () => {
     const r = await check('<h1>Another title</h1><h4>Skipped</h4><p>Text of the block that is long enough to measure properly in the browser.</p>');
     const kinds = new Set(r.heading.map((d) => d.kind)); assert.ok(kinds.has('second-h1') && kinds.has('skipped-heading-level'), [...kinds].join());
   });
+  test('a sidebar heading that follows the article in the DOM is not the heading after the block: an H2 block is not a skipped level', async (t) => {
+    if (skip()) return t.skip('no browser');
+    const r = await check('<h2>Frequently asked</h2><p>Text of the block that is long enough to measure properly in the browser.</p>', { pageUrl: url('/blog/sidebar') });
+    assert.deepEqual(r.heading, [], JSON.stringify(r.heading)); assert.equal(r.evidence.viewports.desktop.headingContext.next, null);
+  });
   test('a page with no marker, a page with no body region, and an unreachable page are "could not check", never a pass', async (t) => {
     if (skip()) return t.skip('no browser');
     assert.equal((await check(GOOD_FAQ, { pageUrl: url('/blog/nomarker') })).status, 'no-region');
@@ -193,5 +200,46 @@ describe('protectVisibleChange, real render, real baseline', () => {
     const html = `<style>nav.site-nav{display:none}</style>${GOOD_FAQ}`; const q = [];
     const r = await go({ html }, { mode: 'log', q });
     assert.deepEqual([r.ok, r.wouldBlock, r.blocked, r.html === html], [true, true, false, true]); assert.equal(q.length, 0);
+  });
+});
+
+describe('component reference: capture verifies the page\'s own FAQ in a real browser (1440 + 390)', () => {
+  let s; let b;
+  const html = (acc) => `<!doctype html><html><head><meta charset="utf-8">${CSS('details{border:1px solid #ddd;border-radius:8px;padding:12px;margin:8px 0}details summary{font-size:17px;font-weight:600;cursor:pointer}')}</head><body><main><article class="wrap"><div class="blog-post-body">${P(2)}${P(2)}<h2>A section</h2>${P(2)}${P(2)}${acc}</div></article></main></body></html>`;
+  const STATIC = '<section class="faq"><h2>FAQ</h2><details><summary>Is it real?<span class="i">+</span></summary><p>Yes it is, and this is the answer text.</p></details></section>';
+  const JS = '<section class="faq"><h2>FAQ</h2><button aria-expanded="false">Is it real?</button><div style="height:0;overflow:hidden"><p>Yes.</p></div></section>';
+  before(async () => {
+    s = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(html(req.url.startsWith('/js') ? JS : STATIC)); });
+    await new Promise((r) => s.listen(0, '127.0.0.1', r));
+    try { b = await chromium.launch({ headless: true, args: ['--no-sandbox'] }); await b.close(); } catch { canLaunch = false; }
+  });
+  after(() => s.close());
+  test('a static <details> FAQ becomes a verified component with the page it came from; a JS accordion is recorded as unsupported', async (t) => {
+    if (!canLaunch) return t.skip('no browser');
+    const o = `http://127.0.0.1:${s.address().port}`;
+    const launch = () => chromium.launch({ headless: true, args: ['--no-sandbox'] });
+    const ok = await captureTemplateBaseline({ urls: [`${o}/a`, `${o}/b`], launchBrowserFn: launch, designFingerprint: 'fp' });
+    assert.equal(ok.components.faq.status, 'verified', JSON.stringify(ok.components.faq));
+    assert.equal(ok.components.faq.sourceUrl, `${o}/a`); assert.equal(ok.components.faq.designFingerprint, 'fp');
+    assert.ok(ok.components.faq.verified.desktop.opens && ok.components.faq.verified.mobile.opens);
+    const js = await captureTemplateBaseline({ urls: [`${o}/js/a`, `${o}/js/b`], launchBrowserFn: launch });
+    // one lone aria-expanded button is not an observable accordion (needs >= 2 items to see how state changes): recorded, with that reason, never guessed
+    assert.deepEqual([js.components.faq.status, js.components.faq.reason], ['unsupported', 'accordion-not-observable']);
+  });
+});
+
+describe('component verifier can FAIL (it is not a rubber stamp)', () => {
+  test('a generic clone that does not match the page\'s own item is rejected, with the property named', async (t) => {
+    if (!canLaunch) return t.skip('no browser');
+    const { verifyFaqCloneInPage, VERIFY_SAMPLE } = await import('./component-reference.js');
+    const own = '<section><details style="border:1px solid #ddd;border-radius:8px;padding:12px"><summary style="font-size:17px;font-weight:600">Is it real?</summary><p style="font-size:16px">Yes.</p></details></section>';
+    const generic = `<details style="border:0;padding:0"><summary style="font-size:28px">${VERIFY_SAMPLE.question}</summary><p>${VERIFY_SAMPLE.answer}</p></details>`;
+    const browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
+    try {
+      const pg = await browser.newPage(); await pg.setContent(`<body>${own}</body>`);
+      const r = await pg.evaluate(verifyFaqCloneInPage, [generic, VERIFY_SAMPLE]);
+      assert.equal(r.ok, false); assert.ok(r.diffs.some((d) => d.part === 'summary' && d.prop === 'size'));
+      assert.equal(await pg.evaluate(() => document.querySelectorAll('[data-verify-faq]').length), 0, 'the probe leaves the page as it found it');
+    } finally { await browser.close(); }
   });
 });

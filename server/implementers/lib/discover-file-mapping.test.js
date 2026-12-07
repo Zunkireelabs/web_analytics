@@ -525,3 +525,39 @@ describe('autoHealFileMapping — the new directory-index and permalink-frontmat
     assert.equal(recordedRepairs[0]?.outcome, 'foreign-domain');
   });
 });
+
+describe('autoHealFileMapping — worker-inference is the final tier, and only a confirmed, un-vetoed choice is persisted', () => {
+  beforeEach(() => { savedConfig = null; recordedRepairs = []; });
+  const hardPage = 'https://x.com/services/visa-guidance/';
+
+  test('a previously unmappable page is mapped when the worker names a file that carries its heading', async () => {
+    const healed = await autoHealFileMapping(site, hardPage, 'meta-title', {
+      fetchTree: treeOf('src/content/study-abroad-help.md'),
+      searchCode: async () => [],
+      workerResolve: async () => ({ kind: 'resolved', file: 'src/content/study-abroad-help.md', evidence: { kind: 'h1-exact' } }),
+    });
+    assert.ok(healed);
+    assert.equal(savedConfig.urlFileMap.pages['/services/visa-guidance'].file, 'src/content/study-abroad-help.md');
+    assert.equal(recordedRepairs[0]?.evidenceTier, 'worker-inference');
+  });
+
+  test('a worker answer that is not confirmed writes nothing', async () => {
+    const healed = await autoHealFileMapping(site, hardPage, 'meta-title', {
+      fetchTree: treeOf('src/content/study-abroad-help.md'),
+      searchCode: async () => [],
+      workerResolve: async () => ({ kind: 'ambiguous', candidates: [], reason: 'not confirmed' }),
+    });
+    assert.equal(healed, null);
+    assert.equal(savedConfig, null);
+  });
+
+  test('a worker choice that is a shared layout is refused by the same veto as every other tier', async () => {
+    const healed = await autoHealFileMapping(site, hardPage, 'meta-title', {
+      fetchTree: treeOf('src/_includes/base.njk'),
+      searchCode: async () => [],
+      workerResolve: async () => ({ kind: 'resolved', file: 'src/_includes/base.njk', evidence: { kind: 'h1-phrase' } }),
+    });
+    assert.equal(healed, null);
+    assert.equal(savedConfig, null, 'the veto must apply to the worker tier too');
+  });
+});

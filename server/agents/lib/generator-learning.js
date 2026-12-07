@@ -36,7 +36,7 @@ const NEGATIVE = new Set(['failed', 'rejected']);
 //
 // Attribution is decided by lib/attempt-classification.js, the module the
 // convergence cap already uses, so the two can no longer drift apart.
-export const NON_SCORING = new Set(['refused', 'infra']);
+export const NON_SCORING = new Set(['refused', 'infra', 'repair-validated']);
 
 // OUTAGE ERRORS THAT WERE RECORDED AS "the model returned bad JSON". Until the labeling fix of 2026-11-19 (generators/lib/llm-error.js),
 // every generator turned ANY failed model call, including the OpenAI "no credits remaining" / "enforced spend limit" outage of
@@ -219,6 +219,8 @@ export async function getLearnedConfidenceMap(siteId) {
          FROM generator_outcomes WHERE site_id = $1
            AND NOT (outcome = 'failed' AND COALESCE(detail, '') ILIKE $3 AND created_at < $4::timestamptz) -- COALESCE: a NULL detail made the NOT evaluate to NULL, silently dropping the failure
            AND (outcome LIKE 'impact-%' OR created_at > now() - ($5 || ' days')::interval)
+           -- a validated repair (restoreGeneratorIfValidated) retires the failures that came before it; what the generator does afterwards counts as usual
+           AND NOT (outcome IN ('failed', 'rejected') AND created_at < COALESCE((SELECT max(v.created_at) FROM generator_outcomes v WHERE v.site_id = generator_outcomes.site_id AND v.generator_id = generator_outcomes.generator_id AND v.outcome = 'repair-validated'), '-infinity'::timestamptz))
        ) windowed WHERE rn <= $2`,
       [siteId, WINDOW_SIZE, MISLABELED_OUTAGE_DETAIL, MISLABELED_OUTAGE_CUTOFF, String(TECHNICAL_EVIDENCE_DAYS)]
     ),
@@ -285,6 +287,7 @@ export async function getLearnedConfidenceMap(siteId) {
     // surface. NON_SCORING names the pair so the distinction is explicit
     // instead of implied by fall-through order.
     else if (row.outcome === 'infra') bucket.infra++;
+    else if (row.outcome === 'repair-validated') { /* a marker, not an attempt: it is neither success nor failure and not a 'refusal' */ }
     else bucket.refused++;
   }
 
@@ -329,4 +332,32 @@ export async function getLearnedConfidenceMap(siteId) {
     });
   }
   return result;
+}
+
+/**
+ * RESTORING A REPAIRED GENERATOR. A demoted generator comes back only on evidence, never on a timer or a retry:
+ *   1. it is demoted now,
+ *   2. a code repair for it exists (agent_fix_memory, category 'code', written by code-self-repair.js with its pull request as source_ref, not flagged or deprecated),
+ *   3. since that repair, at least MIN_SAMPLES attempts succeeded (shipped or merged) and NONE failed or was rejected.
+ * Then a 'repair-validated' row is written, which retires the failures before it (see getLearnedConfidenceMap). Nothing is weakened: the quality, rendering and protected-page gates still run on every item.
+ * @returns {Promise<{restored:boolean, reason:string, evidence?:object}>}
+ */
+export async function restoreGeneratorIfValidated(siteId, generatorId, { queryFn = query, learnedMap = null } = {}) {
+  const map = learnedMap || await getLearnedConfidenceMap(siteId);
+  if (!map.get(generatorId)?.demote) return { restored: false, reason: 'not demoted' };
+  const { rows: fixes } = await queryFn(
+    `SELECT id, source_ref, updated_at FROM agent_fix_memory
+     WHERE category = 'code' AND scope = 'repo' AND generator_id = $1 AND status IN ('candidate', 'trusted') AND source_ref IS NOT NULL
+     ORDER BY updated_at DESC LIMIT 1`, [generatorId]);
+  if (!fixes.length) return { restored: false, reason: 'no repair on record for this generator' };
+  const fix = fixes[0];
+  const { rows } = await queryFn(
+    `SELECT COUNT(*) FILTER (WHERE outcome IN ('shipped', 'merged'))::int AS ok, COUNT(*) FILTER (WHERE outcome IN ('failed', 'rejected'))::int AS bad
+     FROM generator_outcomes WHERE site_id = $1 AND generator_id = $2 AND created_at > $3`, [siteId, generatorId, fix.updated_at]);
+  const { ok, bad } = rows[0];
+  if (bad > 0) return { restored: false, reason: `${bad} attempt(s) failed after the repair`, evidence: { ok, bad, repairRef: fix.source_ref } };
+  if (ok < MIN_SAMPLES) return { restored: false, reason: `${ok} of ${MIN_SAMPLES} successful attempts since the repair`, evidence: { ok, bad, repairRef: fix.source_ref } };
+  await queryFn(`INSERT INTO generator_outcomes (site_id, generator_id, outcome, detail) VALUES ($1, $2, 'repair-validated', $3)`,
+    [siteId, generatorId, `validated after repair ${fix.source_ref}: ${ok} successful attempts, 0 failed`]);
+  return { restored: true, reason: 'validated', evidence: { ok, bad, repairRef: fix.source_ref } };
 }

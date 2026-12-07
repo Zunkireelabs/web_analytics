@@ -68,6 +68,8 @@ class Settings(BaseSettings):
     # container restarts (2026-11-26: five nights lost). 0 turns a deadline off. Analysis starts at 22:00 UTC and the Node app wants its findings by the morning.
     analysis_pass_timeout_seconds: int = 5 * 3600
     ingest_job_timeout_seconds: int = 90 * 60
+    # Per-statement database timeout (app/db/session.py). The heaviest analysis queries are well under this. 0 turns it off.
+    db_command_timeout_seconds: int = 600
 
 
 settings = Settings()

@@ -269,6 +269,8 @@ export const MARKER_FIELD_BY_ACTION_TYPE = {
   'refresh-content': 'expandedContent',
   'qa-content': 'qaContent',
   breadcrumbs: 'breadcrumbSchema',
+  table: 'table',
+  cta: 'cta',
 };
 
 // None of these marker names are a genuine per-tenant naming choice — same
@@ -309,6 +311,8 @@ const MARKER_NAME_BY_ACTION_TYPE = {
   'refresh-content': 'EXPANDEDCONTENT',
   'qa-content': 'QACONTENT',
   breadcrumbs: 'BREADCRUMBSCHEMA',
+  table: 'TABLE',
+  cta: 'CTA',
 };
 
 const PLATFORM_DEFAULT_MARKERS = {

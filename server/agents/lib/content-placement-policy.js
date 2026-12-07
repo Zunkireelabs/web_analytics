@@ -37,7 +37,7 @@ const HUB_ONLY_TYPES = new Set(['service', 'location']);
 // Same hub/detail distinction: /customers/ is a designed index, /customers/acme-case-study/ is a page with a body.
 const HUB_PATH_RE = /^\/(customers?|clients?|team|people|projects?|portfolio|industries|partners?|testimonials?)\/?$/;
 
-const GENERATORS_THAT_INSERT_BLOCKS = new Set(['expand-content', 'qa-content', 'faq']);
+const GENERATORS_THAT_INSERT_BLOCKS = new Set(['expand-content', 'qa-content', 'faq', 'table', 'cta']);
 
 /**
  * May `generatorId` insert a block into `pageUrl`?

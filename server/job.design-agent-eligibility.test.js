@@ -285,13 +285,14 @@ describe('queueDesignProfileRescanForAllSites', () => {
 describe('checkDesignChangesForAllSites — weekly stylesheet check', () => {
   const base = { auto_remediation_enabled: true, repo_owner: 'a', repo_name: 'b', website_domain: 'x.test', status: 'active' };
   const run = async (site, fp) => {
-    const saved = []; const queued = [];
+    const saved = []; const queued = []; const invalidated = [];
     const r = await checkDesignChangesForAllSites({
       listAllSites: async () => [site], fingerprint: async () => fp,
       queueRescan: async (s) => { queued.push(s.id); return true; },
       save: async (id, f) => { saved.push([id, f]); },
+      invalidateBaselines: async (id) => { invalidated.push(id); },
     });
-    return { r, saved, queued };
+    return { r, saved, queued, invalidated };
   };
 
   test('first sight only records the fingerprint', async () => {
@@ -300,12 +301,13 @@ describe('checkDesignChangesForAllSites — weekly stylesheet check', () => {
     assert.deepEqual(queued, []);
   });
   test('a changed fingerprint queues a re-capture and records the new one', async () => {
-    const { saved, queued } = await run({ ...base, id: 2, design_fingerprint: 'old' }, 'new');
+    const { saved, queued, invalidated } = await run({ ...base, id: 2, design_fingerprint: 'old' }, 'new');
     assert.deepEqual(queued, [2]);
+    assert.deepEqual(invalidated, [2], 'the stored baselines and component references are voided so they are recaptured, not served stale');
     assert.deepEqual(saved, [[2, 'new']]);
   });
   test('an unchanged or unreadable site does nothing', async () => {
-    assert.deepEqual((await run({ ...base, id: 3, design_fingerprint: 'same' }, 'same')).queued, []);
+    assert.deepEqual((await run({ ...base, id: 3, design_fingerprint: 'same' }, 'same')).invalidated, []);
     const none = await run({ ...base, id: 4, design_fingerprint: 'same' }, null);
     assert.deepEqual(none.queued, []);
     assert.deepEqual(none.saved, []);

@@ -1676,8 +1676,9 @@ export async function refreshContentGapRecommendationsForAllSites() {
 // shipSiteWithLocks under a per-site time budget (see lib/site-run.js). Resolves { timedOut: true } when the
 // site overran, otherwise what shipSiteWithLocks returns. An abandoned run can still ship after we stop
 // waiting, so callers re-read the platform-wide remainder from the database rather than assuming zero.
-async function shipWithDeadline(site, globalRemaining, { drainOnly = false } = {}) {
-  const run = await runSiteWithDeadline(site, ({ deadlineAt }) => shipSiteWithLocks(site, globalRemaining, { deadlineAt, drainOnly }),
+async function shipWithDeadline(site, globalRemaining, { drainOnly = false, windowEndsAt = null } = {}) {
+  // The worker's cut-off also bounds the item loop: the item in hand finishes (its draft goes into the day's batch), no new item starts after the cut-off.
+  const run = await runSiteWithDeadline(site, ({ deadlineAt }) => shipSiteWithLocks(site, globalRemaining, { deadlineAt: windowEndsAt ? Math.min(deadlineAt ?? Infinity, windowEndsAt) : deadlineAt, drainOnly }),
     { label: 'shipping run', timeoutMs: SHIP_SITE_TIMEOUT_MS, onTimeout: recordSiteRunTimeout });
   if (run.timedOut) return { timedOut: true };
   if (!run.ok) throw run.error;
@@ -1824,7 +1825,7 @@ export async function runAutoRemediationForAllSites({ windowEndsAt = null, drain
       // 2026-09-08 laptop-vs-VPS double-run) is unchanged: two processes
       // still cannot ship the same site, or spend the same credential's
       // budget, at the same time.
-      const outcome = await shipWithDeadline(site, globalRemaining, { drainOnly });
+      const outcome = await shipWithDeadline(site, globalRemaining, { drainOnly, windowEndsAt });
       if (outcome.timedOut) { await recordSkippedShipRun(site, SKIP_REASON.TIMED_OUT, 'The project\'s shipping run exceeded its time limit and was left behind.', { drainOnly }); results.push({ siteId: site.id, error: 'timed-out' }); globalRemaining = await globalRemainingSeed(); return; }
       const { ran, reason, result } = outcome;
       if (!ran) {
@@ -1869,7 +1870,7 @@ export async function runAutoRemediationForAllSites({ windowEndsAt = null, drain
   for (const site of unreachable) {
     if (globalRemaining <= 0 || windowClosed(windowEndsAt)) break;
     try {
-      const outcome = await shipWithDeadline(site, globalRemaining);
+      const outcome = await shipWithDeadline(site, globalRemaining, { windowEndsAt });
       if (outcome.timedOut) { results.push({ siteId: site.id, error: 'timed-out' }); globalRemaining = await globalRemainingSeed(); continue; }
       const { ran, result } = outcome;
       if (!ran) { results.push({ siteId: site.id, skipped: 'locked' }); continue; }
@@ -2126,6 +2127,8 @@ export async function checkDesignChangesForAllSites({
   fingerprint = async (url) => (await import('./design-agent/lib/design-fingerprint.js')).computeDesignFingerprint(url),
   queueRescan = (site) => queueDesignProfileRescanForSite(site, { force: true }),
   save = async (siteId, fp) => query('UPDATE sites SET design_fingerprint = $2, design_fingerprint_at = now() WHERE id = $1', [siteId, fp]),
+  // A redesign voids the stored baselines and component references (design_baselines): they are re-requested and recaptured, never served stale.
+  invalidateBaselines = async (siteId) => (await import('./lib/design-protection/store.js')).invalidateSiteBaselines(siteId),
 } = {}) {
   const sites = (await listAllSites()).filter((s) => s.auto_remediation_enabled && s.repo_owner && s.repo_name && isActiveSite(s));
   let changed = 0;
@@ -2137,7 +2140,7 @@ export async function checkDesignChangesForAllSites({
       if (!fp) continue;
       if (site.design_fingerprint && site.design_fingerprint !== fp) {
         console.log(`[job] design-change: site ${site.id} "${site.name}" stylesheets changed since last week — queueing a full design re-capture.`);
-        if (await queueRescan(site)) changed++;
+        if (await queueRescan(site)) { changed++; await invalidateBaselines(site.id).catch((err) => console.error(`[job] could not invalidate design baselines for site ${site.id}:`, err.message)); }
         else continue; // not queued (a job is already pending, or no usable profile yet): keep the old fingerprint so the change is seen again next week
       }
       if (site.design_fingerprint !== fp) await save(site.id, fp);

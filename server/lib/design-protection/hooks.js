@@ -14,12 +14,12 @@ const frontMatterValue = (body, key) => { const m = String(body || '').match(new
 const originOf = async (site) => (await import('../../agents/lib/site-domain.js')).siteOriginFor(site);
 
 /** Existing-page edit: `html` is the exact markup being spliced into `marker` on the live page `page`. */
-export async function protectMarkerSplice({ site, draft, page, marker, html, files = null, deps = {} }) {
+export async function protectMarkerSplice({ site, draft, page, marker, html, files = null, nativeComponent = null, componentOrigin = null, deps = {} }) {
   return protectVisibleChange({
     site, deps,
     change: {
       generatorId: draft.action_type, actionType: draft.action_type, draftId: draft.id ?? null, recommendationId: draft.recommendation_id ?? null, findingId: draft.finding_id ?? null,
-      pageUrl: page, marker: String(marker || '').replace(/^SEOAI:/, '').replace(/:(START|END)$/, '') || null, html, files,
+      pageUrl: page, marker: String(marker || '').replace(/^SEOAI:/, '').replace(/:(START|END)$/, '') || null, html, files, nativeComponent, componentOrigin,
       pageType: classifyPageType(page, { propertyType: site?.property_type }),
     },
   });
