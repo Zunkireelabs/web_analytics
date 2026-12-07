@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { isTrustedHost, claimSupported, verifySource, buildVerifiedSources } from './verified-sources.js';
+import { isTrustedHost, claimSupported, verifySource, buildVerifiedSources, searchVerifiedSources, keyClaims } from './verified-sources.js';
 
 const page = (title, bodyText, extra = {}) => async () => ({ ok: true, analysis: { title, bodyText, wasRedirected: false, ...extra } });
 const CLAIM = 'Stamp duty land tax applies to residential property purchases above the nil rate threshold in England';
@@ -91,4 +91,27 @@ test('buildVerifiedSources fills a report saying why nothing was kept', async ()
   const failed = {};
   await buildVerifiedSources(sections, 'visas', { report: failed, propose: async () => null });
   assert.equal(failed.proposeFailed, true);
+});
+
+describe('second chance: the server searches itself when the worker\'s proposals verified nothing', () => {
+  const sections = [{ heading: 'Tax', body: `${CLAIM}. Other text here.` }, { heading: 'Intro', body: 'Short.' }];
+  test('keyClaims picks checkable sentences, skips short or vague ones', () => {
+    assert.deepEqual(keyClaims(sections), [CLAIM + '.']);
+  });
+  test('a search hit on a trusted host that states the claim is kept; an untrusted host is not', async () => {
+    const search = async () => [{ url: 'https://random-blog.com/a', title: 'x' }, { url: 'https://www.gov.uk/stamp-duty-land-tax', title: 'y' }];
+    const kept = await searchVerifiedSources(sections, 't', { search, fetchPage: page('Stamp Duty Land Tax - GOV.UK', TEXT) });
+    assert.deepEqual(kept, [{ label: 'Stamp Duty Land Tax - GOV.UK', url: 'https://www.gov.uk/stamp-duty-land-tax' }]);
+  });
+  test('nothing verifies -> empty, never a guess; a failing search -> empty, never throws; no provider -> empty', async () => {
+    assert.deepEqual(await searchVerifiedSources(sections, 't', { search: async () => [{ url: 'https://www.gov.uk/x', title: 'y' }], fetchPage: page('Cats', 'Cats sleep a lot.') }), []);
+    assert.deepEqual(await searchVerifiedSources(sections, 't', { search: async () => { throw new Error('quota'); } }), []);
+    const report = {};
+    assert.deepEqual(await searchVerifiedSources(sections, 't', { search: null, report }), []);
+  });
+  test('buildVerifiedSources falls through to the search only when the proposals kept nothing', async () => {
+    const search = async () => [{ url: 'https://www.gov.uk/stamp-duty-land-tax', title: 'y' }];
+    const out = await buildVerifiedSources(sections, 't', { propose: async () => [], search, fetchPage: page('Stamp Duty Land Tax - GOV.UK', TEXT) });
+    assert.equal(out.length, 1);
+  });
 });

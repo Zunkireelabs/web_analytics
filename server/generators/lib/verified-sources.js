@@ -10,6 +10,7 @@
 // no verified source simply ships without a Sources list (a person adds it at review): never a guessed one.
 import { analyzePageUrl } from '../../agents/lib/page-content.js';
 import { callLLMForJson } from '../../llm.js';
+import { groundingProviderConfigured, searchGroundedSources } from '../../ingest/search-grounding-providers/index.js';
 
 export const MAX_SOURCES = 4;
 const MAX_CANDIDATES = 8;
@@ -101,7 +102,46 @@ export function describeSourcesReport(report) {
   return `${report.proposed} candidate(s) found, none verified (${why || 'no reason recorded'})${hosts ? `; hosts not trusted for this site: ${hosts}` : ''}`;
 }
 
-export async function buildVerifiedSources(sections, topic, { extraDomains = [], fetchPage = analyzePageUrl, propose = null, max = MAX_SOURCES, report = null } = {}) {
+// SECOND CHANCE, only when the first pass kept nothing. The server itself searches (a real search API, not the model's memory) for pages on the post's key claims and
+// runs every hit through the same verifySource as everything else: trusted host, the page loads, the claim is on it. Nothing here is invented or loosened, it only looks
+// in more places. Never throws; no search provider configured means no second pass.
+const CLAIMS_TO_SEARCH = 4;
+export function keyClaims(sections, n = CLAIMS_TO_SEARCH) {
+  const out = [];
+  for (const sec of sections || []) {
+    const sentences = String(sec?.body || '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').split(/(?<=[.!?])\s+/).map((x) => x.trim());
+    // A checkable statement: long enough to carry meaning, preferring one with a figure, a rule or a named requirement in it.
+    const long = sentences.filter((x) => x.length >= 60 && x.length <= 300);
+    const pick = long.find((x) => /\d/.test(x) || /\b(must|require[sd]?|law|regulation|official|government|eligible|visa|fee)\b/i.test(x)) || long[0];
+    if (pick) out.push(pick);
+    if (out.length >= n) break;
+  }
+  return out;
+}
+export async function searchVerifiedSources(sections, topic, { extraDomains = [], fetchPage = analyzePageUrl, search = null, max = MAX_SOURCES, report = null } = {}) {
+  try {
+    const doSearch = search || (groundingProviderConfigured() ? searchGroundedSources : null);
+    if (!doSearch) { if (report) report.searchUnavailable = true; return []; }
+    const kept = []; const seen = new Set();
+    for (const claim of keyClaims(sections)) {
+      if (kept.length >= max) break;
+      const hits = await doSearch(`${claim.slice(0, 200)} official source`, 5).catch(() => []);
+      for (const h of hits || []) {
+        if (kept.length >= max) break;
+        const key = String(h?.url || '').replace(/#.*$/, '').replace(/\/$/, '');
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        const v = await verifySource({ url: h.url, claim }, { fetchPage, extraDomains });
+        if (v.ok) kept.push(v.source);
+        else if (report) report.searchRejected = { ...(report.searchRejected || {}), [v.reason]: ((report.searchRejected || {})[v.reason] || 0) + 1 };
+      }
+    }
+    if (report) report.searchKept = kept.length;
+    return kept;
+  } catch { return []; }
+}
+
+async function proposedSources(sections, topic, { extraDomains = [], fetchPage = analyzePageUrl, propose = null, max = MAX_SOURCES, report = null } = {}) {
   try {
     const post = (sections || []).filter((s) => s?.heading && s?.body).map((s) => `## ${s.heading}\n${s.body}`).join('\n\n');
     if (!post) return [];
@@ -130,4 +170,11 @@ export async function buildVerifiedSources(sections, topic, { extraDomains = [],
     if (report) report.proposeFailed = true;
     return [];
   }
+}
+
+/** The worker proposes and the server verifies; when that keeps nothing, the server searches for pages itself and verifies those the same way. */
+export async function buildVerifiedSources(sections, topic, opts = {}) {
+  const first = await proposedSources(sections, topic, opts);
+  if (first.length) return first;
+  return searchVerifiedSources(sections, topic, { ...opts, search: opts.search || null });
 }

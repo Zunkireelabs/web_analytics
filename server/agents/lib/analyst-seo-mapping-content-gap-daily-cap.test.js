@@ -48,6 +48,7 @@ mock.module(resolve('../../store/drafts.js'), {
     countFailedAttemptsByFinding: async () => new Map(),
     hasRecentDraftOfType: async () => hasRecentDraft,
     countDraftsOfTypeToday: async () => 0, // added with the blog-day batch cap (ship-pacing.js imports it)
+    countPromptDraftsToday: async () => 0, // prompt days (ship-pacing.js imports it)
   },
 });
 const realRead = await import(resolve('../../store/read.js'));

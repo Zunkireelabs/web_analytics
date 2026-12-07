@@ -313,3 +313,29 @@ describe('applyPacing on a blog day', () => {
     assert.deepEqual(paced.map((r) => r.id).sort(), [2, 3, 4]);
   });
 });
+
+describe('prompt blogs have their own lane and day', () => {
+  const prompt = (id) => ({ id, recommendation_type: 'blog-outline', params: { topic: `p${id}` }, finding_ids: [`ai-visibility:prompt:${id}`] });
+  const keyword = (id) => ({ id, recommendation_type: 'blog-outline', params: { topic: `k${id}` }, finding_ids: [`f${id}`] });
+  const base = { recentDraftCheck: async () => false, countToday: async () => 0, blogMax: 5, promptMax: 5 };
+
+  test('on a prompt day a batch of up to promptMax ships, counting what was already drafted today', async () => {
+    const list = Array.from({ length: 14 }, (_, i) => prompt(i + 1));
+    const out = await applyPacing(site, list, { ...base, blogMode: 'normal', promptMode: 'prompt', countPromptToday: async () => 0 });
+    assert.equal(out.paced.length, 5);
+    const more = await applyPacing(site, list, { ...base, blogMode: 'normal', promptMode: 'prompt', countPromptToday: async () => 3 });
+    assert.equal(more.paced.length, 2);
+  });
+
+  test('on any other day no prompt blog ships, and a blog day keeps its own ceiling for keyword blogs', async () => {
+    const list = [prompt(1), prompt(2), keyword(3), keyword(4)];
+    const out = await applyPacing(site, list, { ...base, blogMode: 'blog', promptMode: 'normal' });
+    assert.deepEqual(out.paced.map((r) => r.id).sort(), [3, 4]);
+  });
+
+  test('prompt days off: prompt blogs are ordinary blogs and share the blog day batch', async () => {
+    const list = [prompt(1), keyword(2)];
+    const out = await applyPacing(site, list, { ...base, blogMode: 'blog', promptMode: 'off' });
+    assert.deepEqual(out.paced.map((r) => r.id).sort(), [1, 2]);
+  });
+});

@@ -155,7 +155,7 @@ async function lastBlogDay(query, siteId, tz) {
   // meant one booking far in the future (or a stale one) pushed every later blog behind it and left the days before it empty, so a client
   // whose last blog was 6 days ago still had nothing due today.
   const { rows } = await query(
-    `SELECT max((created_at AT TIME ZONE $2)::date)::text AS d FROM drafts WHERE site_id = $1 AND action_type = 'blog-outline' AND status <> 'abandoned'`, [siteId, tz || 'UTC']);
+    `SELECT max((created_at AT TIME ZONE $2)::date)::text AS d FROM drafts WHERE site_id = $1 AND action_type = 'blog-outline' AND status <> 'abandoned' AND (finding_id IS NULL OR finding_id NOT LIKE 'ai-visibility:prompt:%')`, [siteId, tz || 'UTC']);
   return rows[0]?.d || null;
 }
 
@@ -189,7 +189,8 @@ export async function assignBlogSlots(siteId, site, { now = new Date() } = {}) {
   const tz = site?.timezone || 'UTC';
   const gapDays = site?.blog_min_gap_days ?? BLOG_GAP_DEFAULT_DAYS;
   const { rows: open } = await query(
-    `SELECT id, params FROM recommendations WHERE site_id = $1 AND recommendation_type = 'blog-outline' AND status = 'open' ORDER BY created_at, id`, [siteId]);
+    `SELECT id, params FROM recommendations WHERE site_id = $1 AND recommendation_type = 'blog-outline' AND status = 'open'
+        AND NOT EXISTS (SELECT 1 FROM unnest(finding_ids) f WHERE f LIKE 'ai-visibility:prompt:%') ORDER BY created_at, id`, [siteId]);
   if (!open.length) return { booked: 0 };
   const today = todayIn(tz, now);
   const { slots, clear } = planBlogSlots(open, { today, lastWritten: await lastBlogDay(query, siteId, tz), gapDays, max: MAX_BOOKED_AHEAD, burst: site?.url_file_map?.newContentTargets?.['blog-outline']?.burst || null });

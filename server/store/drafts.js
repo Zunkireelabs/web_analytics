@@ -388,6 +388,13 @@ export async function markDraftMergedToStage(siteId, id, { mergeSha, mergeUrl, r
 // ones. `rollbackSnapshot` follows the same optional, writer-supplied
 // pattern as markDraftMergedToStage below.
 // The action types of every draft already on a batch branch, so the router (lib/pr-routing.js) decides from the WHOLE day.
+/** The drafts on one batch branch, as much as the visual gate needs to know what the batch meant to change. */
+export async function listBatchDraftsForGate(siteId, branchName) {
+  if (!branchName) return [];
+  const { rows } = await query(`SELECT id, action_type, input FROM drafts WHERE site_id = $1 AND branch_name = $2 AND status <> 'abandoned'`, [siteId, branchName]);
+  return rows;
+}
+
 export async function listBatchActionTypes(siteId, branchName) {
   if (!branchName) return [];
   const { rows } = await query(`SELECT DISTINCT action_type FROM drafts WHERE site_id = $1 AND branch_name = $2 AND action_type IS NOT NULL`, [siteId, branchName]);
@@ -977,6 +984,7 @@ export async function hasRecentDraftOfType(siteId, actionType, days, timezone = 
     `SELECT EXISTS (
        SELECT 1 FROM drafts
         WHERE site_id = $1 AND action_type = $2 AND status <> 'abandoned'
+          AND (finding_id IS NULL OR finding_id NOT LIKE 'ai-visibility:prompt:%') -- a prompt batch never holds the keyword blogs' cadence
           AND (created_at AT TIME ZONE $4)::date > (now() AT TIME ZONE $4)::date - $3::int
           AND ($5::text IS NULL OR content->>'category' = $5)
           AND ($6::text IS NULL OR content->>'category' IS DISTINCT FROM $6)
@@ -1257,8 +1265,19 @@ export async function clearApplyErrorForPushedDraft(siteId, id) {
 export async function countDraftsOfTypeToday(siteId, actionType, timezone = 'UTC') {
   const { rows } = await query(
     `SELECT COUNT(*)::int AS n FROM drafts WHERE site_id = $1 AND action_type = $2 AND status != 'abandoned'
+       AND (finding_id IS NULL OR finding_id NOT LIKE 'ai-visibility:prompt:%') -- prompt blogs have their own lane and day
        AND (created_at AT TIME ZONE $3)::date = (now() AT TIME ZONE $3)::date`,
     [siteId, actionType, timezone]
+  );
+  return rows[0]?.n || 0;
+}
+
+/** Prompt blogs drafted today: what a prompt day's batch has already used. */
+export async function countPromptDraftsToday(siteId, timezone = 'UTC') {
+  const { rows } = await query(
+    `SELECT COUNT(*)::int AS n FROM drafts WHERE site_id = $1 AND action_type = 'blog-outline' AND status != 'abandoned'
+       AND finding_id LIKE 'ai-visibility:prompt:%' AND (created_at AT TIME ZONE $2)::date = (now() AT TIME ZONE $2)::date`,
+    [siteId, timezone]
   );
   return rows[0]?.n || 0;
 }

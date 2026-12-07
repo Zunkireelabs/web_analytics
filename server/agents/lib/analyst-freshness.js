@@ -102,8 +102,12 @@ export async function checkAnalystFreshness(siteId, { now = new Date() } = {}) {
   // itself last ran. This is precisely the outage's failure mode: forecast
   // rows and insight rows were freshly stamped while their real inputs had
   // been dead for twelve days.
-  const coreStale = sources.metricObservations.stale || sources.pageQueryObservations.stale
-    || sources.gscQueryPage.stale;
+  // Two owners. gsc_query_page / gsc_breakdown are collected by the APP and are what decline detection and growth opportunities read: if that is stale, nothing is current
+  // and the hard veto stands. metric_observations / page_query_observations / forecasts / anomalies are the Data Analyst's own: when only THOSE are stale, the app's own
+  // findings are still real, so the verdict is 'degraded' (confidence halved, the analyst's signals left out by the caller) instead of switching everything off.
+  // 2026-12-07: the analyst had produced nothing for 7 days and that alone vetoed every conclusion for every project.
+  const coreStale = sources.gscQueryPage.stale;
+  const analystInputsStale = sources.metricObservations.stale || sources.pageQueryObservations.stale || sources.forecastRuns.stale || sources.anomalies.stale;
   const anyStale = Object.values(sources).some((s) => s.stale);
 
   // Named failing collectors, when we have a report card for them, so the
@@ -123,7 +127,7 @@ export async function checkAnalystFreshness(siteId, { now = new Date() } = {}) {
   // hard veto on presenting the result as current (see gate() below).
   const confidenceMultiplier = verdict === 'fresh' ? 1 : (verdict === 'degraded' ? 0.5 : 0);
 
-  return { siteId, verdict, confidenceMultiplier, sources, failingCollectors, checkedAt: now.toISOString() };
+  return { siteId, verdict, confidenceMultiplier, sources, failingCollectors, analystInputsStale, checkedAt: now.toISOString() };
 }
 
 /**
@@ -158,7 +162,9 @@ export function gate(freshness) {
     return {
       allowAutonomous: true,
       presentation: 'degraded',
-      reason: 'One or more analyst inputs are older than expected; confidence has been reduced accordingly.',
+      reason: freshness.analystInputsStale
+        ? 'The Data Analyst\'s own inputs are stale, so its signals were left out; this rests on the app\'s own Search Console data, at reduced confidence.'
+        : 'One or more analyst inputs are older than expected; confidence has been reduced accordingly.',
     };
   }
   return { allowAutonomous: true, presentation: 'current', reason: null };

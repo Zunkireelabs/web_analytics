@@ -6,7 +6,8 @@ import {
 } from '../../github/client.js';
 import { safeMessage } from '../../lib/errors.js';
 import { routeBatch } from '../../lib/pr-routing.js';
-import { listBatchActionTypes, setBatchPrBase } from '../../store/drafts.js';
+import { listBatchActionTypes, setBatchPrBase, listBatchDraftsForGate } from '../../store/drafts.js';
+import { visualGateMode, runVisualGateSerial, describeVerdict } from './visual-gate.js';
 import { todayInTz } from '../../util/dates.js';
 import * as batchStaging from '../../store/batch-staging.js';
 import { validateRenderingBatch } from './rendering-gate.js';
@@ -608,6 +609,31 @@ export async function openPrForBranch(site, draft, branchName) {
 
     const base = route.base;
     const toStage = route.goesToStage;
+
+    // VISUAL GATE: render the batch and compare it with the base before the PR can open (lib/visual-gate.js). 'log' records the verdict and blocks nothing; 'enforce' refuses a PR
+    // whose rendered pages show a real problem, leaving the pushed branch for the next attempt. 'unvalidated' (it could not be checked) never blocks and is never called a pass.
+    if (visualGateMode() !== 'off') {
+      const drafts = await listBatchDraftsForGate(site.id, branchName).catch(() => []);
+      const record = async (gate) => {
+        console.log(`[visual-gate] site ${site.id} ${branchName} -> ${base}: ${gate.verdict} (mode ${gate.mode}): ${describeVerdict(gate)}`);
+        if (gate.verdict === 'violation') { // only a real finding raises an alert; 'could not check' is in the log, not a daily alarm per site
+          try {
+            const { recordStepFailure } = await import('../../store/cron-step-errors.js');
+            await recordStepFailure(`visual gate: ${gate.verdict} for site ${site.id}`, new Error(describeVerdict(gate)));
+          } catch { /* recording never breaks the PR step */ }
+        }
+      };
+      const check = runVisualGateSerial(site, { branch: branchName, base, drafts });
+      if (visualGateMode() === 'enforce') {
+        const gate = await check;
+        await record(gate);
+        if (gate.verdict === 'violation') return { ok: false, reason: 'visual-gate-failed', error: `The rendered pages show a problem, so the pull request was not opened: ${describeVerdict(gate)}` };
+      } else {
+        // Log mode never delays the PR: the check runs in the background, one at a time, and only records what it finds.
+        check.then(record).catch((err) => console.warn(`[visual-gate] site ${site.id}: check failed to run (${err.message})`));
+      }
+    }
+
     if (base !== defaultBranchName(site)) {
       const removed = await findStageDeletions(site, base, branchName);
       if (removed.length) return stageDeletionError(site, base, branchName, removed);

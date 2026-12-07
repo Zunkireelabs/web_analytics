@@ -102,6 +102,7 @@ export function familiesForDecliningPage(decline, pageInsights) {
     const isDeclineSignal =
       (insight.insight_type === 'anomaly' && anomalyIsWorsening(insight.metric_key, e.direction)) ||
       insight.insight_type === 'forecast_risk' ||
+      insight.insight_type === 'content_decay' || // three weeks down in a row and down on the month: an observed decline, its own family
       (insight.insight_type === 'trend_shift' && isWorsening(insight.metric_key, e.pct_change));
     if (!isDeclineSignal) continue;
     if (!forecastCountsAsEvidence(insight)) {
@@ -118,7 +119,9 @@ export function familiesForDecliningPage(decline, pageInsights) {
           : `forecast projects continued decline (confidence ${e.confidence?.toFixed?.(2) ?? 'n/a'}, ${Math.round(e.pct_projected_change || 0)}% projected change)`)
         : insight.insight_type === 'anomaly'
           ? `anomaly detected (${e.method}, score ${e.score?.toFixed?.(2) ?? e.score})`
-          : `${Math.round(e.pct_change)}% trend shift`,
+          : insight.insight_type === 'content_decay'
+            ? `declined ${e.consecutive_weeks ?? 3} weeks in a row${typeof e.mom_pct_change === 'number' ? ` and ${Math.round(e.mom_pct_change)}% month on month` : ''}`
+            : `${Math.round(e.pct_change)}% trend shift`,
       periodStart: insight.period_start,
     });
     if (insight.insight_type === 'forecast_risk' && typeof e.confidence === 'number') {
@@ -433,7 +436,7 @@ export async function shipConclusion(siteId, gates, conclusion, activeGoals = []
  * empty) result, never a crashed run, matching every other Analyst sync
  * function's posture.
  */
-export async function runAnalystFusion(siteId, { site: siteArg } = {}) {
+export async function runAnalystFusion(siteId, { site: siteArg, appDataOnly = false } = {}) {
   const site = siteArg || await getSiteById(siteId);
   if (!site) return { conclusions: [], created: 0, monitored: 0, freshness: null };
 
@@ -453,7 +456,10 @@ export async function runAnalystFusion(siteId, { site: siteArg } = {}) {
     // Each metric's forecast skill (does it beat the same-weekday baseline?), read once per run. Never throws.
     loadForecastSkill(siteId),
   ]);
-  const pageInsights = annotateForecastSkill(rawPageInsights, forecastSkill);
+  // The Data Analyst's own signals (insights, forecasts, anomalies) are left out when its inputs are stale: an old signal must not corroborate today's conclusion. What remains
+  // is built from the app's own Search Console data, which is current (see analyst-freshness.js).
+  // appDataOnly: the caller says the Data Analyst's findings are unconfirmed today (the findings gate), so none of its signals may be used.
+  const pageInsights = (appDataOnly || freshness.analystInputsStale) ? [] : annotateForecastSkill(rawPageInsights, forecastSkill);
 
   const provider = getSearchDemandProvider();
 

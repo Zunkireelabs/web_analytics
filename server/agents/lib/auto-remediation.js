@@ -1,4 +1,4 @@
-import { applyBlogDay, blogDayMode } from '../../lib/blog-day.js';
+import { applyBlogDay, blogDayMode, promptDayMode } from '../../lib/blog-day.js';
 import { deliveryHeld, deferToWorker } from '../../lib/worker-session.js';
 import { makePageSourceResolver } from '../../implementers/lib/page-source-resolver.js';
 import { listOpenRecommendations, closeRecommendation, blockRecommendation, refreshRecommendationBlockState } from '../../store/recommendations.js';
@@ -349,7 +349,7 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
   // the slots. BLOG_EVIDENCE_GATE: 'log' (default) records every decision and changes nothing; 'enforce' filters; 'off' skips. Blogs on a normal day are
   // dropped by the blog-day rule anyway, so they are not judged then. Any failure here is contained inside the gate (log: ignored, enforce: blogs held).
   let gatedEligible = eligible;
-  if (blogDayMode() !== 'normal' && eligible.some((r) => r.recommendation_type === 'blog-outline')) {
+  if ((blogDayMode() !== 'normal' || promptDayMode() === 'prompt') && eligible.some((r) => r.recommendation_type === 'blog-outline')) {
     try {
       const { applyBlogEvidenceGate } = await import('../../lib/blog-cycle/select.js');
       const gated = await applyBlogEvidenceGate(site, eligible);
@@ -560,7 +560,7 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
   const industryMap = await loadIndustryMap(siteId);
   // Where this project is in its 30 / 30 / ongoing growth programme; null (unchanged ranking) if the clock cannot be read.
   const growth = await loadGrowthStage(siteId);
-  const { queue, deferred: selectionDeferred, report: selection } = buildDailyQueue({ candidates: applyBlogDay(candidates, blogDayMode()), remaining, pageMetrics, ctrCurve, learnedMap, industryMap, growth, declines, analystBudget, analystFindingIds, baselineBudget: Math.max(0, analyticsBudget - spentToday) });
+  const { queue, deferred: selectionDeferred, report: selection } = buildDailyQueue({ candidates: applyBlogDay(candidates, blogDayMode(), promptDayMode()), remaining, pageMetrics, ctrCurve, learnedMap, industryMap, growth, declines, analystBudget, analystFindingIds, baselineBudget: Math.max(0, analyticsBudget - spentToday) });
   const budgeted = queue.map((item) => item.rec);
   const scoreById = new Map(queue.map((item) => [item.rec.id, item]));
   for (const note of selection.groupNotes) console.log(`[auto-remediation] ${clientLabel}: ${note}`);
@@ -743,7 +743,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
   // rather than needing its own nested retry logic.
   // ON A BLOG DAY THE BLOGS RUN FIRST. The day's queue holds the blogs plus any high-priority fixes; ordered by score alone, a run of failing fixes (28 Nov: Zunkiree's
   // internal-links and FAQ drafts) used up the run's failure budget and its time, and the blogs behind them were "not reached". Stable: blogs keep their order, so do the fixes.
-  const workQueue = blogDayMode() === 'blog'
+  const workQueue = (blogDayMode() === 'blog' || promptDayMode() === 'prompt')
     ? [...queue].sort((a, b) => Number(b.rec?.recommendation_type === 'blog-outline') - Number(a.rec?.recommendation_type === 'blog-outline'))
     : [...queue];
   // ACCOUNTABILITY: every item the selection chose must end the loop either attempted or with a recorded reason a person can act on.
@@ -1697,7 +1697,27 @@ export async function shipDraftForRecommendation(siteId, { generatorId, params, 
       err.refusal = true;
       err.reason = 'design-integrity-failed';
     }
+    // A refusal because the block brought design the page does not have means the site's captured design has no component of its own for it (a standard one was built).
+    // Asking for a fresh capture is what lets the NEXT attempt use the site's own component, instead of the same refusal every day. Best effort, never changes the outcome;
+    // the request itself is queued once and rate-limited (design-block-repair.js).
+    if (err.reason === 'page-design-integrity-failed' || err.reason === 'design-integrity-failed') await requestRecaptureAfterIntegrityRefusal(siteId, draft);
     throw err;
   }
   return approved;
+}
+
+
+/** Best effort and never throws: asks the Design Agent to re-capture the site after a design-integrity refusal. Queued once, rate-limited downstream. */
+export async function requestRecaptureAfterIntegrityRefusal(siteId, draft, { getSite = getSiteById, request = null } = {}) {
+  try {
+    const site = await getSite(siteId);
+    if (!site) return { requested: false, reason: 'no-site' };
+    const fn = request || (await import('../../design-agent/lib/design-block-repair.js')).requestProfileRefresh;
+    const r = await fn(site);
+    console.log(`[auto-remediation] site ${siteId} draft ${draft?.id}: design-integrity refusal -> design re-capture: ${r?.reason || (r?.queued ? 'queued' : 'not-requested')}`);
+    return { requested: Boolean(r?.queued || r?.reason === 'already-queued' || r?.reason === 'cooldown'), reason: r?.reason || null };
+  } catch (err) {
+    console.warn(`[auto-remediation] site ${siteId}: could not request a design re-capture (${err.message})`);
+    return { requested: false, reason: 'error' };
+  }
 }

@@ -27,7 +27,7 @@ function memoryStore() {
 const config = { graceMs: 1000, perSiteBudgetMs: 60000, maxAttempts: 3 };
 const sites = [{ id: 1, name: 'A' }, { id: 2, name: 'B' }];
 const noRotate = (l) => l;
-const quiet = { log() {}, logError() {} };
+const quiet = { log() {}, logError() {}, recordSilence: async () => {} };
 // a deadline wrapper that just runs the function, like the real one when nothing overruns
 const direct = async (site, fn) => { try { return { ok: true, value: await fn({ deadlineAt: null, isAborted: () => false }) }; } catch (error) { return { ok: false, error }; } };
 
@@ -153,6 +153,20 @@ describe('orchestrator', () => {
     assert.deepEqual(out.sites[0].deferred, ['analyst']);
   });
 
+  test('a deferred stage is also recorded where self-repair and alerts look, so a silent Data Analyst is not invisible', async () => {
+    const store = memoryStore(); const silent = []; let clock = 0;
+    const stages = [stage('research', async () => { clock = 500; }), stage('analyst', async () => {}, { ready: async () => false, notReadyReason: 'the Data Analyst had not confirmed today\'s findings' })];
+    await runDailyPipeline({ sites: [sites[0]], stages, store, runDate: 'd', deadlineAt: 400, now: () => clock, config, rotate: noRotate, runWithDeadline: direct, ...quiet, recordSilence: async (name, reason) => { silent.push([name, reason]); } });
+    assert.deepEqual(silent, [['analyst', 'the Data Analyst had not confirmed today\'s findings by the daily deadline']]);
+  });
+
+  test('a recorder that throws never breaks the pipeline', async () => {
+    const store = memoryStore(); let clock = 0;
+    const stages = [stage('research', async () => { clock = 500; }), stage('analyst', async () => {})];
+    const out = await runDailyPipeline({ sites: [sites[0]], stages, store, runDate: 'd', deadlineAt: 400, now: () => clock, config, rotate: noRotate, runWithDeadline: direct, ...quiet, recordSilence: async () => { throw new Error('db down'); } });
+    assert.deepEqual(out.sites[0].deferred, ['analyst']);
+  });
+
   test('a stage with notBefore waits with no row written, and a later pass takes it', async () => {
     const store = memoryStore(); let clock = 100; const calls = [];
     const stages = [stage('design-live', async () => { calls.push('live'); }, { notBefore: 1000 })];
@@ -268,9 +282,27 @@ describe('waiting for the Data Analyst Python pipeline', () => {
     assert.equal(await waitForNightlyPipeline({ query: async () => { throw new Error('no such table'); }, sinceMs: since, untilMs: 300, now: () => t, wait: async (ms) => { t += ms; }, pollMs: 100 }), false);
   });
 
+  test('past the wait deadline with no marker the app still runs its OWN fusion, syncs none of the Python findings, and records the silence', async () => {
+    let fusionOpts; const calls = []; const recorded = [];
+    const stages = defaultStages({ config: {}, startOfDayMs: since, analystWaitUntilMs: 0, liveDesignFromMs: 0, deps: {
+      '../../db.js': { query: marker(0) },
+      '../../agents/lib/analyst-fusion.js': { runAnalystFusion: async (_id, opts) => { calls.push('fusion'); fusionOpts = opts; return { created: 3, freshness: { verdict: 'degraded' } }; } },
+      '../../job.js': { fetchAnalystInsights: async () => { calls.push('fetch'); return []; } },
+      '../../agents/lib/analyst-seo-mapping.js': { syncAnalystInsightsToActionCenter: async () => { calls.push('sync'); return {}; } },
+      '../../store/cron-step-errors.js': { recordStepFailure: async (step) => { recorded.push(step); } },
+    } });
+    const analyst = stages.find((s) => s.name === 'analyst');
+    assert.equal(await analyst.ready(), true);
+    const out = await analyst.run({ site: { id: 1 } });
+    assert.deepEqual(calls, ['fusion']);
+    assert.equal(fusionOpts.appDataOnly, true, 'unconfirmed Python signals must never reach the fusion');
+    assert.equal(out.findingsConfirmed, false); assert.equal(out.appDataOnly, true); assert.equal(out.fusionCreated, 3); assert.equal(out.syncCreated, 0);
+    assert.deepEqual(recorded, ['daily pipeline: analyst findings not confirmed']);
+  });
+
   test('the analyst stage is not ready without the marker, and its run refuses (syncs nothing) even if called directly', async () => {
     const synced = [];
-    const stages = defaultStages({ config: {}, startOfDayMs: since, analystWaitUntilMs: 0, liveDesignFromMs: 0, deps: {
+    const stages = defaultStages({ config: {}, startOfDayMs: since, analystWaitUntilMs: Date.now() + 864e5, liveDesignFromMs: 0, deps: {
       '../../db.js': { query: marker(0) },
       '../../agents/lib/analyst-fusion.js': { runAnalystFusion: async () => { synced.push('fusion'); return {}; } },
       '../../job.js': { fetchAnalystInsights: async () => { synced.push('fetch'); return []; } },

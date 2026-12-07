@@ -36,14 +36,16 @@ test('internal-links render through the verified cards (description present), th
   assert.doesNotMatch(r.values.links, /data-vrole|Removals|{{/);
 });
 
-test('internal-links without descriptions use the related-links component instead; with neither, strict mode stops and default mode is unchanged', () => {
+test('internal-links without descriptions use the related-links component instead; with neither, no block is built (strict or not)', () => {
   const c = build();
   const bare = sug.map((x) => ({ ...x, meta: { title: x.meta.title } }));
   const r = buildMergeValues('internal-links', { suggestions: bare }, 'visible', {}, null, { storedComponents: { cards: c.cards, 'related-links': c['related-links'] } });
   assert.equal(r.ok, true); assert.match(r.values.links, /class="card"/);
   const none = withStrict(() => buildMergeValues('internal-links', { suggestions: sug }, 'visible', {}, null, {}));
   assert.equal(none.ok, false); assert.equal(none.reason, 'no-reliable-tokens');
-  assert.equal(buildMergeValues('internal-links', { suggestions: sug }, 'visible', {}, null, {}).ok, true, 'default behaviour unchanged');
+  const outside = buildMergeValues('internal-links', { suggestions: sug }, 'visible', {}, null, {});
+  assert.equal(outside.ok, false, 'default mode never ships a bare list either'); assert.equal(outside.reason, 'no-reliable-tokens');
+  assert.equal(buildMergeValues('internal-links', { suggestions: sug }, 'visible', { internalLinks: { wrapper: '<ul>{{ROWS}}</ul>', row: '<li><a href="{{URL}}">{{ANCHOR_TEXT}}</a></li>' } }, null, {}).ok, true, 'a list template captured from the site still renders');
 });
 
 test('expand-content through the verified prose section; its table through the verified table', () => {

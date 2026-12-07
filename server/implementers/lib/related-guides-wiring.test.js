@@ -52,12 +52,15 @@ describe('a site with no card of its own: the standard card from its measured lo
   });
 });
 
-describe('every other site is unchanged: no card saved means the plain list it always got', () => {
-  test('no relatedGuides settings -> the existing list markup, no notes, no card', () => {
+describe('a site with no card of its own never gets a bare list (2026-12-07: stray unstyled text on zunkireelabs-web, Admizz before it)', () => {
+  test('no relatedGuides settings, no captured list template and no measured tokens -> no block is built, no list', () => {
     const r = build({});
-    assert.equal(r.ok, true); assert.match(r.values.links, /href="\/guides\/visa-costs"/);
+    assert.equal(r.ok, false); assert.equal(r.reason, 'no-reliable-tokens');
+  });
+  test('a list template CAPTURED from the site itself still renders that list', () => {
+    const r = build({ internalLinks: { wrapper: '<nav class="site-links">\n{{ROWS}}\n</nav>', row: '<a class="site-link" href="{{URL}}">{{ANCHOR_TEXT}}</a>' } });
+    assert.equal(r.ok, true); assert.match(r.values.links, /class="site-link"[^>]*href="\/guides\/visa-costs"|href="\/guides\/visa-costs"/);
     assert.doesNotMatch(r.values.links, /data-seoai-standard-card|group card/);
-    assert.equal(r.notes, undefined);
   });
 });
 

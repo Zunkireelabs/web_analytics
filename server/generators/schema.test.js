@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { resolvePlaceholders, needsArticleFallback, meta, generate, verifyCurrentState } from './schema.js';
+import { resolvePlaceholders, dropUnverifiableOptionalFields, needsArticleFallback, meta, generate, verifyCurrentState } from './schema.js';
 
 // Stubs global fetch (the only thing page-content.js's fetchHtml calls) so
 // generate()'s pre-LLM guards (requireGroundedContent, the duplicate-schema
@@ -155,4 +155,19 @@ describe('needsArticleFallback', () => {
 
 test('meta.id is still "schema"', () => {
   assert.equal(meta.id, 'schema');
+});
+
+describe('dropUnverifiableOptionalFields: optional unverified fields are left out, not a reason to hold the draft', () => {
+  const NOTE = '[NEEDS INPUT — not found on the page]';
+  test('drops author / image / url that carry a placeholder, keeps real values, lists what it dropped', () => {
+    const ld = { '@type': 'Article', headline: 'Real title', author: { '@type': 'Person', name: NOTE }, image: NOTE, url: 'https://x.test/a', publisher: { name: 'Real Co' } };
+    assert.deepEqual(dropUnverifiableOptionalFields(ld).sort(), ['author', 'image']);
+    assert.deepEqual(ld, { '@type': 'Article', headline: 'Real title', url: 'https://x.test/a', publisher: { name: 'Real Co' } });
+    assert.deepEqual(resolvePlaceholders(ld), []);
+  });
+  test('a placeholder in a field the type is about (headline) is NOT dropped, so the draft is still held', () => {
+    const ld = { '@type': 'Article', headline: NOTE, image: NOTE };
+    dropUnverifiableOptionalFields(ld);
+    assert.deepEqual(resolvePlaceholders(ld), ['headline']);
+  });
 });

@@ -32,26 +32,30 @@ describe('findings gate on the analyst jobs', () => {
     } finally { globalThis.fetch = original; delete process.env.DATA_ANALYST_AGENT_ADMIN_KEY; }
   });
 
-  test('fusion: blocked sites are skipped without running fusion; allowed sites run it', async () => {
+  test('fusion: a blocked site still gets the app\'s OWN fusion (no Python findings); an allowed site gets the full one', async () => {
     const fused = [];
     const totals = await runAnalystFusionForAllSites({
       listSites: async () => sites,
       gate: { state: 'complete', covered: new Set([8871]), excluded: {} },
-      fuse: async (id) => { fused.push(id); return { created: 1, monitored: 0, freshness: { verdict: 'fresh' } }; },
+      fuse: async (id, opts) => { fused.push([id, opts.appDataOnly === true]); return { created: 1, monitored: 0, freshness: { verdict: 'fresh' } }; },
     });
-    assert.deepEqual(fused, [8871]);
+    assert.equal(fused.length, 2);
+    assert.deepEqual(fused.filter(([id]) => id === 8871), [[8871, false]]);
+    assert.equal(fused.filter(([, appOnly]) => appOnly).length, 1);
     assert.equal(totals.blocked, 1);
-    assert.equal(totals.created, 1);
+    assert.equal(totals.appDataOnly, 1);
+    assert.equal(totals.created, 2);
   });
 
-  test('fusion: a failed analysis (marker not completed) blocks every site', async () => {
+  test('fusion: a failed analysis (marker not completed) blocks the Python findings for every site, but each still runs on its own data only', async () => {
     const fused = [];
     const totals = await runAnalystFusionForAllSites({
       listSites: async () => sites,
       gate: { state: 'incomplete', reason: "the analyst's latest analysis did not complete: findings incomplete: run_insight_engine: failed" },
-      fuse: async (id) => { fused.push(id); return { created: 0, monitored: 0 }; },
+      fuse: async (id, opts) => { fused.push([id, opts.appDataOnly === true]); return { created: 0, monitored: 0 }; },
     });
-    assert.deepEqual(fused, []);
+    assert.equal(fused.length, 2);
+    assert.ok(fused.every(([, appOnly]) => appOnly === true), 'no Python signal may be used when the findings are unconfirmed');
     assert.equal(totals.blocked, 2);
   });
 });

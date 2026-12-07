@@ -15,6 +15,24 @@ const deps = (over = {}) => {
   };
 };
 
+describe('shipPromptDraft on a site that ships unattended', () => {
+  test('becomes an open blog recommendation, no draft is written, and the prompt leaves the daily queue', async () => {
+    const d = deps({ generate: async () => { throw new Error('must not draft'); } });
+    const cleared = [];
+    const r = await shipPromptDraft(1, prompt, { ...d, queueRecommendation: async () => ({ ok: true, recommendationId: 77 }), clearPromptShipRequest: async (s, id) => { cleared.push([s, id]); } });
+    assert.deepEqual(r, { ok: true, recommendationId: 77, queued: true });
+    assert.deepEqual(cleared, [[1, 5]]);
+    assert.deepEqual(d.calls.draft, []);
+  });
+
+  test('a refused recommendation records why and is reported as failed', async () => {
+    const d = deps();
+    const r = await shipPromptDraft(1, prompt, { ...d, queueRecommendation: async () => ({ ok: false, error: 'claimed-by-keyword-gap' }), clearPromptShipRequest: async () => { throw new Error('must not clear'); } });
+    assert.equal(r.ok, false);
+    assert.deepEqual(d.calls.error, [[1, 5, 'claimed-by-keyword-gap']]);
+  });
+});
+
 describe('shipPromptDraft', () => {
   test('generates a blog-outline draft grounded in the prompt and links it', async () => {
     let args;
@@ -67,6 +85,9 @@ describe('pickMissingPrompts: what the daily run queues without anyone ticking i
   test('skips a prompt that is already queued', () => {
     const queued = prompts.map((p) => (p.id === 2 ? { ...p, ship_requested_at: '2026-12-07T00:00:00Z' } : p));
     assert.deepEqual(pickMissingPrompts({ prompts: queued, runs }, 10), [1, 3]);
+  });
+  test('a prompt that already has a recommendation (any status) is never queued again', () => {
+    assert.deepEqual(pickMissingPrompts({ prompts, runs }, 10, new Set([2])), [1, 3]);
   });
   test('an empty site gives nothing', () => {
     assert.deepEqual(pickMissingPrompts({ prompts: [], runs: [] }, 3), []);
