@@ -8,6 +8,7 @@
 // Never for a topics-only site (MOBILISE): its client listed its subjects and wants nothing else (client-topics.js).
 // Never from a guess: with no verified business profile the answer is an empty list and the reason, not an invented industry.
 import { topicKey } from '../content-index/normalize.js';
+import { operatorDetail } from '../errors.js';
 
 export const MAX_TOPIC_CHARS = 200;
 export const MAX_PROFILE_TOPICS = 12;
@@ -72,6 +73,6 @@ export async function proposeProfileTopics(siteId, { want = 5, avoid = [], ask =
       })),
     };
   } catch (err) {
-    return { candidates: [], skipped: `could-not-ask: ${String(err?.message || err).slice(0, 120)}` };
+    return { candidates: [], skipped: `could-not-ask: ${operatorDetail(err, 120)}` };
   }
 }
