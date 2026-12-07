@@ -14,6 +14,7 @@ import { hasMarker } from './marker-merge.js';
 import { resolveFile } from './url-file-map.js';
 import { layoutSlotsContent } from './layout-slot.js';
 import { isJsxFile } from './structural-detect.js';
+import { operatorDetail } from '../../lib/errors.js';
 
 const MARKER_RE = /(?:<!--|\{\/\*)\s*SEOAI:[A-Za-z0-9_-]+:(?:START|END)\s*(?:-->|\*\/\})/g;
 // Removes only the marker pairs the preparer was asked to add; markers already in the file (other generators') are part of the original and stay.
@@ -80,7 +81,7 @@ export async function prepareTemplate(site, pageUrl, markerMap, { fetchFile, fet
   const file = resolveFile(site, pageUrl);
   if (!file) return { status: 'blocked', file: null, reason: 'the page has no mapped source file; map it first (file mapping repair)' };
   let original;
-  try { original = String((await fetchFile(site, file, branch))?.content ?? ''); } catch (err) { return { status: 'blocked', file, reason: `the mapped file could not be read (${err.message}); the mapping may be stale` }; }
+  try { original = String((await fetchFile(site, file, branch))?.content ?? ''); } catch (err) { return { status: 'blocked', file, reason: `the mapped file could not be read (${operatorDetail(err)}); the mapping may be stale` }; }
   if (!original) return { status: 'blocked', file, reason: 'the mapped file is empty or missing on the base branch; the mapping may be stale' };
 
   const missing = Object.entries(markerMap).filter(([, name]) => !hasMarker(original, name));

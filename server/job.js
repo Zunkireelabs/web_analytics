@@ -1,5 +1,5 @@
 import { getOrCreateSite, query, resumeDueAutoRemediationPauses } from './db.js';
-import { safeMessage } from './lib/errors.js';
+import { safeMessage, operatorDetail } from './lib/errors.js';
 import { callDataAnalystAgent } from './lib/data-analyst-client.js';
 import { findingsGateEnabled, gateForSite, loadFindingsGate } from './agents/lib/analyst-findings-gate.js';
 import { ensureAnalystRegistered } from './lib/tenant-provisioning.js';
@@ -1160,7 +1160,7 @@ export async function runAnalystFusionForAllSites({ listSites = listConnectedSit
       }
     } catch (err) {
       console.error(`[job] analyst fusion failed for site ${site.id} "${site.name}":`, err.message);
-      await recordFusionSilence(recordFailure, site.id, `failed: ${err.message}`);
+      await recordFusionSilence(recordFailure, site.id, `failed: ${operatorDetail(err)}`);
     }
   }
   if (totals.created || totals.stale) {

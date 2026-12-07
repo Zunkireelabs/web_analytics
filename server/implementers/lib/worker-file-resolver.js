@@ -9,6 +9,7 @@
 // Anything less is 'ambiguous' and nothing is written. So a wrong guess cannot become a mapping; the worst case is the page stays blocked with the reason.
 import * as cheerio from 'cheerio';
 import { callLLMForJson } from '../../llm.js';
+import { operatorDetail } from '../../lib/errors.js';
 
 export const WORKER_RESOLVER_GENERATOR_ID = 'file-mapping-resolver';
 const TEMPLATE_EXT = /\.(njk|html|liquid|hbs|ejs|md|mdx|jsx|tsx|astro|vue)$/i;
@@ -134,7 +135,7 @@ export async function resolveFileWithWorker(site, pageUrl, { tree, fetchFile, br
       task: 'analysis', maxTokens: 400, generatorId: WORKER_RESOLVER_GENERATOR_ID, siteId: site?.id, pageUrl, workerWaitMs: 8 * 60_000,
       validate: (a) => a && typeof a === 'object' && 'file' in a,
     });
-  } catch (err) { return { kind: 'ambiguous', candidates: shortlist, reason: `the worker gave no usable answer (${err.message})` }; }
+  } catch (err) { return { kind: 'ambiguous', candidates: shortlist, reason: `the worker gave no usable answer (${operatorDetail(err)})` }; }
 
   const chosen = typeof answer?.file === 'string' ? answer.file : null;
   if (!chosen) return { kind: 'ambiguous', candidates: shortlist, reason: String(answer?.reason || 'the worker found no file it was sure of').slice(0, 300) };

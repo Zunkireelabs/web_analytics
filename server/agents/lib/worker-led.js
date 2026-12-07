@@ -16,6 +16,7 @@
 import { riskTierForGenerator } from './risk-tiers.js';
 import * as history from '../../store/recovery-cases.js';
 import { MISLABELED_OUTAGE_DETAIL } from './generator-learning.js';
+import { operatorDetail } from '../../lib/errors.js';
 
 export const DEMOTED_ATTEMPTS_PER_DAY = Number(process.env.WORKER_DEMOTED_ATTEMPTS_PER_GENERATOR) || 3;
 export const CAPPED_RETRIES_PER_DAY = Number(process.env.WORKER_CAPPED_RETRIES_PER_SITE) || 8;
@@ -68,7 +69,7 @@ export async function resolveBlockedRows(rows, gates, { refresh, limit = BLOCKED
         requiredIntervention: `Still blocked after the self-repair: ${String(verdict.blockedReason).slice(0, 300)}. A person must fix the mapping or template for ${rec.page || rec.params?.page || 'this page'}.`, status: 'needs-intervention' });
       // A template block gets one more repair: inspect the real page and file and prepare the placement (template-preparer.js). It is validated and stored, never applied here.
       if (prepare && blockedKind(rec.blocked_reason) === 'template') {
-        const prep = await prepare(rec).catch((err) => ({ status: 'blocked', reason: `preparer error: ${err.message}` }));
+        const prep = await prepare(rec).catch((err) => ({ status: 'blocked', reason: `preparer error: ${operatorDetail(err)}` }));
         if (prep?.status === 'prepared') {
           await cases.recordStep(caseId, 'repair', prep.reason, { ok: true, affectedFiles: [prep.file], status: 'validated', validation: prep.validation, rootCause: `no AI-managed placement in ${prep.file}`,
             requiredIntervention: `Approve applying the prepared, validated template change to ${prep.file} (adds ${prep.plan.map((p) => p.marker).join(', ')}).` });
@@ -127,7 +128,7 @@ export function reviewOnlyDecision(rec, classified, { protectedHeld, isDemoted, 
 export async function diagnoseDemotedGenerator(siteId, generatorId, { queryFn, escalate, restore = null, cases = history, days = 30 } = {}) {
   // 1. Has an earlier repair already been proven? Then the generator is restored and the case closed; nothing else to do.
   if (restore) {
-    const r = await restore(siteId, generatorId).catch((err) => ({ restored: false, reason: `restore check failed: ${err.message}` }));
+    const r = await restore(siteId, generatorId).catch((err) => ({ restored: false, reason: `restore check failed: ${operatorDetail(err)}` }));
     if (r.restored) {
       const id = await cases.openCase(siteId, { kind: 'generator', generatorId, originalFailure: 'generator demoted for failing' });
       await cases.recordStep(id, 'validate', `${r.evidence.ok} successful attempts after repair ${r.evidence.repairRef}, none failed`, { ok: true, status: 'validated', validation: { passed: true, checks: [{ name: 'post-repair-attempts', ok: true, detail: r.evidence }] } });
@@ -161,7 +162,7 @@ export async function diagnoseDemotedGenerator(siteId, generatorId, { queryFn, e
   const evidence = rows.filter((r) => r.detail).slice(0, 5).map((r) => `${r.n}x ${String(r.detail).slice(0, 200)}`);
   const id = await cases.openCase(siteId, { kind: 'generator', generatorId, originalFailure: `generator demoted: ${top.n} of ${total} recent failures: ${String(top.detail).slice(0, 300)}` });
   await cases.recordStep(id, 'investigate', evidence.join(' | '), { ok: true, rootCause: String(top.detail).slice(0, 300) });
-  const escalation = await escalate({ generatorId, reason: top.detail, errorMessage: top.detail, siteId }).catch((err) => ({ escalated: false, reason: `error: ${err.message}` }));
+  const escalation = await escalate({ generatorId, reason: top.detail, errorMessage: top.detail, siteId }).catch((err) => ({ escalated: false, reason: `error: ${operatorDetail(err)}` }));
   const escalated = !!escalation?.escalated;
   const intervention = escalated ? null : `Dominant failure (${top.n} of ${total}): "${String(top.detail).slice(0, 200)}". Automatic code repair did not run (${escalation?.reason || 'unknown'}); a person must fix the generator and its regression test.`;
   await cases.recordStep(id, 'repair', escalated ? `code repair started (${escalation.prUrl || escalation.reason || 'pull request'})` : `code repair not started: ${escalation?.reason || 'unknown'}`,
