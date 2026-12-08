@@ -582,7 +582,8 @@ export async function generateDraft(siteId, { generatorId, params, source, findi
   const bannedWordBlock = bannedWords.length
     ? `CLIENT WORDING RULE (every page, blog posts included): never use the word${bannedWords.length > 1 ? 's' : ''} ${bannedWords.map((w) => `"${w}"`).join(', ')} anywhere in the title, headings, body, FAQ, meta description or schema. Rephrase with another word that fits the sense.`
     : '';
-  let designCorrections = [neverSayBlock, bannedWordBlock, knowledgeBlock].filter(Boolean).join('\n\n');
+  // A caller's own correction (a person's pick, the worker's repair of a refused draft) is kept: the spread below would otherwise replace it.
+  let designCorrections = [params?.designCorrections, neverSayBlock, bannedWordBlock, knowledgeBlock].filter(Boolean).join('\n\n');
   let attemptsUsed = 0;
   let profileRepairAttempted = false;
   for (let attempt = 1; attempt <= MAX_GENERATION_ATTEMPTS; attempt++) {

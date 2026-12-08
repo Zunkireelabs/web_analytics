@@ -243,12 +243,11 @@ describe('qualifyAndShipContentGaps — blog topic pool + cadence, on-page weekl
     assert.match(result.results[0].reason, /blog-cadence-gap/);
   });
 
-  test('on-page (faq) updates are capped to FAQ_WEEKLY_MAX regardless of the daily budget', async () => {
-    faqWeeklyShipped = 8; // 2 remaining this week
+  test('on-page (faq) updates have no weekly cap: every FAQ ships at once, within the daily budget (owner, 2026-12-08)', async () => {
+    faqWeeklyShipped = 8;
     pendingGaps = Array.from({ length: 5 }, (_, i) => gap(i + 1, { faq: true }));
     const result = await ship();
-    assert.equal(result.shipped, 2, '10/week cap minus 8 already shipped this week leaves 2');
-    assert.equal(result.deferred, 3);
-    assert.match(result.results.find((r) => !r.qualified).reason, /on-page-weekly-cap/);
+    assert.equal(result.shipped, 5, 'what already shipped this week no longer holds any back');
+    assert.equal(result.deferred, 0);
   });
 });

@@ -76,6 +76,8 @@ import { verifyRecommendation, VERIFICATION_DECISION } from '../generators/lib/v
 import { getGenerator } from '../generators/registry.js';
 import { recoverUnopenedBatchPrs } from './batch-pr-recovery.js';
 import { deliveryHeld } from './worker-session.js';
+import { jobLockInfo, jobKeyFor } from './job-lock.js';
+import { SHIP_LOCK_JOB_NAME } from './ship-window.js';
 import { repairOpenBatchPrBuilds, buildRepairMode } from './pr-build-repair-pass.js';
 import { checkOpenBatchBranches, staleBatchMode } from './stale-batch-guard.js';
 // capabilityGapDetector was previously exercised only via
@@ -752,11 +754,15 @@ export async function reconcileSite(siteId, { idleHours = IDLE_RECLAIM_HOURS, ap
   // route module, which imports far more of the app than a janitor should
   // pull in, and a static import here would make routes/action-center.js and
   // this file a cycle.
+  // A shipping pass marks each draft 'branch_pushed' as it is STAGED; its one commit reaches GitHub only when the pass ends. Checking GitHub mid-pass
+  // finds those commits missing and abandons live work as "the batch push never landed" — so while the pass holds its lock, leave its drafts alone.
+  // A failed lock read counts as in flight: skipping one hourly run costs nothing, abandoning live work costs a day.
+  const shipInFlight = await jobLockInfo(jobKeyFor(SHIP_LOCK_JOB_NAME, siteId)).then(Boolean, () => true);
   const prRecovery = await recoverUnopenedBatchPrs(siteId, {
     apply,
     log,
     openPr: async (id, draftId) => (await import('../routes/action-center.js')).openDraftPr(id, draftId),
-    hold: deliveryHeld(), // before 16:00 a pushed batch is waiting for the day's delivery, not stranded
+    hold: deliveryHeld() || shipInFlight, // before 16:00 a pushed batch is waiting for the day's delivery, not stranded
   });
   // Pass 0b — read the build of every PR the agent has open and repair what failed (lib/pr-build-repair.js). PR_BUILD_REPAIR=log (the default) only
   // reports; a dry run of the reconciler (apply: false) never writes either. Best-effort: it must not stop the passes below.

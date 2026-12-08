@@ -147,7 +147,8 @@ export const SYSTEMIC_FAILURE_LIMIT = 3;
 // that repeats. Two is right: the first can be bad luck on one page, the
 // second establishes the pattern, and every later member would spend an LLM
 // generation call to reach the same error.
-export const FAMILY_FAILURE_LIMIT = 2;
+// Owner, 2026-12-08: no generator is paused for the rest of a pass; every item gets its attempt (the worker runs on the laptop, not a paid API). FAMILY_FAILURE_LIMIT=2 restores the pause.
+export const FAMILY_FAILURE_LIMIT = Number(process.env.FAMILY_FAILURE_LIMIT) > 0 ? Number(process.env.FAMILY_FAILURE_LIMIT) : Infinity;
 // A quarantined generator is still tried on every Nth of its items (a probe): one success lifts the quarantine, so a defect that hits only some pages never hides the rest.
 export const QUARANTINE_PROBE_EVERY = Math.max(2, Number(process.env.QUARANTINE_PROBE_EVERY) || 4);
 
@@ -215,7 +216,8 @@ export const countsAgainstGenerator = (kind) => !NOT_A_GENERATOR_SIGNAL.has(kind
 
 // How many same-reason refusals from ONE generator quarantine that generator for the rest of the run. The first can be one
 // unlucky page; the second establishes the pattern; every later one only pays another generation call to hear the same answer.
-export const REFUSAL_FAMILY_LIMIT = 2;
+// Owner, 2026-12-08: off by default, like FAMILY_FAILURE_LIMIT. REFUSAL_FAMILY_LIMIT=2 restores it.
+export const REFUSAL_FAMILY_LIMIT = Number(process.env.REFUSAL_FAMILY_LIMIT) > 0 ? Number(process.env.REFUSAL_FAMILY_LIMIT) : Infinity;
 
 // A refusal with no reason is NOT the same thing as every other reasonless refusal from some other generator, and it must not
 // vanish into a blank string. It gets an explicit label so it stays visible, groupable and attributable.

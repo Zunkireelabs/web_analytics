@@ -4,6 +4,9 @@ import assert from 'node:assert/strict';
 // The loop tests below drive the run with fake generators and no repository: the pre-generation structure checks (on by default, see preconditions.js) need a real repo, so they are
 // switched off here and covered by preconditions.test.js.
 process.env.PRECONDITION_CHECKS_ENABLED = 'false';
+// The per-pass generator pause is off in production (owner, 2026-12-08); these tests switch it on to keep the mechanism itself covered.
+process.env.FAMILY_FAILURE_LIMIT = '2';
+process.env.REFUSAL_FAMILY_LIMIT = '2';
 
 // Same `mock.module` approach as agent-memory.test.js / store/recommendations.test.js
 // (Node's --experimental-test-module-mocks, wired into this repo's `npm test`),
@@ -65,7 +68,9 @@ let contentRepairPushOn; // (queueId) => boolean — simulates a specific conten
 let recordedItems = []; // delivery-cycle's recordItemOutcome: every per-item outcome/skip the loop records, for the accountability tests
 let preflightImpl; // (rec, ctx) => verification result — simulates verifyRecommendation's pre-flight "already resolved?" check
 
+let generatedParams = [];
 function reset() {
+  generatedParams = [];
   gateVerdicts = {};
   protectedSet = { pages: new Set(), unknown: false };
   attemptsLastAt = new Map();
@@ -301,8 +306,9 @@ mock.module(resolve('../../generators/lib/verification-layer.js'), {
 });
 mock.module(resolve('../../routes/action-center.js'), {
   namedExports: {
-    generateDraft: async (siteId, { generatorId, findingId, findingOrigin }) => {
+    generateDraft: async (siteId, { generatorId, findingId, findingOrigin, params }) => {
       lastGeneratorId = generatorId;
+      generatedParams.push(params);
       calls.findingOrigins.push(findingOrigin);
       const custom = generateError(++generateAttempts);
       if (custom) throw custom;
@@ -743,7 +749,7 @@ describe('auto-remediation — category-diverse selection', () => {
 
     const result = await autoRemediateSafeRecommendations(1);
 
-    assert.equal(result.shipped, 8, 'the full 8-item budget is used even though one category alone had 10 candidates');
+    assert.equal(result.shipped, 9, 'the full 8-item budget is used even though one category alone had 10 candidates, plus the FAQ, which is always done today');
     const metaTitleShipped = calls.generated.filter((f) => ['f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8', 'f9', 'f10'].includes(f));
     assert.ok(metaTitleShipped.length > 5, `Meta Titles is no longer capped at 5 — got ${metaTitleShipped.length}, expected it free to exceed the old cap`);
     assert.ok(calls.generated.includes('f11'), 'critical-technical (broken-link-fix) still wins a slot ahead of the lower-tier bulk category');
@@ -1574,7 +1580,7 @@ describe('autoRemediateSafeRecommendations — blog pacing', () => {
 
     const result = await autoRemediateSafeRecommendations(1);
     assert.equal(result.shipped, 2);
-    assert.deepEqual(calls.generated, ['f2', 'f3']);
+    assert.deepEqual(calls.generated, ['f3', 'f2'], 'FAQs run before the other fixes');
   });
 
   test('the surviving blog competes for the same daily budget, with no separate allowance', async () => {
@@ -1586,14 +1592,14 @@ describe('autoRemediateSafeRecommendations — blog pacing', () => {
     ];
 
     const result = await autoRemediateSafeRecommendations(1);
-    assert.equal(result.shipped, 2, 'the blog occupies one of the 2 slots — it does not get a third');
+    assert.equal(result.shipped, 3, 'the FAQ and the blog due today are done outside the budget; the fix takes a budget slot');
     // Order, not just membership, changed under growth-value selection: a
     // real on-page fix (meta-title, tier 2) now correctly executes before a
     // net-new blog (tier 4) within the same run, even though the blog
     // survived pacing and holds one of the two slots. The daily budget's
     // survivor set is unaffected (f3/faq is still the one left out) — only
     // the ORDER f1/f2 ship in changed.
-    assert.deepEqual(calls.generated, ['f2', 'f1'], 'the on-page fix ships before the lower-tier blog');
+    assert.deepEqual(calls.generated, ['f3', 'f1', 'f2'], 'the FAQ, then the blog that passed today\'s pacing (both done today), then the other fix');
   });
 
   test('blog_min_gap_days = 0 disables the gap but still holds the one-per-run cap', async () => {
@@ -1882,7 +1888,7 @@ describe('Phase 5 — learning actually changes what the loop does, not just wha
     // f1 (refusal) and a thrown non-refusal error for f2 via generateError
     // gated on attempt number instead, to get one of each deterministically.
     let attempt = 0;
-    generateError = () => { attempt++; return attempt === 2 ? new Error('a genuine systemic fault') : null; };
+    generateError = () => { attempt++; return attempt === 1 ? new Error('a genuine systemic fault') : null; }; // faq runs first (FAQs before the rest)
 
     await autoRemediateSafeRecommendations(1);
 
@@ -2105,32 +2111,29 @@ describe('autoRemediateSafeRecommendations — worker-led fixing', () => {
     assert.deepEqual(calls.refreshed.map((r) => [r.id, r.blockedReason, r.riskTier]), [[1, null, 'safe']], 'the cleared block is saved so the card stops saying blocked');
   });
 
-  test('a manual-tier generator is prepared for approval: drafted, never shipped', async () => {
+  test('a manual-tier generator ships like any other (owner, 2026-12-08: no safe-tier gate; a person still merges the PR)', async () => {
     recommendations = [rec(1, { riskTier: 'manual', type: 'translation' }), rec(2)];
     const result = await autoRemediateSafeRecommendations(1);
     assert.deepEqual(calls.generated.sort(), ['f1', 'f2']);
-    assert.equal(result.selection.draftedForReview, 1, 'the manual one waits for a person');
-    assert.equal(result.shipped, 1, 'the safe one ships as before');
-    assert.deepEqual(calls.approved, ['d-f2']);
+    assert.equal(result.shipped, 2);
+    assert.deepEqual(calls.approved.sort(), ['d-f1', 'd-f2']);
   });
 
-  test('a demoted generator is tried a bounded number of times, prepared for approval', async () => {
+  test('a demoted generator is tried a bounded number of times, and what it fixes ships', async () => {
     learnedMap = new Map([['meta-title', { demote: true, reason: 'failed before' }]]);
     recommendations = [1, 2, 3, 4, 5].map((i) => rec(i));
     const result = await autoRemediateSafeRecommendations(1);
     assert.equal(calls.generated.length, 3, 'WORKER_DEMOTED_ATTEMPTS_PER_GENERATOR defaults to 3');
-    assert.equal(result.shipped, 0);
-    assert.equal(result.selection.draftedForReview, 3);
+    assert.equal(result.shipped, 3);
   });
 
-  test('an item held by the failure cap gets one controlled retry (review-only); not if it was tried in the last 20 hours', async () => {
+  test('an item held by the failure cap gets one controlled retry; not if it was tried in the last 20 hours', async () => {
     failedAttempts = new Map([['f1', 9], ['f2', 9]]);
     attemptsLastAt = new Map([['f2', { lastAt: new Date() }]]);
     recommendations = [rec(1), rec(2), rec(3)];
     const result = await autoRemediateSafeRecommendations(1);
     assert.deepEqual(calls.generated.sort(), ['f1', 'f3'], '#2 was just attempted, so it waits; #1 is retried');
-    assert.equal(result.selection.draftedForReview, 1, 'the retry is left for approval');
-    assert.deepEqual(calls.approved, ['d-f3']);
+    assert.equal(result.shipped, 2, 'the retry ships with the rest');
   });
 
   test('protected pages stay held, whatever the worker could do', async () => {
@@ -2163,5 +2166,74 @@ describe('requestRecaptureAfterIntegrityRefusal', () => {
   test('never throws: a failing lookup or request is reported as not requested', async () => {
     assert.equal((await requestRecaptureAfterIntegrityRefusal(1, { id: 9 }, { getSite: async () => { throw new Error('db'); } })).requested, false);
     assert.equal((await requestRecaptureAfterIntegrityRefusal(1, { id: 9 }, { getSite: async () => null })).reason, 'no-site');
+  });
+});
+
+describe('shipDraftForRecommendation — the worker repairs a draft the final design check refused', () => {
+  beforeEach(reset);
+  const REFUSAL = "This edit would extend this page's design instead of preserving it: adds class faq-x the page never uses.";
+
+  test('a correction-reading generator is rewritten once, with the refusal as its correction, and ships', async () => {
+    let n = 0;
+    applyFailureMessageOn = () => (++n === 1 ? REFUSAL : null);
+    const out = await shipDraftForRecommendation(1, { generatorId: 'faq', params: { page: '/p1' }, findingId: 'f1', source: 'auto-remediation' });
+    assert.ok(out.branch_name, 'the rewrite shipped');
+    assert.equal(generatedParams.length, 2, 'generated twice: the refused draft and its rewrite');
+    assert.match(generatedParams[1].designCorrections, /CORRECTION REQUIRED[\s\S]*faq-x/);
+    assert.equal(generatedParams[1].page, '/p1', 'the original params are kept');
+    assert.equal(calls.abandoned.length, 1, 'the refused draft is abandoned so the rewrite is a fresh draft');
+  });
+
+  test('refused again after the rewrite: no second rewrite, the refusal goes back as before', async () => {
+    applyFailureMessageOn = () => REFUSAL;
+    await assert.rejects(shipDraftForRecommendation(1, { generatorId: 'faq', params: {}, findingId: 'f1', source: 'auto-remediation' }), (e) => e.reason === 'page-design-integrity-failed');
+    assert.equal(generatedParams.length, 2);
+  });
+
+  test('a generator that builds markup from captured components (internal-links) is not rewritten', async () => {
+    applyFailureMessageOn = () => REFUSAL;
+    await assert.rejects(shipDraftForRecommendation(1, { generatorId: 'internal-links', params: {}, findingId: 'f1', source: 'auto-remediation' }), (e) => e.reason === 'page-design-integrity-failed');
+    assert.equal(generatedParams.length, 1);
+  });
+});
+
+describe('autoRemediateSafeRecommendations — high priority is all done today', () => {
+  beforeEach(reset);
+  test('every high-priority item is attempted even past the daily budget, before medium and low', async () => {
+    site = { ...site, auto_remediation_daily_limit: 2 };
+    recommendations = [1, 2, 3, 4, 5].map((i) => ({ ...rec(i), priority: i <= 3 ? 'high' : 'low' }));
+    const result = await autoRemediateSafeRecommendations(1);
+    assert.deepEqual(calls.generated.slice(0, 3).sort(), ['f1', 'f2', 'f3'], 'the three high items go first');
+    assert.ok(calls.generated.length >= 3, 'all high items are done although the budget is 2');
+    assert.ok(result.shipped >= 3);
+  });
+});
+
+describe('autoRemediateSafeRecommendations — internal links, then FAQs, then high priority, then the rest', () => {
+  beforeEach(reset);
+  test('the day runs internal links first, then FAQs, all past the budget', async () => {
+    site = { ...site, auto_remediation_daily_limit: 1 };
+    recommendations = [
+      { ...rec(1, { type: 'meta-title' }), priority: 'low' },
+      { ...rec(2, { type: 'faq' }), priority: 'low' },
+      { ...rec(3, { type: 'internal-links' }), priority: 'low' },
+      { ...rec(4, { type: 'faq' }), priority: 'low' },
+      { ...rec(5, { type: 'internal-links' }), priority: 'low' },
+    ];
+    await autoRemediateSafeRecommendations(1);
+    assert.deepEqual(calls.generated.slice(0, 4).map((f) => recommendations.find((r) => r.finding_ids.includes(f)).recommendation_type),
+      ['internal-links', 'internal-links', 'faq', 'faq']);
+  });
+});
+
+describe('urgencyRank', () => {
+  test('internal links, then FAQs, then high / analyst / blogs due today, then the rest', async () => {
+    const { urgencyRank, URGENCY_OTHER } = await import('./auto-remediation.js');
+    assert.equal(urgencyRank({ recommendation_type: 'internal-links' }), 0);
+    assert.equal(urgencyRank({ recommendation_type: 'faq' }), 1);
+    assert.equal(urgencyRank({ recommendation_type: 'meta-title', priority: 'high' }), 2);
+    assert.equal(urgencyRank({ id: 7, recommendation_type: 'meta-title' }, new Set([7])), 2);
+    assert.equal(urgencyRank({ recommendation_type: 'blog-outline' }), 2);
+    assert.equal(urgencyRank({ recommendation_type: 'meta-title', priority: 'low' }), URGENCY_OTHER);
   });
 });

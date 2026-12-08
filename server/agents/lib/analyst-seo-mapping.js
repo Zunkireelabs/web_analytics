@@ -1327,7 +1327,7 @@ const BLOG_PACING = PACED_GENERATORS.find((p) => p.generatorId === 'blog-outline
 // only the shared CONTENT_GAP_DAILY_MAX above. Capped to 10/week so they
 // batch on a predictable weekly rhythm instead of shipping immediately
 // whenever a gap happens to qualify.
-const FAQ_WEEKLY_MAX = 10;
+const FAQ_WEEKLY_MAX = Number(process.env.ANALYST_FAQ_WEEKLY_MAX || 0); // 0 = no weekly cap
 
 // Highest-volume first, the ordering this pipeline has always used.
 function byVolumeDesc(gaps) {
@@ -1494,7 +1494,8 @@ export async function qualifyAndShipContentGaps(siteId, site, { dryRun = false, 
       }
     }
 
-    if (eligibility.generatorId === 'faq' && faqRemainingThisWeek <= 0) {
+    // Owner, 2026-12-08: FAQs for every client are done at once, not paced weekly. ANALYST_FAQ_WEEKLY_MAX can put a cap back.
+    if (eligibility.generatorId === 'faq' && FAQ_WEEKLY_MAX > 0 && faqRemainingThisWeek <= 0) {
       results.push({ gapId: gap.id, topic: gap.topic, qualified: false, reason: `on-page-weekly-cap (max ${FAQ_WEEKLY_MAX}/week)`, generatorId: eligibility.generatorId, deferred: true });
       continue;
     }

@@ -1,5 +1,5 @@
 import { applyBlogDay, blogDayMode, promptDayMode } from '../../lib/blog-day.js';
-import { deliveryHeld, deferToWorker } from '../../lib/worker-session.js';
+import { deliveryHeld } from '../../lib/worker-session.js';
 import { makePageSourceResolver } from '../../implementers/lib/page-source-resolver.js';
 import { listOpenRecommendations, closeRecommendation, blockRecommendation, refreshRecommendationBlockState } from '../../store/recommendations.js';
 import { attemptSummaryByFinding } from '../../store/recommendation-attempts.js';
@@ -324,7 +324,8 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
           .then((dx) => console.log(`[auto-remediation] ${clientLabel}: demoted generator ${dx.generatorId}: ${dx.status}${dx.rootCause ? ` — cause "${dx.rootCause.slice(0, 120)}" (${dx.count}/${dx.total})` : ''}${dx.intervention ? `. Needs: ${dx.intervention}` : ''}`))
           .catch((err) => console.error(`[auto-remediation] ${clientLabel}: diagnosing demoted generator ${r.recommendation_type} failed: ${err.message}`));
       }
-      if (d.take) { reviewOnlyIds.add(r.id); return true; }
+      // Owner, 2026-12-08: not being in the safe tier no longer means review-only. It ships in the day's PR like any other fix; a person still merges that PR.
+      if (d.take) return true;
       return false; // held: a protected page, a blocker that did not clear, or a demoted generator's attempts for today are used (the one-off probation probe is replaced by this)
     }
     return isProbationProbe(r);
@@ -379,10 +380,9 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
   let candidates = cappedKept;
   if (workerLed && cappedKept.length < paced.length) {
     const retries = pickControlledRetries(paced, cappedKept, await attemptSummaryByFinding(siteId).catch(() => new Map()));
-    for (const r of retries) reviewOnlyIds.add(r.id);
     if (retries.length) {
       candidates = [...cappedKept, ...retries];
-      console.log(`[auto-remediation] ${clientLabel}: worker-led — ${retries.length} item(s) held by the failure/refusal caps get one controlled retry today (review-only): ${retries.map((r) => `#${r.id}`).join(', ')}.`);
+      console.log(`[auto-remediation] ${clientLabel}: worker-led — ${retries.length} item(s) held by the failure/refusal caps get one controlled retry today: ${retries.map((r) => `#${r.id}`).join(', ')}.`);
     }
   }
 
@@ -509,7 +509,12 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
   if (dailyLimit < target) {
     console.log(`[auto-remediation] ${clientLabel}: only ${dailyLimit} genuinely eligible item(s) available against the ${target} normal target — shipping all of them rather than padding to reach it.`);
   }
-  if (remaining === 0) {
+  // What is done today whatever the budget (owner, 2026-12-08): internal links, FAQs, the analyst's findings and high priority.
+  const analystIds = new Set(decliningCandidates.map((r) => r.id));
+  const rankOf = (r) => urgencyRank(r, analystIds);
+  const urgentCandidates = candidates.filter((r) => rankOf(r) < URGENCY_OTHER);
+  const urgentIds = new Set(urgentCandidates.map((r) => r.id));
+  if (remaining === 0 && urgentCandidates.length === 0) {
     // A dailyLimit of 0 from zero genuinely eligible candidates is not the
     // same fact as a real budget cap being reached — nothing was ever
     // going to be attempted today, so there is nothing to report as
@@ -560,8 +565,15 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
   const industryMap = await loadIndustryMap(siteId);
   // Where this project is in its 30 / 30 / ongoing growth programme; null (unchanged ranking) if the clock cannot be read.
   const growth = await loadGrowthStage(siteId);
-  const { queue, deferred: selectionDeferred, report: selection } = buildDailyQueue({ candidates: applyBlogDay(candidates, blogDayMode(), promptDayMode()), remaining, pageMetrics, ctrCurve, learnedMap, industryMap, growth, declines, analystBudget, analystFindingIds, baselineBudget: Math.max(0, analyticsBudget - spentToday) });
+  const { queue: scoredQueue, deferred: selectionDeferred, report: selection } = buildDailyQueue({ candidates: applyBlogDay(candidates, blogDayMode(), promptDayMode()), remaining, pageMetrics, ctrCurve, learnedMap, industryMap, growth, declines, analystBudget, analystFindingIds, baselineBudget: Math.max(0, analyticsBudget - spentToday) });
+  // PRIORITY FIRST (owner, 2026-12-08): every high-priority item is done today, even past the budget, ahead of the rest;
+  // the budget is then filled with medium and low by growth score, and what does not fit goes first tomorrow.
+  const queuedIds = new Set(scoredQueue.map((item) => item.rec.id));
+  const extraHigh = applyBlogDay(urgentCandidates, blogDayMode(), promptDayMode()).filter((r) => !queuedIds.has(r.id)).map((rec) => ({ rec, factors: ['done today'] }));
+  // Internal links first, then FAQs, then the analyst's findings and high priority, then the rest by growth score (sort is stable).
+  const queue = [...scoredQueue, ...extraHigh].sort((a, b) => rankOf(a.rec) - rankOf(b.rec));
   const budgeted = queue.map((item) => item.rec);
+  if (extraHigh.length) console.log(`[auto-remediation] ${clientLabel}: ${extraHigh.length} item(s) added past today's budget — internal links, FAQs, analyst findings and high priority are always done the same day.`);
   const scoreById = new Map(queue.map((item) => [item.rec.id, item]));
   for (const note of selection.groupNotes) console.log(`[auto-remediation] ${clientLabel}: ${note}`);
   console.log(
@@ -577,7 +589,7 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
     console.log(`[auto-remediation] ${clientLabel}: ${candidates.length} eligible, taking ${budgeted.length} within today's budget (${spentToday}/${dailyLimit} already used); ${candidates.length - budgeted.length} deferred to tomorrow.`);
   }
 
-  return { ctx: { reviewOnlyIds, titleAllowance, budgeted, candidates, ceiling, dailyLimit, eligible, fileEditsQueueItems, learnedRepairQueueItems, now, preconditionsEnforced, queue, remaining, rows, selection, selectionDeferred, spentToday, surge } };
+  return { ctx: { urgentIds, reviewOnlyIds, titleAllowance, budgeted, candidates, ceiling, dailyLimit, eligible, fileEditsQueueItems, learnedRepairQueueItems, now, preconditionsEnforced, queue, remaining, rows, selection, selectionDeferred, spentToday, surge } };
 }
 
 export async function autoRemediateSafeRecommendations(siteId, {
@@ -614,7 +626,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
 
   const selection_ = await selectRemediationCandidates(site, siteId, { globalRemaining, onboardingAnalysisPending, finish, clientLabel });
   if (selection_.done) return selection_.done;
-  const { reviewOnlyIds, titleAllowance, budgeted, candidates, ceiling, dailyLimit, eligible, fileEditsQueueItems, learnedRepairQueueItems, now, preconditionsEnforced, queue: selectedQueue, remaining, rows, selection, selectionDeferred: selectedDeferred, spentToday, surge } = selection_.ctx;
+  const { urgentIds, reviewOnlyIds, titleAllowance, budgeted, candidates, ceiling, dailyLimit, eligible, fileEditsQueueItems, learnedRepairQueueItems, now, preconditionsEnforced, queue: selectedQueue, remaining, rows, selection, selectionDeferred: selectedDeferred, spentToday, surge } = selection_.ctx;
   const queue = drainOnly ? [] : selectedQueue;
   const selectionDeferred = drainOnly ? [] : selectedDeferred;
 
@@ -643,6 +655,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
   let consecutiveSystemicFailures = 0;
   let stoppedReason = null;
   let attempted = 0;
+  let highAttempted = 0; // high-priority attempts, outside the budget
 
   // FAILURE HANDLING. Two independent mechanisms, not one all-purpose
   // breaker — see failure-policy.js for why the old single counter conflated
@@ -729,7 +742,8 @@ export async function autoRemediateSafeRecommendations(siteId, {
   if (batching) {
     beginBatchPush(site, branchName);
     // Files this client's earlier passes staged for the 16:00 delivery are loaded back first, so this pass builds on them and never overwrites them.
-    if (deferToWorker()) await resumeStagedBatch(site, branchName);
+    // Always, not only in worker mode: the hold (deliveryHeld) does not depend on the API fallback, so a gated resume let a held pass overwrite earlier saved work.
+    await resumeStagedBatch(site, branchName);
   }
   const pending = []; // { rec, draft }
   // Non-draft-backed batch members — content-repair's file-edits. Tracked
@@ -900,8 +914,10 @@ export async function autoRemediateSafeRecommendations(siteId, {
       console.warn(`[auto-remediation] ${clientLabel}: this site's time limit for the run is up — stopping before the next item so other sites get their turn. ${workQueue.length - cursor} candidate(s) left untouched and still open.`);
       break;
     }
-    if (attempted >= remaining) break; // backfill can grow workQueue past the budget's raw length
+    // High priority never counts against the budget: it is all done today, and medium/low still get the full budget after it.
+    if (!urgentIds.has(rec.id) && attempted - highAttempted >= remaining) break; // backfill can grow workQueue past the budget's raw length
     attempted++;
+    if (urgentIds.has(rec.id)) highAttempted++;
     settled.add(rec.id);
     try {
       // The one path from "we decided to fix this" to "a real branch/PR
@@ -1697,6 +1713,16 @@ export async function shipDraftForRecommendation(siteId, { generatorId, params, 
       err.refusal = true;
       err.reason = 'design-integrity-failed';
     }
+    // The worker REPAIRS a draft the final design check refused instead of sending it back, where tomorrow's regeneration met the same refusal:
+    // one rewrite in this same pass, with the check's own complaint as the correction. The rewrite clears every gate again; refused twice, it goes back as before.
+    if (DESIGN_REPAIRABLE_REASONS.has(err.reason) && CORRECTION_READING_GENERATORS.has(generatorId) && !params?.designRepairOf) {
+      await markDraftAbandoned(siteId, draft.id, `Refused by the design check, rewritten with its correction: ${message}`.slice(0, 500), null).catch(() => {});
+      console.log(`[auto-remediation] site ${siteId} draft ${draft.id} (${generatorId}): ${err.reason} — rewriting once with the correction`);
+      return shipDraftForRecommendation(siteId, {
+        generatorId, findingId, source, findingOrigin, memoryRefId, waitForDesignAgent, deferPr, batchBranch, reviewFirst, holdUnknownPageType, site,
+        params: { ...(params || {}), designRepairOf: draft.id, designCorrections: designRepairCorrection(message) },
+      });
+    }
     // A refusal because the block brought design the page does not have means the site's captured design has no component of its own for it (a standard one was built).
     // Asking for a fresh capture is what lets the NEXT attempt use the site's own component, instead of the same refusal every day. Best effort, never changes the outcome;
     // the request itself is queued once and rate-limited (design-block-repair.js).
@@ -1706,6 +1732,32 @@ export async function shipDraftForRecommendation(siteId, { generatorId, params, 
   return approved;
 }
 
+
+/** High priority is done the same day it is found. */
+export const isHighPriority = (r) => r?.priority === 'high';
+// The day's order (owner, 2026-12-08). Everything below URGENCY_OTHER is done today, outside the budget.
+export const URGENCY_OTHER = 3;
+export function urgencyRank(r, analystIds = new Set()) {
+  if (r?.recommendation_type === 'internal-links') return 0;
+  if (r?.recommendation_type === 'faq') return 1;
+  // A blog still here passed today's pacing (prompt day: up to PROMPT_DAY_MAX AI-visibility prompt blogs; blog day: the blog batch), so it is due today; it used to
+  // lose its slot to fixes on growth score, which is how a prompt day could ship no prompt blog at all.
+  if (isHighPriority(r) || analystIds.has(r?.id) || r?.recommendation_type === 'blog-outline') return 2;
+  return URGENCY_OTHER;
+}
+
+// Push-time design refusals a rewrite can fix: the content brought classes, inline styles or markup the page does not use.
+const DESIGN_REPAIRABLE_REASONS = new Set(['page-design-integrity-failed', 'design-integrity-failed', 'style-fidelity-failed']);
+// Generators whose prompt carries params.designCorrections (generators/lib/design-corrections.js). Others (internal-links, schema) build their markup
+// from the captured components, so a rewrite would change nothing: for them the design re-capture below is the fix.
+// shortcut: hand-kept list; add a generator here when it starts reading designCorrections.
+const CORRECTION_READING_GENERATORS = new Set(['faq', 'cta', 'table', 'direct-answer', 'expand-content', 'refresh-content', 'qa-content', 'missing-page-create', 'landing-page', 'blog-outline', 'translation']);
+
+/** The correction a refused draft is rewritten with: the check's own words, then the rule they break. */
+export function designRepairCorrection(refusal) {
+  return `CORRECTION REQUIRED — the previous version was refused by the site's final design check: ${String(refusal || '').slice(0, 600)}\n`
+    + 'Rewrite it using only the classes, elements and structure this page already uses. Add no new classes, no inline style attributes, and no new wrapper elements. Keep the same content and intent.';
+}
 
 /** Best effort and never throws: asks the Design Agent to re-capture the site after a design-integrity refusal. Queued once, rate-limited downstream. */
 export async function requestRecaptureAfterIntegrityRefusal(siteId, draft, { getSite = getSiteById, request = null } = {}) {
