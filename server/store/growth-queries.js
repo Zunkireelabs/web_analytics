@@ -79,12 +79,18 @@ export async function getCheckedAtForQueries(siteId, queryIds) {
   return new Map(rows.map((r) => [r.query_id, r.checked_at]));
 }
 
+// growth_query_checks.position is INT but GSC averages are fractional (12.5): round, and store null for anything not a finite number.
+export function toIntPosition(position) {
+  const n = position == null ? NaN : Number(position);
+  return Number.isFinite(n) ? Math.round(n) : null;
+}
+
 export async function recordGrowthQueryCheck(siteId, queryId, { checkType, found, position, detail }) {
   const { rows } = await query(
     `INSERT INTO growth_query_checks (site_id, query_id, check_type, found, position, detail)
      VALUES ($1, $2, $3, $4, $5, $6)
      RETURNING *`,
-    [siteId, queryId, checkType, found ?? null, position ?? null, JSON.stringify(detail ?? null)]
+    [siteId, queryId, checkType, found ?? null, toIntPosition(position), JSON.stringify(detail ?? null)]
   );
   return rows[0];
 }
