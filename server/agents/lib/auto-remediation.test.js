@@ -746,7 +746,7 @@ describe('auto-remediation — category-diverse selection', () => {
 
     const result = await autoRemediateSafeRecommendations(1);
 
-    assert.equal(result.shipped, 8, 'the full 8-item budget is used even though one category alone had 10 candidates');
+    assert.equal(result.shipped, 9, 'the full 8-item budget is used even though one category alone had 10 candidates, plus the FAQ, which is always done today');
     const metaTitleShipped = calls.generated.filter((f) => ['f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8', 'f9', 'f10'].includes(f));
     assert.ok(metaTitleShipped.length > 5, `Meta Titles is no longer capped at 5 — got ${metaTitleShipped.length}, expected it free to exceed the old cap`);
     assert.ok(calls.generated.includes('f11'), 'critical-technical (broken-link-fix) still wins a slot ahead of the lower-tier bulk category');
@@ -1577,7 +1577,7 @@ describe('autoRemediateSafeRecommendations — blog pacing', () => {
 
     const result = await autoRemediateSafeRecommendations(1);
     assert.equal(result.shipped, 2);
-    assert.deepEqual(calls.generated, ['f2', 'f3']);
+    assert.deepEqual(calls.generated, ['f3', 'f2'], 'FAQs run before the other fixes');
   });
 
   test('the surviving blog competes for the same daily budget, with no separate allowance', async () => {
@@ -1589,14 +1589,14 @@ describe('autoRemediateSafeRecommendations — blog pacing', () => {
     ];
 
     const result = await autoRemediateSafeRecommendations(1);
-    assert.equal(result.shipped, 2, 'the blog occupies one of the 2 slots — it does not get a third');
+    assert.equal(result.shipped, 3, 'the FAQ and the blog due today are done outside the budget; the fix takes a budget slot');
     // Order, not just membership, changed under growth-value selection: a
     // real on-page fix (meta-title, tier 2) now correctly executes before a
     // net-new blog (tier 4) within the same run, even though the blog
     // survived pacing and holds one of the two slots. The daily budget's
     // survivor set is unaffected (f3/faq is still the one left out) — only
     // the ORDER f1/f2 ship in changed.
-    assert.deepEqual(calls.generated, ['f2', 'f1'], 'the on-page fix ships before the lower-tier blog');
+    assert.deepEqual(calls.generated, ['f3', 'f1', 'f2'], 'the FAQ, then the blog that passed today\'s pacing (both done today), then the other fix');
   });
 
   test('blog_min_gap_days = 0 disables the gap but still holds the one-per-run cap', async () => {
@@ -1885,7 +1885,7 @@ describe('Phase 5 — learning actually changes what the loop does, not just wha
     // f1 (refusal) and a thrown non-refusal error for f2 via generateError
     // gated on attempt number instead, to get one of each deterministically.
     let attempt = 0;
-    generateError = () => { attempt++; return attempt === 2 ? new Error('a genuine systemic fault') : null; };
+    generateError = () => { attempt++; return attempt === 1 ? new Error('a genuine systemic fault') : null; }; // faq runs first (FAQs before the rest)
 
     await autoRemediateSafeRecommendations(1);
 
@@ -2203,5 +2203,34 @@ describe('autoRemediateSafeRecommendations — high priority is all done today',
     assert.deepEqual(calls.generated.slice(0, 3).sort(), ['f1', 'f2', 'f3'], 'the three high items go first');
     assert.ok(calls.generated.length >= 3, 'all high items are done although the budget is 2');
     assert.ok(result.shipped >= 3);
+  });
+});
+
+describe('autoRemediateSafeRecommendations — internal links, then FAQs, then high priority, then the rest', () => {
+  beforeEach(reset);
+  test('the day runs internal links first, then FAQs, all past the budget', async () => {
+    site = { ...site, auto_remediation_daily_limit: 1 };
+    recommendations = [
+      { ...rec(1, { type: 'meta-title' }), priority: 'low' },
+      { ...rec(2, { type: 'faq' }), priority: 'low' },
+      { ...rec(3, { type: 'internal-links' }), priority: 'low' },
+      { ...rec(4, { type: 'faq' }), priority: 'low' },
+      { ...rec(5, { type: 'internal-links' }), priority: 'low' },
+    ];
+    await autoRemediateSafeRecommendations(1);
+    assert.deepEqual(calls.generated.slice(0, 4).map((f) => recommendations.find((r) => r.finding_ids.includes(f)).recommendation_type),
+      ['internal-links', 'internal-links', 'faq', 'faq']);
+  });
+});
+
+describe('urgencyRank', () => {
+  test('internal links, then FAQs, then high / analyst / blogs due today, then the rest', async () => {
+    const { urgencyRank, URGENCY_OTHER } = await import('./auto-remediation.js');
+    assert.equal(urgencyRank({ recommendation_type: 'internal-links' }), 0);
+    assert.equal(urgencyRank({ recommendation_type: 'faq' }), 1);
+    assert.equal(urgencyRank({ recommendation_type: 'meta-title', priority: 'high' }), 2);
+    assert.equal(urgencyRank({ id: 7, recommendation_type: 'meta-title' }, new Set([7])), 2);
+    assert.equal(urgencyRank({ recommendation_type: 'blog-outline' }), 2);
+    assert.equal(urgencyRank({ recommendation_type: 'meta-title', priority: 'low' }), URGENCY_OTHER);
   });
 });
