@@ -4,6 +4,9 @@ import assert from 'node:assert/strict';
 // The loop tests below drive the run with fake generators and no repository: the pre-generation structure checks (on by default, see preconditions.js) need a real repo, so they are
 // switched off here and covered by preconditions.test.js.
 process.env.PRECONDITION_CHECKS_ENABLED = 'false';
+// The per-pass generator pause is off in production (owner, 2026-12-08); these tests switch it on to keep the mechanism itself covered.
+process.env.FAMILY_FAILURE_LIMIT = '2';
+process.env.REFUSAL_FAMILY_LIMIT = '2';
 
 // Same `mock.module` approach as agent-memory.test.js / store/recommendations.test.js
 // (Node's --experimental-test-module-mocks, wired into this repo's `npm test`),

@@ -140,7 +140,8 @@ jobs:
             # rhythms stay one day apart). Each prompt day ships up to PROMPT_DAY_MAX prompt blogs per project, a fresh set each time; MOBILISE keeps approval.
             PROMPT_DAY_EVERY_N_DAYS=3
             PROMPT_DAY_START=2026-12-08
-            PROMPT_DAY_MAX=5
+            # Owner, 2026-12-08: was 5; 20 is the code's maximum, to clear the prompt-blog backlog.
+            PROMPT_DAY_MAX=20
 
             # ── Blog featured images (Pexels search) ──────────────────────
             # Production never carried these (only deploy-staging.yml did), so every blog the generator wrote here had no featuredImage,
