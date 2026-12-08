@@ -112,6 +112,9 @@ jobs:
             # LLM_WORKER_FALLBACK is deliberately not set: with the laptop closed, the call waits for tomorrow instead of going to the paid API.
             LLM_WORKER_MODE=on
             LLM_WORKER_TOKEN=${{ secrets.LLM_WORKER_TOKEN }}
+            # The worker's day ends at 18:00 Nepal time (owner, 2026-12-08; was 16:00): fixes are written 10:30-18:00, each client's one PR opens at 18:00,
+            # and merged batches are promoted to main at 19:00 (lib/worker-session.js derives every one of these from this value).
+            WORKER_CUTOFF_TIME=18:00
 
             # ── Analyst findings reach the fix queue the same night ───────
             # The Data Analyst's nightly analysis starts at 22:00 UTC (data-analyst-agent below) and may take hours. The fusion + sync ran once, at 00:00 UTC, so a pass that finished

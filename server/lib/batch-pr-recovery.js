@@ -291,7 +291,7 @@ export async function recoverUnopenedBatchPrs(siteId, { apply = true, log = cons
   if (drafts.length === 0) return result;
   // Before the day's delivery time a pushed-but-unopened batch is WAITING for its 16:00 PR, not stranded: opening it now is exactly what the hold prevents.
   if (hold) {
-    log?.(`[pr-recovery] site ${siteId}: ${drafts.length} draft(s) are held for the 16:00 delivery — not opening a PR yet`);
+    log?.(`[pr-recovery] site ${siteId}: ${drafts.length} draft(s) are held (before the 16:00 delivery, or a shipping pass is still pushing them) — not opening a PR yet`);
     result.skipped = drafts.length;
     return result;
   }
