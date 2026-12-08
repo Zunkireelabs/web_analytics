@@ -30,6 +30,7 @@ mock.module(resolve('../../github/client.js'), {
 mock.module(resolve('../../store/drafts.js'), {
   namedExports: {
     listBatchActionTypes: async () => batchTypes,
+    listBatchDraftsForGate: async () => [],
     setBatchPrBase: async (siteId, branch, base) => { calls.baseRecorded.push({ siteId, branch, base }); return 1; },
   },
 });

@@ -81,16 +81,29 @@ export function defaultStages({ config, startOfDayMs, analystWaitUntilMs, liveDe
       // Starts only once the Data Analyst has written today's findings_complete marker. Until then it waits (no attempt used, other
       // stages and projects carry on) and later passes check again; past the deadline it is recorded as deferred.
       notReadyReason: 'the Data Analyst had not confirmed today\'s findings (no findings_complete marker)',
-      async ready() {
+      // The Data Analyst and the app's own analytics must not hold each other up. Until the wait deadline the stage waits for the marker. After it, with no marker, the stage
+      // still runs the app's OWN fusion (Search Console declines, growth opportunities: data the app collects itself) and syncs NOTHING from the Python service, whose findings are
+      // unconfirmed. The silence is recorded where self-repair and alerts look. (Before this, one dead Python service switched off both halves for the day.)
+      async ready({ now } = {}) {
         const { query } = await imp('../../db.js');
-        return nightlyPipelineFinished({ query, sinceMs: startOfDayMs });
+        if (await nightlyPipelineFinished({ query, sinceMs: startOfDayMs })) return true;
+        return analystWaitUntilMs != null && (now || Date.now)() >= analystWaitUntilMs;
       },
-      async run({ site }) {
+      async run({ site, now }) {
         const { query } = await imp('../../db.js');
         // Checked again at the moment of use: never silently use stale findings, even if called directly.
         const finished = await nightlyPipelineFinished({ query, sinceMs: startOfDayMs });
-        if (!finished) throw new FindingsNotConfirmed('the Data Analyst has not confirmed today\'s findings are complete (no findings_complete marker); its findings were NOT synced');
+        const waitOver = analystWaitUntilMs != null && (now || Date.now)() >= analystWaitUntilMs;
+        if (!finished && !waitOver) throw new FindingsNotConfirmed('the Data Analyst has not confirmed today\'s findings are complete (no findings_complete marker); its findings were NOT synced');
         const { runAnalystFusion } = await imp('../../agents/lib/analyst-fusion.js');
+        if (!finished) {
+          try {
+            const { recordStepFailure } = await imp('../../store/cron-step-errors.js');
+            await recordStepFailure('daily pipeline: analyst findings not confirmed', new Error('the Data Analyst wrote no findings_complete marker today; the app ran its own fusion on its own data and synced none of the Python findings'));
+          } catch { /* recording never breaks the run */ }
+          const own = await runAnalystFusion(site.id, { site, appDataOnly: true }); // none of the unconfirmed Python signals may be used
+          return { findingsConfirmed: false, appDataOnly: true, staleSkipped: 0, fusionCreated: own?.created ?? 0, fusionVerdict: own?.freshness?.verdict ?? null, syncCreated: 0 };
+        }
         const { fetchAnalystInsights } = await imp('../../job.js');
         const { syncAnalystInsightsToActionCenter } = await imp('../../agents/lib/analyst-seo-mapping.js');
         const fusion = await runAnalystFusion(site.id, { site });

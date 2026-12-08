@@ -113,12 +113,31 @@ jobs:
             LLM_WORKER_MODE=on
             LLM_WORKER_TOKEN=${{ secrets.LLM_WORKER_TOKEN }}
 
+            # ── Analyst findings reach the fix queue the same night ───────
+            # The Data Analyst's nightly analysis starts at 22:00 UTC (data-analyst-agent below) and may take hours. The fusion + sync ran once, at 00:00 UTC, so a pass that finished
+            # later waited a whole day. A second pass at 03:00 UTC (08:45 Kathmandu, before the worker's 10:30 start) picks it up. Both steps are idempotent: a finding already turned
+            # into a recommendation is reused, never duplicated.
+            ANALYST_SYNC_CRON_SCHEDULE=0 0,3 * * *
+
             # ── Blog day (owner's rule, 2026-11-24) ───────────────────────
-            # Every 3rd day, starting 2026-11-25, is a blog day for every project: it ships a batch of up to 6 blogs per project (highest priority
-            # first) with the high-priority fixes; the other days ship no blogs. Approved blog picks follow the same days (agents/lib/pick-runner.js).
+            # Every 3rd day, starting 2026-11-25, is a blog day for every project: it ships a batch of up to 5 blogs per project (highest priority
+            # first; owner, 2026-12-07: 5, every 3rd day) with the high-priority fixes; the other days ship no blogs. Approved blog picks follow the same days (agents/lib/pick-runner.js).
             BLOG_DAY_EVERY_N_DAYS=3
             BLOG_DAY_START=2026-11-25
-            BLOG_DAY_MAX_BLOGS=6
+            BLOG_DAY_MAX_BLOGS=5
+
+            # ── Visual gate (owner, 2026-12-07) ───────────────────────────
+            # Before a batch PR opens, the batch is built and compared with the base build (pages the batch did not target must not change; titles, h1 and JSON-LD must survive;
+            # no broken image or link; no horizontal overflow at desktop, tablet or mobile). 'log' records the verdict and blocks nothing; switch to 'enforce' once it has run
+            # clean on the real client repos. A site with no build recipe, or a server without a browser, is reported as "could not check", never as a pass.
+            VISUAL_GATE_MODE=log
+
+            # ── Prompt days (owner, 2026-12-07) ───────────────────────────
+            # The AI-visibility prompt blogs ship in their own batch every 3rd day, starting 2026-12-08 (never on a blog day: the blog days are 25 Nov + 3k, so the two
+            # rhythms stay one day apart). Each prompt day ships up to PROMPT_DAY_MAX prompt blogs per project, a fresh set each time; MOBILISE keeps approval.
+            PROMPT_DAY_EVERY_N_DAYS=3
+            PROMPT_DAY_START=2026-12-08
+            PROMPT_DAY_MAX=5
 
             # ── Blog featured images (Pexels search) ──────────────────────
             # Production never carried these (only deploy-staging.yml did), so every blog the generator wrote here had no featuredImage,

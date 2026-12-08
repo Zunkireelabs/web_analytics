@@ -152,6 +152,7 @@ mock.module(resolve('../../store/drafts.js'), {
     // github-ops.js imports these two; they were added after this mock was written, which left the
     // whole file unloadable (SyntaxError: ... does not provide an export named 'listBatchActionTypes').
     listBatchActionTypes: async () => [],
+    listBatchDraftsForGate: async () => [],
     setBatchPrBase: async () => null,
     getDraftedFindingIds: async () => draftedFindingIds,
     getPendingDraftFilePaths: async () => pendingDraftFilePaths,
@@ -159,6 +160,7 @@ mock.module(resolve('../../store/drafts.js'), {
     countDraftsBySourcesToday: async () => spentToday,
     hasRecentDraftOfType: async (siteId, actionType, days) => days > 0 && recentDraftTypes.has(actionType),
     countDraftsOfTypeToday: async () => 0, // added with the blog-day batch cap (ship-pacing.js imports it)
+    countPromptDraftsToday: async () => 0, // prompt days (ship-pacing.js imports it)
     submitDraftForApproval: async (siteId, draftId) => (stuckDraftStatus ? null : { id: draftId }),
     getDraft: async (siteId, draftId) => ({ id: draftId, status: stuckDraftStatus || 'draft', branch_name: stuckDraftBranch }),
     updateDraft: async () => null,
@@ -370,7 +372,7 @@ mock.module(resolve('../../routes/action-center.js'), {
   },
 });
 
-const { autoRemediateSafeRecommendations, shipDraftForRecommendation, selectRemediationCandidates, recentActEvidence } = await import('./auto-remediation.js');
+const { autoRemediateSafeRecommendations, shipDraftForRecommendation, selectRemediationCandidates, recentActEvidence, requestRecaptureAfterIntegrityRefusal } = await import('./auto-remediation.js');
 
 describe('auto-remediation — opt-in gate', () => {
   beforeEach(reset);
@@ -2146,5 +2148,20 @@ describe('autoRemediateSafeRecommendations — worker-led fixing', () => {
     recommendations = [{ ...rec(1), blocked_reason: 'x' }, rec(2, { riskTier: 'manual' }), rec(3), rec(4)];
     await autoRemediateSafeRecommendations(1);
     assert.deepEqual(calls.generated, ['f3']);
+  });
+});
+
+describe('requestRecaptureAfterIntegrityRefusal', () => {
+  test('asks for a design re-capture of the site and reports whether one is in hand', async () => {
+    const seen = [];
+    const r = await requestRecaptureAfterIntegrityRefusal(1, { id: 9 }, { getSite: async (id) => ({ id }), request: async (site) => { seen.push(site.id); return { queued: true }; } });
+    assert.deepEqual(seen, [1]);
+    assert.equal(r.requested, true);
+    const c = await requestRecaptureAfterIntegrityRefusal(1, { id: 9 }, { getSite: async (id) => ({ id }), request: async () => ({ reason: 'cooldown' }) });
+    assert.equal(c.requested, true);
+  });
+  test('never throws: a failing lookup or request is reported as not requested', async () => {
+    assert.equal((await requestRecaptureAfterIntegrityRefusal(1, { id: 9 }, { getSite: async () => { throw new Error('db'); } })).requested, false);
+    assert.equal((await requestRecaptureAfterIntegrityRefusal(1, { id: 9 }, { getSite: async () => null })).reason, 'no-site');
   });
 });

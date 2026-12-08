@@ -59,6 +59,22 @@ export function resolvePlaceholders(jsonLd) {
   return placeholderFields;
 }
 
+// Optional, recommended-not-required properties. When the model could not confirm one from the page it is LEFT OUT, never invented and never the reason to hold the whole
+// draft (2026-12-07: five schema drafts refused over author / image / url). The fields the type is about (name, headline, ...) are not in this list, so a placeholder in
+// one of those still holds the draft.
+const OPTIONAL_SCHEMA_FIELDS = new Set(['author', 'image', 'url', 'logo', 'publisher', 'thumbnailUrl', 'sameAs', 'mainEntityOfPage', 'datePublished', 'dateModified']);
+const holdsPlaceholder = (node) => node === PLACEHOLDER_NOTE || (node && typeof node === 'object' && Object.values(node).some(holdsPlaceholder));
+
+/** Pure. Removes top-level optional properties that carry an unverified placeholder; returns the names removed. Dates are filled by resolvePlaceholders, so they are skipped here. */
+export function dropUnverifiableOptionalFields(jsonLd) {
+  const dropped = [];
+  for (const k of Object.keys(jsonLd || {})) {
+    if (!OPTIONAL_SCHEMA_FIELDS.has(k) || DATE_FIELD_RE.test(k)) continue;
+    if (holdsPlaceholder(jsonLd[k])) { delete jsonLd[k]; dropped.push(k); }
+  }
+  return dropped;
+}
+
 // General, type-agnostic rule — no per-type "which fields matter" list to
 // keep in sync (a hardcoded list can only ever cover the types someone
 // thought to name, and silently misses every other type the same bug can
@@ -164,6 +180,7 @@ export async function generate({ siteId, params }) {
   let effectiveType = schemaType;
   let jsonLd = await draftJsonLd(effectiveType, title, bodyText, siteId);
   if (ARTICLE_LIKE_TYPES.has(effectiveType) && hasAuthorProfile(site)) jsonLd.author = authorJsonLd(site);
+  const droppedFields = dropUnverifiableOptionalFields(jsonLd);
   let placeholderFields = resolvePlaceholders(jsonLd);
 
   if (needsArticleFallback(schemaType, placeholderFields)) {
@@ -176,10 +193,13 @@ export async function generate({ siteId, params }) {
     effectiveType = 'Article';
     jsonLd = await draftJsonLd(effectiveType, title, bodyText, siteId);
     if (hasAuthorProfile(site)) jsonLd.author = authorJsonLd(site);
+    droppedFields.length = 0;
+    droppedFields.push(...dropUnverifiableOptionalFields(jsonLd));
     placeholderFields = resolvePlaceholders(jsonLd);
   }
 
   const content = { page, schemaType: effectiveType, jsonLd, placeholderFields };
+  if (droppedFields.length) content.omittedUnverifiedFields = droppedFields;
   if (effectiveType !== schemaType) content.typeFallbackFrom = schemaType;
   return {
     content,

@@ -5,6 +5,7 @@ const resolve = (p) => new URL(p, import.meta.url).href;
 
 let dataSourceResult; // what findRealFaqDataSource should return for the next call
 let siteForPage;
+let pageAnalysis; // what analyzePageUrl returns for the next call
 
 mock.module(resolve('../store/read.js'), {
   namedExports: { getSiteById: async () => siteForPage },
@@ -14,7 +15,7 @@ mock.module(resolve('./lib/faq-data-source.js'), {
 });
 mock.module(resolve('../agents/lib/page-content.js'), {
   namedExports: {
-    analyzePageUrl: async () => ({ ok: false, error: 'not used in these tests' }),
+    analyzePageUrl: async () => pageAnalysis ?? ({ ok: false, error: 'not used in these tests' }),
     hasSufficientGroundingContent: () => false,
   },
 });
@@ -40,7 +41,7 @@ mock.module(resolve('../llm.js'), {
   },
 });
 
-const { generate, meta, generateFaqItemsFromEvidence } = await import('./faq.js');
+const { generate, meta, generateFaqItemsFromEvidence, visibleFaqItems } = await import('./faq.js');
 
 // Only exercises the input-validation path, which throws before ever
 // calling the LLM — no real network/API key needed, same convention as the
@@ -122,5 +123,29 @@ describe('generateFaqItemsFromEvidence', () => {
     llmForJsonResult = 'not an array';
     await assert.rejects(() => generateFaqItemsFromEvidence({ subject: 'Careers' }), /model did not return valid json/i);
     llmForJsonResult = undefined;
+  });
+});
+
+describe('an FAQ the page already shows is mirrored, never rewritten (superrank.si 2026-12-07)', () => {
+  const shown = [{ question: ' How do I track  X? ', answer: 'With Y.\n' }, { question: 'Is it free?', answer: 'Yes.' }];
+  test('visibleFaqItems: complete read, no schema yet -> clean items', () => {
+    assert.deepEqual(visibleFaqItems({ faqExtractionComplete: true, hasFaqSchema: false, faqVisibleItems: shown }),
+      [{ question: 'How do I track X?', answer: 'With Y.' }, { question: 'Is it free?', answer: 'Yes.' }]);
+  });
+  test('visibleFaqItems: null when the read is incomplete, schema exists, or nothing is shown', () => {
+    assert.equal(visibleFaqItems({ faqExtractionComplete: false, faqVisibleItems: shown }), null);
+    assert.equal(visibleFaqItems({ faqExtractionComplete: true, hasFaqSchema: true, faqVisibleItems: shown }), null);
+    assert.equal(visibleFaqItems({ faqExtractionComplete: true, faqVisibleItems: [] }), null);
+    assert.equal(visibleFaqItems(undefined), null);
+  });
+  test('generate() uses the shown questions and makes no LLM call', async () => {
+    dataSourceResult = null; siteForPage = { id: 1 };
+    pageAnalysis = { ok: true, analysis: { faqExtractionComplete: true, hasFaqSchema: false, faqVisibleItems: shown } };
+    try {
+      const r = await generate({ siteId: 1, params: { page: 'https://x.test/blog/a', topic: 'a' } });
+      assert.deepEqual(r.content.items.map((i) => i.question), ['How do I track X?', 'Is it free?']);
+      assert.equal(r.content.groundedInRealData, 'visible-on-page');
+      assert.equal(r.content.schemaJsonLd.mainEntity.length, 2);
+    } finally { pageAnalysis = undefined; }
   });
 });

@@ -19,6 +19,8 @@ import { planSecurityHeaders } from './lib/host-headers-writer.js';
 import { HEADER_BY_KEY } from '../generators/security-headers.js';
 import { buildMergeValues, spliceMarkers, getMarkerContent, ANALYTICS_PROVIDER_FIELDS } from './lib/marker-merge.js';
 import { resolveInsertion, buildUnresolvedInsertionFailure } from './lib/insertion-engine.js';
+import { validatePageDesignIntegrity } from './lib/page-design-integrity-gate.js';
+import { pageDesignIntegrityMode } from '../design-agent/lib/live-design-validation.js';
 import { layoutSlotsContent } from './lib/layout-slot.js';
 import { isJsxFile } from './lib/structural-detect.js';
 import { loadExpandStructurePrior } from '../design-agent/lib/expand-structure-loader.js';
@@ -1828,6 +1830,16 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   // contract this enforces.
   const failure = buildUnresolvedInsertionFailure(filePath, spliced, unresolved);
   if (failure) return failure;
+
+  // A block built from the platform's STANDARD fallback (no component of the site's own) is made of inline styles, and the final design-integrity gate (github-ops.js
+  // pushDraftBranch) refuses inline styles and unknown classes on a page whose design lives in its classes. Found only at push time, that refusal could not be repaired and the
+  // same draft was refused again every day (zunkireelabs.com and another client, 2026-12-07: ~17 drafts). Judged here with the SAME gate, it becomes what a missing component
+  // already is: held, the site's own component queued for capture, retried once it exists, and handed to a person after MAX_DEFERRALS rounds. Nothing that would have shipped is held.
+  if (built.componentOrigin === 'standard' && mode === 'visible' && componentKey && pageDesignIntegrityMode() === 'enforce') {
+    const integrity = await validatePageDesignIntegrity(site, draft, [{ path: filePath, content: spliced.newContent }], { fetchFile: async () => ({ content: file.content }), mode: 'enforce' })
+      .catch(() => ({ ok: true })); // a check that could not run is never a verdict (same contract as the gate itself)
+    if (!integrity.ok) return holdForComponentCapture({ resolution: 'standard-block-conflicts-with-page-design', integrity: String(integrity.error || '').slice(0, 300) });
+  }
 
   return {
     ok: true, filePath, oldContent: file.content, newContent: spliced.newContent, changedRegions: spliced.changedRegions, ...(built.notes?.length ? { notes: built.notes } : {}),

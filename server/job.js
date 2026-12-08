@@ -1146,8 +1146,19 @@ export async function runAnalystFusionForAllSites({ listSites = listConnectedSit
       const allowed = gateForSite(gate, site.id);
       if (!allowed.allowed) {
         totals.blocked++;
-        console.warn(`[job] analyst fusion: site ${site.id} "${site.name}" skipped — ${allowed.reason}. No recommendation was created from unconfirmed findings.`);
+        console.warn(`[job] analyst fusion: site ${site.id} "${site.name}" — the Data Analyst's findings are not used: ${allowed.reason}. The app's own fusion still runs on its own data.`);
         await recordFusionSilence(recordFailure, site.id, `skipped by the findings gate: ${allowed.reason}`);
+        // Nothing is created from the unconfirmed Python findings, but the app's OWN analytics (Search Console declines, growth opportunities) must not wait for them: one dead
+        // service used to switch both off. appDataOnly keeps every Python signal out of this run.
+        try {
+          const own = await fuse(site.id, { site, appDataOnly: true });
+          totals.created += own?.created || 0;
+          totals.monitored += own?.monitored || 0;
+          totals.appDataOnly = (totals.appDataOnly || 0) + 1;
+        } catch (err) {
+          console.error(`[job] analyst fusion (app data only) failed for site ${site.id} "${site.name}":`, err.message);
+          await recordFusionSilence(recordFailure, site.id, `app-data-only run failed: ${operatorDetail(err)}`);
+        }
         continue;
       }
       const result = await fuse(site.id, { site });
@@ -1157,6 +1168,9 @@ export async function runAnalystFusionForAllSites({ listSites = listConnectedSit
       if (result.freshness?.verdict === 'stale') {
         totals.stale++;
         await recordFusionSilence(recordFailure, site.id, `inputs stale (${result.freshness?.verdict})`);
+      } else if (result.freshness?.analystInputsStale) {
+        // The app's own findings still ran; only the Data Analyst's signals were left out. Recorded so its silence is not invisible.
+        await recordFusionSilence(recordFailure, site.id, 'the Data Analyst\'s inputs are stale: fused from the app\'s own data only');
       }
     } catch (err) {
       console.error(`[job] analyst fusion failed for site ${site.id} "${site.name}":`, err.message);
@@ -1374,26 +1388,55 @@ export async function runKeywordGapDiscoveryRefreshForAllSites() {
 // Capped per site per run so one long tick-list cannot burn a day's LLM budget in one go.
 // Deps injectable, same shape as runKeywordGapShipCycleForAllSites (job.js cannot be loaded under
 // the test loader, see that function's note).
+// True for every site that ships unattended; false for a site that needs approval before anything is written (strict-topics, review-first). Decided from the site's own config.
+async function promptsShipUnattended(site) {
+  const [{ topicsOnlyFor }, { isReviewFirst }] = await Promise.all([import('./agents/lib/client-topics.js'), import('./lib/ship-mode.js')]);
+  return !topicsOnlyFor(site) && !isReviewFirst(site);
+}
+
 export async function runAiVisibilityShipForAllSites({
   listAllSites = listConnectedSites,
   listAwaiting = async (siteId, limit) => (await import('./store/ai-recommendation.js')).listPromptsAwaitingShip(siteId, limit),
-  ship = async (siteId, prompt) => {
+  // Every site except one that needs approval (strict-topics or review-first, e.g. MOBILISE) ships prompts unattended: the prompt becomes an open blog recommendation in the
+  // normal blog lane (blog day, its ceiling and gates). Those sites keep getting a draft for a person to approve.
+  ship = async (siteId, prompt, site = null) => {
     const store = await import('./store/ai-recommendation.js');
     const { shipPromptDraft } = await import('./agents/lib/ai-visibility-ship.js');
-    return shipPromptDraft(siteId, prompt, store);
+    if (!site || !(await promptsShipUnattended(site))) return shipPromptDraft(siteId, prompt, store);
+    const { queuePromptBlogRecommendation } = await import('./agents/lib/analyst-seo-mapping.js');
+    return shipPromptDraft(siteId, prompt, { ...store, queueRecommendation: (pr) => queuePromptBlogRecommendation(siteId, site, pr) });
   },
-  perSiteLimit = 5,
+  perSiteLimit = 10,
+  // Queues the most worth-covering missing prompts itself (see pickMissingPrompts), so drafting does not wait for someone to tick them. Stops while a site already has
+  // maxOpenBlogDrafts blog drafts waiting for a person.
+  autoQueue = async (siteId, limit, maxOpen, site = null) => {
+    const store = await import('./store/ai-recommendation.js');
+    // A site that ships unattended: only the prompt blogs waiting for their prompt day count (the keyword blogs have their own lane and must not starve this one).
+    // A site that needs approval: the blog drafts waiting for a person.
+    const unattended = Boolean(site && await promptsShipUnattended(site));
+    const open = unattended ? await store.countOpenPromptRecommendations(siteId) : await store.countOpenBlogDrafts(siteId);
+    if (open >= maxOpen) return 0;
+    const { pickMissingPrompts } = await import('./agents/lib/ai-visibility-ship.js');
+    const ids = pickMissingPrompts(await store.listPromptsWithRuns(siteId), Math.min(limit, maxOpen - open), await store.listPromptIdsWithRecommendation(siteId));
+    return (await store.requestPromptShip(siteId, ids)).length;
+  },
+  autoQueueLimit = Number(process.env.AI_VISIBILITY_AUTO_QUEUE_PER_RUN ?? 10),
+  maxOpenBlogDrafts = Number(process.env.AI_VISIBILITY_MAX_OPEN_BLOG_DRAFTS ?? 20),
 } = {}) {
   const sites = await listAllSites();
-  const totals = { sites: 0, drafted: 0, failed: 0 };
+  const totals = { sites: 0, drafted: 0, failed: 0, queued: 0 };
   for (const site of sites) {
     try {
+      if (autoQueueLimit > 0) {
+        const queued = await autoQueue(site.id, autoQueueLimit, maxOpenBlogDrafts, site).catch((err) => { console.error(`[job] ai-visibility auto-queue failed for site ${site.id}:`, err.message); return 0; });
+        totals.queued += queued;
+      }
       const awaiting = await listAwaiting(site.id, perSiteLimit);
       if (!awaiting.length) continue;
       totals.sites++;
       let drafted = 0;
       for (const prompt of awaiting) {
-        const r = await ship(site.id, prompt);
+        const r = await ship(site.id, prompt, site);
         if (r.ok) { totals.drafted++; drafted++; } else totals.failed++;
       }
       console.log(`[job] ai-visibility ship: site ${site.id} "${site.name}" drafted ${drafted} of ${awaiting.length} prompt(s).`);

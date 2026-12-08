@@ -20,6 +20,11 @@ import { STAGES, REQUIRED_STAGES, pastDeadline } from './config.js';
 //
 // ISOLATION. A failure, a timeout or an exhausted budget in one project never touches another. Only the project's own rows and
 // its own site object are handed to its stages.
+async function defaultRecordSilence(stageName, reason) {
+  const { recordStepFailure } = await import('../../store/cron-step-errors.js');
+  await recordStepFailure(`daily pipeline: ${stageName} stage deferred`, new Error(reason));
+}
+
 export async function runDailyPipeline({
   sites,
   stages,
@@ -32,6 +37,7 @@ export async function runDailyPipeline({
   rotate = rotateForToday,
   log = (...a) => console.log(...a),
   logError = (...a) => console.error(...a),
+  recordSilence = defaultRecordSilence,
 }) {
   const summary = { runDate, sites: [], deadlineReached: false };
   const ordered = rotate(sites);
@@ -57,6 +63,9 @@ export async function runDailyPipeline({
           // so a day the Data Analyst did not confirm its findings is visible instead of silently empty.
           const reason = stage.ready ? `${stage.notReadyReason || 'not ready'} by the daily deadline` : 'the daily deadline passed before this stage started';
           await store.deferStage(site.id, runDate, stage.name, reason);
+          // Also where the self-repair step and the alerts look (cron_step_errors). A deferral only in the checkpoint table is how the Data Analyst went silent for 5 nights
+          // and again for 7 days unnoticed. One row per stage and reason (not per project), best effort.
+          await Promise.resolve(recordSilence(stage.name, reason)).catch(() => {});
           result.deferred.push(stage.name);
           continue;
         }

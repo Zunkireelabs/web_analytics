@@ -2,7 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   frontMatterKeys, extractTitle, hasImageField, insertFrontMatterFields, IMAGE_FIELD_ALIASES,
-  extractImageUrl, listPostPaths,
+  extractImageUrl, listPostPaths, hasOwnCoverBlock,
 } from './blog-frontmatter.js';
 
 const POST = `---
@@ -153,5 +153,14 @@ describe('insertFrontMatterFields', () => {
     ]);
     assert.ok(!updated.includes('featuredImageCredit'), 'stale credit for the old photo must not survive a photo swap');
     assert.match(updated, /featuredImage: "https:\/\/new\.example\/b\.jpg"/);
+  });
+});
+
+describe('hasOwnCoverBlock', () => {
+  test('true for a nested cover: block, false for a flat image key or no cover', () => {
+    assert.equal(hasOwnCoverBlock('---\ntitle: "x"\ncover:\n  kicker: "Guide"\n  heading: "x"\n---\nbody'), true);
+    assert.equal(hasOwnCoverBlock('---\ntitle: "x"\ncover: "/img/a.jpg"\n---\nbody'), false);
+    assert.equal(hasOwnCoverBlock('---\ntitle: "x"\nfeaturedImage: "/a.jpg"\n---\nbody'), false);
+    assert.equal(hasOwnCoverBlock('no front matter'), false);
   });
 });

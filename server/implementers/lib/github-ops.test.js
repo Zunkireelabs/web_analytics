@@ -58,7 +58,7 @@ mock.module(resolve('../../github/client.js'), {
   },
 });
 
-mock.module(resolve('../../store/drafts.js'), { namedExports: { listBatchActionTypes: async () => [], setBatchPrBase: async () => 0 } });
+mock.module(resolve('../../store/drafts.js'), { namedExports: { listBatchActionTypes: async () => [], listBatchDraftsForGate: async () => [], setBatchPrBase: async () => 0 } });
 
 const {
   pushDraftBranch, openPrForBranch, openRollbackPr, batchBranchName, beginBatchPush, endBatchPush, resumeStagedBatch, flushStagedBatch,

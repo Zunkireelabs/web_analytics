@@ -85,6 +85,15 @@ export async function generateFaqItemsFromEvidence({ siteId, subject, bodyExcerp
   return items.filter((i) => i && typeof i.question === 'string' && typeof i.answer === 'string').slice(0, expectedCount || 8);
 }
 
+/** Pure. The page's own visible FAQ as clean {question, answer} items, or null unless the page has one that was read completely and carries no FAQ schema yet. */
+export function visibleFaqItems(analysis) {
+  const a = analysis || {};
+  if (!a.faqExtractionComplete || a.hasFaqSchema) return null;
+  const clean = (t) => String(t ?? '').replace(/\s+/g, ' ').trim();
+  const items = (a.faqVisibleItems || []).map((i) => ({ question: clean(i.question), answer: clean(i.answer) })).filter((i) => i.question && i.answer);
+  return items.length && items.length === (a.faqVisibleItems || []).length ? items : null;
+}
+
 // params: { page?: string, query?: string, topic?: string, schemaType?: string }
 export async function generate({ siteId, params }) {
   const { page, query, topic, schemaType } = params;
@@ -130,6 +139,21 @@ export async function generate({ siteId, params }) {
   let bodyExcerpt = null;
   if (page) {
     const fetched = await analyzePageUrl(page);
+    // The page ALREADY shows an FAQ that the repo could not hand over as data (a post whose FAQ is written in its body). The schema must mirror what is shown, so it is built
+    // from those very questions and answers, never from newly written ones: new questions were refused every time by the "schema must match the visible FAQ" check
+    // (superrank.si, 7 drafts on 2026-12-07). Only when every shown question has a real, confidently read answer, and the page has no FAQ schema yet.
+    const shown = fetched.ok ? visibleFaqItems(fetched.analysis) : null;
+    if (shown) {
+      const schemaJsonLd = {
+        '@context': 'https://schema.org',
+        '@type': 'FAQPage',
+        mainEntity: shown.map((i) => ({ '@type': 'Question', name: i.question, acceptedAnswer: { '@type': 'Answer', text: i.answer } })),
+      };
+      return {
+        content: { subject, page, items: shown, schemaJsonLd, groundedInRealData: 'visible-on-page' },
+        summary: `${shown.length} FAQ item(s) read from the questions the page already shows`,
+      };
+    }
     // A thin/empty extraction (client-side-rendered content, or a genuinely
     // nav-only page) is treated the same as a failed fetch: fall through to
     // this generator's existing "no page content given" mode rather than

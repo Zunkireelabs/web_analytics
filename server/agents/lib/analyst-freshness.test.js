@@ -127,10 +127,26 @@ describe('search data is collected before the app\'s morning pull, so it is norm
     assert.equal(f.sources.pageQueryObservations.stale, false);
     assert.notEqual(f.verdict, 'stale');
   });
-  test('7 days old is still stale: a real collection outage is still caught', async () => {
+  test('the analyst\'s own collector 7 days old no longer switches off the app\'s own findings: degraded, its signals flagged stale', async () => {
     scenario = { ...recent, pageQueryObservations: { as_of: '2026-11-17', rows_total: 500 } };
     const f = await checkAnalystFreshness(1, { now });
     assert.equal(f.sources.pageQueryObservations.stale, true);
+    assert.equal(f.verdict, 'degraded');
+    assert.equal(f.analystInputsStale, true);
+    assert.equal(f.confidenceMultiplier, 0.5);
+    const g = gate(f);
+    assert.equal(g.allowAutonomous, true);
+    assert.match(g.reason, /Data Analyst.*stale/i);
+  });
+  test('the APP\'s own search data 7 days old is still a hard veto: a real collection outage is still caught', async () => {
+    scenario = { ...recent, gscQueryPage: { as_of: '2026-11-17', rows_total: 500 } };
+    const f = await checkAnalystFreshness(1, { now });
     assert.equal(f.verdict, 'stale');
+    assert.equal(gate(f).allowAutonomous, false);
+  });
+  test('everything fresh: not flagged', async () => {
+    scenario = { ...recent, pageQueryObservations: { as_of: '2026-11-22', rows_total: 500 } };
+    const f = await checkAnalystFreshness(1, { now });
+    assert.equal(f.analystInputsStale, false);
   });
 });

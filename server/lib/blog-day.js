@@ -31,10 +31,37 @@ export function blogDayMax(env = process.env) {
   return Number.isInteger(n) && n >= 1 ? Math.min(n, 12) : 6;
 }
 
-export function applyBlogDay(candidates, mode) {
-  if (!Array.isArray(candidates) || mode === 'off' || !mode) return candidates;
+// PROMPT DAYS (owner, 2026-12-07): the AI-visibility prompt blogs run on their own 3-day rhythm, offset from the blog days (a prompt day never falls on a blog day), each prompt day
+// shipping a fresh batch. Off unless PROMPT_DAY_EVERY_N_DAYS is 2 or more: unset, prompt blogs are ordinary blogs and ship on blog days like any other.
+export const PROMPT_FINDING_PREFIX = 'ai-visibility:prompt:';
+export const isPromptBlog = (r) => r?.recommendation_type === BLOG && (r.finding_ids || []).some((f) => String(f).startsWith(PROMPT_FINDING_PREFIX));
+
+export function promptDayEvery(env = process.env) {
+  const n = Number(env.PROMPT_DAY_EVERY_N_DAYS ?? 0);
+  return Number.isInteger(n) && n > 1 ? n : 0;
+}
+
+/** @returns {'off'|'prompt'|'normal'} PROMPT_DAY_START (YYYY-MM-DD, UTC) is the first prompt day, then every Nth day after it. */
+export function promptDayMode({ now = Date.now(), env = process.env } = {}) {
+  const n = promptDayEvery(env);
+  if (!n) return 'off';
+  const t = /^\d{4}-\d{2}-\d{2}$/.test(String(env.PROMPT_DAY_START || '')) ? Date.parse(`${env.PROMPT_DAY_START}T00:00:00Z`) : NaN;
+  const since = Math.floor(now / DAY_MS) - (Number.isFinite(t) ? Math.floor(t / DAY_MS) : 0);
+  return ((since % n) + n) % n === 0 ? 'prompt' : 'normal';
+}
+
+// How many prompt blogs one project ships on a prompt day. PROMPT_DAY_MAX, default 5 (owner, 2026-12-07), at most 20.
+export function promptDayMax(env = process.env) {
+  const n = Number(env.PROMPT_DAY_MAX ?? 5);
+  return Number.isInteger(n) && n >= 1 ? Math.min(n, 20) : 5;
+}
+
+export function applyBlogDay(candidates, mode, promptMode = 'off') {
+  if (!Array.isArray(candidates)) return candidates;
+  if (mode === 'off' || !mode) return promptMode === 'off' ? candidates : candidates.filter((r) => !isPromptBlog(r) || promptMode === 'prompt');
   // A blog day writes the blogs FIRST and then runs the day's fixes (owner's rule, 2026-12-01). It used to drop every non-high fix, which read as "30 eligible, taking 0".
   // The blogs already run first (placeReservedContentEarly, and the blog-first order in the run loop), so nothing is filtered here.
-  if (mode === 'blog') return candidates;
-  return candidates.filter((r) => r?.recommendation_type !== BLOG);
+  // A prompt blog has its own day: it is kept on a prompt day only (and is no part of a blog day's batch), whatever kind of day it is for everything else.
+  const keepOnThisDay = (r) => (isPromptBlog(r) && promptMode !== 'off' ? promptMode === 'prompt' : mode === 'blog' || r?.recommendation_type !== BLOG);
+  return candidates.filter(keepOnThisDay);
 }

@@ -910,13 +910,12 @@ describe('buildMergeValues — canonical/open-graph/expand-content', () => {
     assert.match(result.error, /already has an FAQPage schema/);
   });
 
-  test('internal-links falls back to a bare, unstyled <ul> when the site has no configured template', () => {
+  test('internal-links never ships the bare default <ul>: a site with no template of its own gets nothing until one exists', () => {
     const result = buildMergeValues('internal-links', {
       suggestions: [{ targetUrl: '/products/search/', anchorText: 'Zunkiree Search' }],
     });
-    assert.equal(result.ok, true);
-    assert.match(result.values.links, /<ul class="related-links">/);
-    assert.match(result.values.links, /<a href="\/products\/search\/">Zunkiree Search<\/a>/);
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, 'no-reliable-tokens');
   });
 
   test('internal-links uses the site\'s own configured template when given one, not the fallback', () => {
@@ -938,7 +937,7 @@ describe('buildMergeValues — canonical/open-graph/expand-content', () => {
   test('internal-links escapes untrusted anchor text/URLs', () => {
     const result = buildMergeValues('internal-links', {
       suggestions: [{ targetUrl: '"><script>x</script>', anchorText: '<script>y</script>' }],
-    });
+    }, 'visible', { internalLinks: { wrapper: '<nav>\n{{ROWS}}\n</nav>', row: '<a href="{{URL}}">{{ANCHOR_TEXT}}</a>' } });
     assert.equal(result.ok, true);
     assert.doesNotMatch(result.values.links, /<script>/);
   });

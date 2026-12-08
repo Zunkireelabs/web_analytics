@@ -16,7 +16,7 @@ import { recommendationPageKey } from './recommendation-coordinator.js';
 import { isWorsening, anomalyIsWorsening } from '../../lib/metric-direction.js';
 import { riskTierForGenerator } from './risk-tiers.js';
 import { impactFromPriority } from './findings.js';
-import { getSiteById } from '../../store/read.js';
+import { getSiteById, getTopPagePerQuery } from '../../store/read.js';
 import { createRecommendationGates } from './recommendation-gates.js';
 import { callLLMForJson } from '../../llm.js';
 import { PACED_GENERATORS } from './ship-pacing.js';
@@ -67,6 +67,8 @@ function isDecline(insight) {
     case 'anomaly': return anomalyIsWorsening(insight.metric_key, e.direction);
     case 'forecast_risk': return true; // a forecast_risk insight is a decline by definition
     case 'milestone': return e.direction === 'down';
+    // three consecutive weekly declines plus a month-on-month drop (the analyst's own content_decay rule): a decline by definition
+    case 'content_decay': return true;
     default: return false;
   }
 }
@@ -820,12 +822,15 @@ export async function createActionCenterRecommendationForGap(siteId, gap, { defe
   }
 }
 
-export function seoDraftEligibility(site, insight) {
+// `resolved` ({ page }) is the page a QUERY finding was traced to (queryTopPageFor). A query that lost ground is fixed on the page that ranks for it, so the same generators
+// apply; without a resolved page a query finding stays ineligible, exactly as before.
+export function seoDraftEligibility(site, insight, resolved = null) {
   if (!insight?.metric_key?.startsWith('gsc_')) return null;
-  if (insight.dimension_type !== 'page' || !insight.dimension_value) return null;
+  const viaQuery = insight.dimension_type === 'query' && Boolean(insight.dimension_value) && Boolean(resolved?.page);
+  if (!viaQuery && (insight.dimension_type !== 'page' || !insight.dimension_value)) return null;
   if (!isDecline(insight)) return null;
 
-  const page = absolutePageUrl(site, insight.dimension_value);
+  const page = absolutePageUrl(site, viaQuery ? resolved.page : insight.dimension_value);
   if (!page) return null;
 
   // GSC's page dimension is documented to return full absolute URLs, so
@@ -860,6 +865,11 @@ export function seoDraftEligibility(site, insight) {
     // topic or a schema type, which is the line the original single-generator
     // mapping drew and this keeps.
     //
+    // content_decay is a staleness problem whatever the metric: the page has lost ground three weeks running and again month on month, so what is on it is what to update.
+    // (It was not mapped at all, so the analyst's most direct "this page is going stale" finding never reached a generator.)
+    if (ins.insight_type === 'content_decay') {
+      return { generatorId: 'refresh-content', params: { page } };
+    }
     // Impressions falling means fewer people are being SHOWN the page: a
     // coverage/relevance problem, so give the page more substance to match
     // more queries.
@@ -877,6 +887,31 @@ export function seoDraftEligibility(site, insight) {
     }
     return { generatorId: 'expand-content', params: { page } };
   }
+}
+
+// An AI-visibility prompt the company is not named for becomes an ordinary open blog recommendation (owner, 2026-12-07: "join the blog lane"). It then goes through exactly what a
+// keyword blog goes through: the new-content gate, the topic claim, the evidence gate, the blog day's ceiling and the normal unattended shipping. It used to be a bare draft with
+// no recommendation row, which nothing ever shipped. Idempotent: the same prompt twice reuses the open row. Never throws; a refusal is returned with its reason.
+export async function queuePromptBlogRecommendation(siteId, site, prompt) {
+  const params = { topic: prompt.prompt_text, context: `A buyer-style prompt people ask AI engines, where this company is not named (source: ${prompt.source}).` };
+  const findingId = `ai-visibility:prompt:${prompt.id}`;
+  const page = recommendationPageKey({ generatorId: 'blog-outline', params });
+  const existing = await findOpenRecommendation(siteId, page, 'blog-outline');
+  if (existing) {
+    await corroborateRecommendation(existing.id, { findingId, agentId: 'ai-visibility' }).catch(() => {});
+    return { ok: true, recommendationId: existing.id, reused: true };
+  }
+  const gate = await createRecommendationGates(siteId, site).evaluate('blog-outline', params).catch(() => ({ drop: null, blockedReason: null }));
+  if (gate.drop) return { ok: false, error: `dropped: ${gate.drop}` };
+  const claim = await claimForItem(siteId, { generatorId: 'blog-outline', params }, 'ai-visibility', {});
+  if (!claim.ok) return { ok: false, error: `claimed-by-${claim.heldBy?.producer ?? 'another-producer'}` };
+  const row = await insertRecommendation(siteId, {
+    page, recommendationType: 'blog-outline', issue: `AI visibility: no AI engine names this company for "${prompt.prompt_text}"`,
+    reason: params.context, params, findingId, detectingAgent: 'ai-visibility', priority: 'medium',
+    riskTier: gate.blockedReason ? 'manual' : riskTierForGenerator('blog-outline'), blockedReason: gate.blockedReason,
+    expectedImpact: { label: impactFromPriority('medium'), basis: 'estimate', value: null },
+  });
+  return { ok: true, recommendationId: row.id };
 }
 
 // Website-wide Growth Opportunities (Analyst page, growth-opportunities.js)
@@ -943,6 +978,15 @@ export function opportunityDraftEligibility(site, opp) {
 // Idempotent per insight: findOpenRecommendation on the same
 // (page, generatorId) key means re-running a night's insights — or running
 // after a partial failure — merges rather than duplicates.
+// The page that wins a query (most clicks, last 28 days up to the Search Console lag), read once per pass. Null when the query has no page on record.
+const QUERY_PAGE_WINDOW_DAYS = 28;
+const GSC_LAG_FOR_QUERY_PAGE = 3;
+export async function loadQueryTopPages(siteId, { now = new Date(), getTop = getTopPagePerQuery } = {}) {
+  const day = (offset) => new Date(now.getTime() - offset * 86400000).toISOString().slice(0, 10);
+  const rows = await getTop(siteId, day(GSC_LAG_FOR_QUERY_PAGE + QUERY_PAGE_WINDOW_DAYS), day(GSC_LAG_FOR_QUERY_PAGE)).catch(() => []);
+  return new Map((rows || []).filter((r) => r?.query && r?.page).map((r) => [String(r.query).toLowerCase(), r.page]));
+}
+
 export async function syncAnalystInsightsToActionCenter(siteId, insights, { site } = {}) {
   const resolvedSite = site || await getSiteById(siteId);
   if (!resolvedSite) return { created: 0, skipped: 0, ineligible: 0 };
@@ -953,6 +997,7 @@ export async function syncAnalystInsightsToActionCenter(siteId, insights, { site
   let dropped = 0;
   let blocked = 0;
   let corroborated = 0;
+  let needsPerson = 0;
   const droppedByReason = {}; // why findings were dropped, so a dropped finding is explained rather than only counted
 
   // One gates instance for the whole nightly pass, so its caches hold: one
@@ -964,9 +1009,22 @@ export async function syncAnalystInsightsToActionCenter(siteId, insights, { site
   // exists, or that the page exists at all.
   const gates = createRecommendationGates(siteId, resolvedSite);
 
+  let queryPages = null; // loaded lazily: most nights have no query-level decline at all
   for (const insight of insights || []) {
-    const action = seoDraftEligibility(resolvedSite, insight);
-    if (!action) { ineligible++; continue; }
+    let resolved = null;
+    if (insight?.dimension_type === 'query' && insight?.metric_key?.startsWith('gsc_') && insight.dimension_value) {
+      queryPages = queryPages || await loadQueryTopPages(siteId);
+      const topPage = queryPages.get(String(insight.dimension_value).toLowerCase());
+      if (topPage) resolved = { page: topPage };
+    }
+    const action = seoDraftEligibility(resolvedSite, insight, resolved);
+    if (!action) {
+      ineligible++;
+      // A GA4 decline (sessions, users, bounce, conversions) is site-level or per channel/browser/source: it names no page and no generator can act on it, and its cause is often not content
+      // (tracking, a form, paid traffic). Counted by name so it is reported as "needs a person" rather than vanishing into the ineligible total; page-level drops are already fixed via Search Console.
+      if (insight?.metric_key?.startsWith('ga4_') && isDecline(insight)) needsPerson++;
+      continue;
+    }
 
     const page = recommendationPageKey({ generatorId: action.generatorId, params: action.params });
     const existing = await findOpenRecommendation(siteId, page, action.generatorId);
@@ -1012,7 +1070,7 @@ export async function syncAnalystInsightsToActionCenter(siteId, insights, { site
     });
     created++;
   }
-  return { created, skipped, ineligible, dropped, droppedByReason, blocked, corroborated };
+  return { created, skipped, ineligible, dropped, droppedByReason, blocked, corroborated, needsPerson };
 }
 
 // Website-wide Growth Opportunities -> Action Center, the weekly counterpart

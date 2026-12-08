@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { seoDraftEligibility, opportunityDraftEligibility, gapDraftEligibility, requestedBlogEligibility, requestedLandingEligibility, recommendedActionForGap, groundingNote, competitorGroundingNote, blockedPlacementForGap } from './analyst-seo-mapping.js';
+import { seoDraftEligibility, syncAnalystInsightsToActionCenter, loadQueryTopPages, opportunityDraftEligibility, gapDraftEligibility, requestedBlogEligibility, requestedLandingEligibility, recommendedActionForGap, groundingNote, competitorGroundingNote, blockedPlacementForGap } from './analyst-seo-mapping.js';
 
 // Regression coverage for the audit finding this module had NO test file at
 // all — the one place a Node/Python drift in generator selection would
@@ -47,6 +47,56 @@ describe('seoDraftEligibility — generator mapping (must stay in parity with dr
     const action = seoDraftEligibility(site, decline({ metricKey: 'gsc_impressions' }));
     assert.equal(action.generatorId, 'expand-content');
     assert.deepEqual(action.params, { page: 'https://example.com/page' });
+  });
+
+  test('content_decay (three weeks down in a row and down on the month) -> refresh-content, whatever the metric', () => {
+    for (const metricKey of ['gsc_clicks', 'gsc_impressions', 'gsc_position', 'gsc_ctr']) {
+      const insight = { ...decline({ metricKey }), insight_type: 'content_decay', evidence: { consecutive_weeks: 3, wow_pct_changes: [-12, -15, -20], mom_pct_change: -35 } };
+      const action = seoDraftEligibility(site, insight);
+      assert.equal(action.generatorId, 'refresh-content', metricKey);
+      assert.deepEqual(action.params, { page: 'https://example.com/page' });
+      assert.equal(action.findingId, `analyst:${metricKey}:content_decay:2026-08-18:https://example.com/page`);
+    }
+  });
+
+  test('a declining QUERY is fixed on the page that ranks for it: same generators, with the real query', () => {
+    const q = (metricKey) => ({ ...decline({ metricKey }), dimension_type: 'query', dimension_value: 'visa fees nepal' });
+    assert.equal(seoDraftEligibility(site, q('gsc_clicks')), null, 'no resolved page: still ineligible');
+    const resolved = { page: 'https://example.com/visa-fees' };
+    const ctr = seoDraftEligibility(site, q('gsc_ctr'), resolved);
+    assert.equal(ctr.generatorId, 'meta-title');
+    assert.deepEqual(ctr.params, { page: 'https://example.com/visa-fees', query: 'visa fees nepal' });
+    assert.equal(seoDraftEligibility(site, q('gsc_position'), resolved).generatorId, 'qa-content');
+    assert.equal(seoDraftEligibility(site, q('gsc_impressions'), resolved).generatorId, 'expand-content');
+    assert.equal(ctr.findingId, 'analyst:gsc_ctr:trend_shift:2026-08-18:visa fees nepal');
+  });
+
+  test('a RISING query is not a decline even with a resolved page; a page on another domain is dropped', () => {
+    const rising = { ...decline({ metricKey: 'gsc_clicks' }), dimension_type: 'query', dimension_value: 'q', evidence: { pct_change: 30 } };
+    assert.equal(seoDraftEligibility(site, rising, { page: 'https://example.com/p' }), null);
+    const down = { ...decline({ metricKey: 'gsc_clicks' }), dimension_type: 'query', dimension_value: 'q' };
+    assert.equal(seoDraftEligibility(site, down, { page: 'https://other.com/p' }), null);
+  });
+
+  test('loadQueryTopPages: one winning page per query, case-insensitive, never throws', async () => {
+    const map = await loadQueryTopPages(1, { getTop: async () => [{ query: 'Visa Fees Nepal', page: 'https://example.com/visa-fees' }, { query: '', page: 'x' }] });
+    assert.equal(map.get('visa fees nepal'), 'https://example.com/visa-fees');
+    assert.equal(map.size, 1);
+    assert.equal((await loadQueryTopPages(1, { getTop: async () => { throw new Error('db'); } })).size, 0);
+  });
+
+  test('a GA4 decline names no page: it is counted as needing a person, a rising one is not', async () => {
+    const ga4 = (pct_change) => ({ ...decline({ metricKey: 'ga4_sessions' }), dimension_type: 'site', dimension_value: 'all', evidence: { pct_change } });
+    const out = await syncAnalystInsightsToActionCenter(1, [ga4(-30), ga4(+30)], { site });
+    assert.equal(out.needsPerson, 1);
+    assert.equal(out.ineligible, 2);
+    assert.equal(out.created, 0);
+  });
+
+  test('cannibalization and target_keyword_evidence are NOT auto-fixed here (a person chooses the winner / the keyword-gap path owns it)', () => {
+    for (const insight_type of ['cannibalization', 'target_keyword_evidence']) {
+      assert.equal(seoDraftEligibility(site, { ...decline({}), insight_type, dimension_type: 'query', dimension_value: 'some query' }), null, insight_type);
+    }
   });
 
   test('finding_id is deterministic and matches the exact template drafts.py::_eligibility builds', () => {

@@ -46,3 +46,34 @@ test('BLOG_DAY_START makes that date the first blog day, then every Nth day; 202
   assert.equal(blogDayMax({ BLOG_DAY_MAX_BLOGS: '99' }), 12);
   assert.equal(blogDayMax({ BLOG_DAY_MAX_BLOGS: 'x' }), 6);
 });
+
+// PROMPT DAYS: the AI-visibility prompt blogs run on their own 3-day rhythm, one day off the blog days.
+import { promptDayMode, promptDayMax, isPromptBlog } from './blog-day.js';
+const PROMPT_ENV = { PROMPT_DAY_EVERY_N_DAYS: '3', PROMPT_DAY_START: '2026-12-08' };
+const day = (iso) => Date.parse(`${iso}T12:00:00Z`);
+const promptRec = (id) => ({ id, recommendation_type: 'blog-outline', finding_ids: [`ai-visibility:prompt:${id}`] });
+
+test('prompt days start tomorrow (2026-12-08), repeat every third day, and never fall on a blog day', () => {
+  const env = { ...ON, BLOG_DAY_START: '2026-11-25', ...PROMPT_ENV };
+  const prompt = ['2026-12-08', '2026-12-11', '2026-12-14'];
+  for (const d of prompt) { assert.equal(promptDayMode({ now: day(d), env }), 'prompt', d); assert.notEqual(blogDayMode({ now: day(d), env }), 'blog', d); }
+  for (const d of ['2026-12-09', '2026-12-10', '2026-12-07']) assert.equal(promptDayMode({ now: day(d), env }), 'normal', d);
+  for (const b of ['2026-12-07', '2026-12-10', '2026-12-13']) assert.equal(blogDayMode({ now: day(b), env }), 'blog', b);
+});
+
+test('prompt days are off unless configured, and the batch size is bounded', () => {
+  assert.equal(promptDayMode({ now: day('2026-12-08'), env: {} }), 'off');
+  assert.equal(promptDayMax({}), 5);
+  assert.equal(promptDayMax({ PROMPT_DAY_MAX: '99' }), 20);
+  assert.equal(promptDayMax({ PROMPT_DAY_MAX: 'x' }), 5);
+});
+
+test('a prompt blog is kept on a prompt day only, and is no part of a blog day; other blogs are untouched', () => {
+  const list = [promptRec(1), rec(2, 'blog-outline'), rec(3, 'faq')];
+  assert.deepEqual(applyBlogDay(list, 'blog', 'normal').map((r) => r.id), [2, 3]);
+  assert.deepEqual(applyBlogDay(list, 'normal', 'normal').map((r) => r.id), [3]);
+  assert.deepEqual(applyBlogDay(list, 'normal', 'prompt').map((r) => r.id), [1, 3]);
+  assert.deepEqual(applyBlogDay(list, 'off', 'normal').map((r) => r.id), [2, 3]);
+  assert.deepEqual(applyBlogDay(list, 'blog', 'off').map((r) => r.id), [1, 2, 3], 'prompt days off: a prompt blog is an ordinary blog');
+  assert.equal(isPromptBlog(rec(9, 'blog-outline')), false);
+});

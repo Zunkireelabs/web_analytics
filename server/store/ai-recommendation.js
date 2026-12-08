@@ -207,6 +207,29 @@ export async function requestPromptShip(siteId, promptIds) {
   return rows;
 }
 
+// Takes a prompt off the daily queue once it has become an open blog recommendation (the recommendation, not a draft, is what ships it).
+export async function clearPromptShipRequest(siteId, promptId) {
+  await query('UPDATE ai_tracked_prompts SET ship_requested_at = NULL, ship_error = NULL WHERE site_id = $1 AND id = $2', [siteId, promptId]);
+}
+
+// Prompt ids that already have a recommendation of any status (open, shipped, dismissed): never queued a second time.
+export async function listPromptIdsWithRecommendation(siteId) {
+  const { rows } = await query(
+    `SELECT DISTINCT substring(f from 'ai-visibility:prompt:([0-9]+)')::int AS id
+       FROM recommendations r, unnest(r.finding_ids) AS f
+      WHERE r.site_id = $1 AND f LIKE 'ai-visibility:prompt:%'`, [siteId]);
+  return new Set(rows.map((r) => r.id));
+}
+
+// Open AI-visibility prompt blogs only: prompts have their own lane and day, so the keyword and trend blogs waiting for a blog day must not hold them back.
+export async function countOpenPromptRecommendations(siteId) {
+  const { rows } = await query(
+    `SELECT count(*)::int AS n FROM recommendations r
+      WHERE r.site_id = $1 AND r.recommendation_type = 'blog-outline' AND r.status = 'open'
+        AND EXISTS (SELECT 1 FROM unnest(r.finding_ids) f WHERE f LIKE 'ai-visibility:prompt:%')`, [siteId]);
+  return rows[0]?.n || 0;
+}
+
 export async function setPromptDraft(siteId, promptId, draftId) {
   await query(
     `UPDATE ai_tracked_prompts SET ship_draft_id = $3, ship_error = NULL WHERE site_id = $1 AND id = $2`,
@@ -226,7 +249,8 @@ export async function listPromptsAwaitingShip(siteId, limit = 10) {
   const { rows } = await query(
     `SELECT * FROM ai_tracked_prompts
       WHERE site_id = $1 AND active = true AND ship_requested_at IS NOT NULL AND ship_draft_id IS NULL
-      ORDER BY ship_requested_at ASC LIMIT $2`,
+      -- A prompt that failed to draft goes behind every fresh one: ten stuck prompts must never take all of a day's slots and stop new ones shipping.
+      ORDER BY (ship_error IS NOT NULL) ASC, ship_requested_at ASC LIMIT $2`,
     [siteId, limit]
   );
   return rows;
@@ -253,4 +277,14 @@ export async function countActiveCustomPrompts(siteId) {
     [siteId]
   );
   return rows[0].n;
+}
+
+// Blog drafts a person has not dealt with yet (not shipped, not abandoned). The daily run stops queueing new AI-visibility prompts once this many are waiting,
+// so automatic drafting never buries the approval queue.
+export async function countOpenBlogDrafts(siteId) {
+  const { rows } = await query(
+    `SELECT count(*)::int AS n FROM drafts WHERE site_id = $1 AND action_type = 'blog-outline' AND status IN ('draft', 'edited', 'approved')`,
+    [siteId]
+  );
+  return rows[0]?.n || 0;
 }

@@ -40,6 +40,15 @@ export function extractTitle(raw) {
 // counts as "already has one."
 export const IMAGE_FIELD_ALIASES = ['featuredImage', 'image', 'heroImage', 'cover', 'thumbnail'];
 
+// A post that carries its OWN designed cover as a nested block (Superrank: `cover:` with kicker/heading/sub underneath) has no image URL to find, which made the
+// "broken image" check treat it as a post whose picture is missing and hand it a stock photo (superrank-web PR #25, 2026-12-07: 11 posts, six of them the same photo,
+// on top of the cover they already had). Such a post is never an image repair: its cover IS its image.
+export function hasOwnCoverBlock(raw) {
+  const m = FRONT_MATTER.exec(raw || '');
+  if (!m) return false;
+  return /^cover[ \t]*:[ \t]*(?:#.*)?\r?\n[ \t]+\S/m.test(m[1]);
+}
+
 export function hasImageField(raw) {
   const keys = frontMatterKeys(raw);
   return IMAGE_FIELD_ALIASES.some((k) => keys.has(k));

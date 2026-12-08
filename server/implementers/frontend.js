@@ -81,7 +81,14 @@ export async function resolveTargetAndBody(site, draft, repoDeps = {}) {
     // A .tsx/.jsx target holds JSX source, never Markdown (Admizz's posts are a component call). Reporting it as Markdown made the render check inject that source as text
     // (measured montserrat 1.5 instead of the component's rubik 1.85) and made the Markdown-capability check refuse it as "NOT Markdown-safe": nine Admizz blogs, 2026-11-26.
     const jsxBody = /\.(tsx|jsx)$/i.test(draft.target_file_path);
-    return { ok: true, filePath: draft.target_file_path, body: draft.rendered_body, contentFormat: jsxBody ? 'jsx' : (htmlBody ? 'html' : 'markdown') };
+    // The prepared body references the generated gradient cover by URL, but only the body is stored on the draft: the cover SVG itself was dropped, so the post
+    // shipped pointing at a file that was never committed (zunkireelabs-web PR #170, 2026-12-07: broken cover on two posts). Rebuild it from the slug; it is
+    // deterministic, so it is the same file generation made. Only when the stored body really names that URL.
+    const cover = draft.action_type === 'blog-outline'
+      ? buildGradientCover(site, { slug: draft.target_file_path.split('/').pop().replace(/\.[^.]+$/, '') })
+      : null;
+    const coverExtra = cover && String(draft.rendered_body).includes(cover.featuredImage.url) ? [cover.file] : [];
+    return { ok: true, filePath: draft.target_file_path, body: draft.rendered_body, contentFormat: jsxBody ? 'jsx' : (htmlBody ? 'html' : 'markdown'), ...(coverExtra.length ? { extraFiles: coverExtra } : {}) };
   }
 
   const actionType = draft.action_type;

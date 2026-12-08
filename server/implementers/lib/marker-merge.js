@@ -1784,7 +1784,9 @@ function buildMergeValuesUnchecked(actionType, content, mode = 'visible', compon
     if (componentTemplates.relatedGuidesCard || componentTemplates.relatedGuidesStandard) {
       return { ok: false, error: `This site shows related guides as cards, but the card could not be built for this draft (${ownCard?.reason || standard?.reason || 'unknown'}). A plain list would not match the site, so it was not generated.` };
     }
-    if (designNativeStrict()) return NO_TOKENS('related-guides component');
+    // Never the bare list, strict mode or not: it shipped as stray unstyled text on zunkireelabs-web's home page (PR #170, 2026-12-07) and broke Admizz's pages
+    // before it. A site with no card of its own, no verified component and no measured tokens gets no internal-links block until one of them exists.
+    if (!componentTemplates.internalLinks) return NO_TOKENS('related-guides component');
     return { ok: true, values: { links: renderLinksHtml(content.suggestions, templateFor('internal-links', componentTemplates.internalLinks, DEFAULT_LINKS_TEMPLATE)) } };
   }
 

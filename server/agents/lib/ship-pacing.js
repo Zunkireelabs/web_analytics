@@ -1,5 +1,5 @@
-import { hasRecentDraftOfType, countFailedAttemptsByFinding, countDraftsOfTypeToday } from '../../store/drafts.js';
-import { blogDayMode } from '../../lib/blog-day.js';
+import { hasRecentDraftOfType, countFailedAttemptsByFinding, countDraftsOfTypeToday, countPromptDraftsToday } from '../../store/drafts.js';
+import { blogDayMode, promptDayMode, promptDayMax, isPromptBlog } from '../../lib/blog-day.js';
 import { blogCycleCeiling } from '../../lib/blog-cycle/ceiling.js';
 import { countRecoveryCyclesByFinding, countRefusalRecoveryCyclesByRecommendation } from '../../store/recommendation-attempts.js';
 import { countRefusalsByRecommendation } from './generator-learning.js';
@@ -120,7 +120,7 @@ async function defaultListedTopics(siteId) {
   return [...subjects, ...rows];
 }
 
-export async function applyPacing(site, candidates, { recentDraftCheck = hasRecentDraftOfType, countToday = countDraftsOfTypeToday, blogMode = blogDayMode(), blogMax = blogCycleCeiling(), listedTopics = defaultListedTopics } = {}) {
+export async function applyPacing(site, candidates, { recentDraftCheck = hasRecentDraftOfType, countToday = countDraftsOfTypeToday, blogMode = blogDayMode(), blogMax = blogCycleCeiling(), listedTopics = defaultListedTopics, promptMode = promptDayMode(), promptMax = promptDayMax(), countPromptToday = countPromptDraftsToday } = {}) {
   const timezone = site.timezone || 'UTC';
   const notes = [];
   const dropped = new Set();
@@ -162,7 +162,23 @@ export async function applyPacing(site, candidates, { recentDraftCheck = hasRece
   }
 
   for (const { generatorId, gapColumn, defaultGapDays } of PACED_GENERATORS) {
-    const all = candidates.filter((r) => r.recommendation_type === generatorId);
+    let all = candidates.filter((r) => r.recommendation_type === generatorId);
+    // PROMPT BLOGS are their own lane (owner, 2026-12-07): a fresh batch on each prompt day, none on any other day, outside the blog day's ceiling and the blog gap.
+    // Off (promptMode 'off') they stay ordinary blogs. Their own cap is promptMax per project per prompt day, counting what was already drafted today.
+    if (generatorId === 'blog-outline' && promptMode !== 'off') {
+      const prompts = all.filter(isPromptBlog);
+      all = all.filter((r) => !isPromptBlog(r));
+      if (prompts.length) {
+        if (promptMode !== 'prompt') {
+          for (const r of prompts) dropped.add(r.id);
+          notes.push(`blog-outline: ${prompts.length} AI-visibility prompt blog(s) wait for the next prompt day.`);
+        } else {
+          const room = Math.max(0, promptMax - await countPromptToday(site.id, timezone));
+          for (const r of prompts.slice(room)) dropped.add(r.id);
+          notes.push(`blog-outline: prompt day, taking ${Math.min(room, prompts.length)} of ${prompts.length} AI-visibility prompt blog(s) (batch of ${promptMax}); the rest wait for the next prompt day.`);
+        }
+      }
+    }
     if (all.length === 0) continue;
 
     // ONE BLOG LANE (owner's decision, 2026-11-18). Trend posts, keyword blogs and hand-added topics share a single calendar and a

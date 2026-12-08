@@ -81,6 +81,15 @@ describe('familiesForDecliningPage', () => {
     assert.equal(families.size, 1);
   });
 
+  test('content_decay (3 weeks down in a row and down on the month) is its own corroborating family, with a plain-language detail', () => {
+    const decline = { reasons: ['position 4.0 -> 6.2 (slipped 2.2 places)'], impressionsLost: 0, impressionsAtRisk: 500 };
+    const insights = [{ page: '/p', insight_type: 'content_decay', evidence: { consecutive_weeks: 3, wow_pct_changes: [-12, -15, -20], mom_pct_change: -35 } }];
+    const { families, signals } = familiesForDecliningPage(decline, insights);
+    assert.equal(families.size, 2);
+    assert.ok(families.has('content_decay'));
+    assert.match(signals.find((x) => x.family === 'content_decay').detail, /3 weeks in a row and -35% month on month/);
+  });
+
   // 2026-09 Data Analyst audit finding #2: the Python Root Cause Analysis
   // Engine's real output (store/data-analyst.js's getRecentPageInsights,
   // joined from root_cause_analysis_runs/nodes) was computed but never

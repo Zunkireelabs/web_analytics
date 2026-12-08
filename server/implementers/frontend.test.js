@@ -3,6 +3,20 @@ import assert from 'node:assert/strict';
 import { apply, preview, resolveTargetAndBody, FRONTEND_ACTION_TYPES, COMPLIANCE_ACTION_TYPES, computeGeneratedPostsManifestUpdate, checkPostContract } from './frontend.js';
 
 describe('resolveTargetAndBody — generation-time-prepared fast path', () => {
+  test('a prepared blog post whose body names its gradient cover also ships the cover SVG', async () => {
+    const site = { website_domain: 'zunkireelabs.com', url_file_map: { newContentTargets: { 'blog-outline': { cover: { style: 'gradient', dir: 'src/assets/images/blog', urlBase: '/assets/images/blog' } } } } };
+    const draft = { action_type: 'blog-outline', rendered_body: '---\ntitle: "x"\nfeaturedImage: "/assets/images/blog/my-post.svg"\n---\nbody', target_file_path: 'src/blog/my-post.md', content: {} };
+    const r = await resolveTargetAndBody(site, draft);
+    assert.deepEqual(r.extraFiles.map((f) => f.path), ['src/assets/images/blog/my-post.svg']);
+    assert.match(r.extraFiles[0].content, /^<svg/);
+  });
+
+  test('no cover file when the stored body does not use the generated cover', async () => {
+    const site = { website_domain: 'zunkireelabs.com', url_file_map: { newContentTargets: { 'blog-outline': { cover: { style: 'gradient', dir: 'src/assets/images/blog', urlBase: '/assets/images/blog' } } } } };
+    const draft = { action_type: 'blog-outline', rendered_body: '---\ntitle: "x"\nfeaturedImage: "https://images.pexels.com/a.jpg"\n---\nbody', target_file_path: 'src/blog/my-post.md', content: {} };
+    assert.equal((await resolveTargetAndBody(site, draft)).extraFiles, undefined);
+  });
+
   test('a draft with rendered_body/target_file_path already set is returned verbatim, no recomputation', async () => {
     const draft = {
       action_type: 'privacy-policy',

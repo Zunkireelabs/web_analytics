@@ -82,14 +82,14 @@ USER root
 RUN node node_modules/playwright/cli.js install --with-deps chromium \
   && rm -rf /ms-playwright/chromium-[0-9]* \
   && chmod -R a+rX /ms-playwright \
-  && apt-get install -y --no-install-recommends procps \
+  && apt-get install -y --no-install-recommends procps git \
   && rm -rf /var/lib/apt/lists/*
 USER node
 # App source + the built web/dist from the build stage. mcp-server/ is
 # included here too — the analytics-mcp and design-agent-worker compose services
 # override CMD (node mcp-server/index.js / node server/design-agent/worker.js)
 # and run from this same image, so all three stay in lockstep without a second
-# Dockerfile. procps (above) is for the design worker's pgrep healthcheck.
+# Dockerfile. procps (above) is for the design worker's pgrep healthcheck; git is for the visual gate (implementers/lib/visual-gate.js), which fetches a client's base and batch branches.
 COPY --chown=node:node server ./server
 COPY --chown=node:node mcp-server ./mcp-server
 COPY --chown=node:node --from=build /app/web/dist ./web/dist

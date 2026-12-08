@@ -207,6 +207,16 @@ describe('blog-image agent', () => {
     });
   });
 
+  describe('posts with their own designed cover block', () => {
+    test('are never flagged as missing, broken or duplicate (Superrank: a stock photo was added on top of the cover)', async () => {
+      treeFiles = ['src/blog/a.md', 'src/blog/b.md'];
+      const cover = (t) => `---\ntitle: "${t}"\ncover:\n  kicker: "Guide"\n  heading: "${t}"\n  sub: "x"\n---\n\nBody.`;
+      filesByPath = { 'src/blog/a.md': cover('Post A'), 'src/blog/b.md': cover('Post B') };
+      const result = await run({ siteId: 1 });
+      assert.equal(result.facts.findings.length, 0);
+    });
+  });
+
   describe('broken local-asset detection', () => {
     test('flags a post whose featuredImage names a local file that was never committed', async () => {
       treeFiles = ['src/blog/a.md']; // note: the asset itself is NOT in the tree
