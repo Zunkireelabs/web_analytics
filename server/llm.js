@@ -7,6 +7,7 @@ import { withAgentMemory } from './agent-memory.js';
 import { withDesignContext } from './implementers/lib/design-drift.js';
 import { withCompetitorContext } from './agents/lib/competitor-policy.js';
 import { isProviderFault } from './generators/lib/llm-error.js';
+import { NO_LONG_DASHES_RULE, stripLongDashes } from './lib/no-long-dashes.js';
 import { noteProviderFailure, providerFailureCount, lastProviderFailure } from './lib/provider-health.js';
 export { providerFailureCount, lastProviderFailure };
 
@@ -164,8 +165,10 @@ async function trackProviderFailures(run) {
 }
 // Every call carries its project into the usage ledger (store/llm-usage.js) through this context, so no provider call site below needs a siteId of its own.
 const usageCtx = (o) => ({ siteId: Number.isInteger(o?.siteId) ? o.siteId : null, generatorId: o?.generatorId, task: o?.task });
-export const callLLM = (system, user, options = {}) => withUsageContext(usageCtx(options), async () => { await assertWithinUsageCap(usageCtx(options)); return trackProviderFailures(() => callLLMUntracked(system, user, options)); });
-export const callLLMWithImages = (system, user, images, options = {}) => withUsageContext(usageCtx(options), async () => { await assertWithinUsageCap(usageCtx(options)); return trackProviderFailures(() => callLLMWithImagesUntracked(system, user, images, options)); });
+// Text written onto a client's site (task 'content') never carries long dashes: the prompt says so, and any that still come back are replaced (lib/no-long-dashes.js).
+const forContent = (options, fn) => options?.task === 'content' ? fn().then(stripLongDashes) : fn();
+export const callLLM = (system, user, options = {}) => withUsageContext(usageCtx(options), async () => { await assertWithinUsageCap(usageCtx(options)); return forContent(options, () => trackProviderFailures(() => callLLMUntracked(options?.task === 'content' ? `${system}\n\n${NO_LONG_DASHES_RULE}` : system, user, options))); });
+export const callLLMWithImages = (system, user, images, options = {}) => withUsageContext(usageCtx(options), async () => { await assertWithinUsageCap(usageCtx(options)); return forContent(options, () => trackProviderFailures(() => callLLMWithImagesUntracked(options?.task === 'content' ? `${system}\n\n${NO_LONG_DASHES_RULE}` : system, user, images, options))); });
 
 export const MODEL_DEFAULTS = {
   openai: { daily: 'gpt-4o-mini', monthly: 'gpt-4o' },

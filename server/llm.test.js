@@ -179,3 +179,29 @@ describe('callLLMWithImages with the Claude worker on', () => {
     }
   });
 });
+
+// Text written onto a client's site (task 'content') never carries long dashes; other calls are left exactly as the model wrote them.
+describe('callLLMForJson, long dashes', () => {
+  async function run(task) {
+    const original = globalThis.fetch; const op = process.env.REPORT_PROVIDER; const ok = process.env.ANTHROPIC_API_KEY;
+    process.env.REPORT_PROVIDER = 'anthropic'; process.env.ANTHROPIC_API_KEY = 'test-key';
+    let sentSystem = '';
+    globalThis.fetch = async (_u, init) => {
+      sentSystem = String(JSON.parse(init.body).system || '');
+      const body = { id: 'm', type: 'message', role: 'assistant', content: [{ type: 'text', text: '{"body":"a tool — the SaaS model — hands you"}' }], model: 'claude-haiku-4-5', stop_reason: 'end_turn', usage: {} };
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    try { return { out: await callLLMForJson('sys', 'user', { task }), sentSystem }; }
+    finally { globalThis.fetch = original; if (op === undefined) delete process.env.REPORT_PROVIDER; else process.env.REPORT_PROVIDER = op; if (ok === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = ok; }
+  }
+  test('content calls are told not to, and any that come back are replaced', async () => {
+    const r = await run('content');
+    assert.equal(r.out.body, 'a tool, the SaaS model, hands you');
+    assert.match(r.sentSystem, /Never use the long dash/);
+  });
+  test('other calls are untouched', async () => {
+    const r = await run(undefined);
+    assert.equal(r.out.body, 'a tool — the SaaS model — hands you');
+    assert.doesNotMatch(r.sentSystem, /Never use the long dash/);
+  });
+});
