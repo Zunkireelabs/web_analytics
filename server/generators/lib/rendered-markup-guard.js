@@ -39,12 +39,12 @@ const BARE_TAG_RE = /<(h[1-6]|p|ul|ol|li|table|th|td)\b(?:(?!class=)[^>])*>/gi;
 // classed element at all? Cheap existence test, not a parse.
 const CLASSED_TAG_RE = /<[a-z][a-z0-9]*\b[^>]*\bclass="[^"]+"/i;
 
-export function findBareMarkupIssues(actionType, content, componentTemplates, designProfile) {
+export function findBareMarkupIssues(actionType, content, componentTemplates, designProfile, siteId = null) {
   if (!RENDERED_ACTION_TYPES.has(actionType) || !content) return { issues: [] };
 
   let result;
   try {
-    result = buildMergeValues(actionType, content, 'visible', componentTemplates || {}, designProfile, { page: content?.page || null });
+    result = buildMergeValues(actionType, content, 'visible', componentTemplates || {}, designProfile, { page: content?.page || null, siteId });
   } catch {
     // A render failure here is quality-gate.js's own concern to surface
     // elsewhere (or apply-time's) — this check only has an opinion once

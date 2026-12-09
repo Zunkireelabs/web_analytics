@@ -196,7 +196,7 @@ export async function runQualityGate(content, generatorId, siteId, { site = null
     // is: it needs the site's real componentTemplates/designProfile, not
     // just siteId, and a caller with no site simply skips it, same as before.
     ...(site ? findBareMarkupIssues(
-      generatorId, content, site.url_file_map?.siteRoot?.componentTemplates, site.url_file_map?.siteRoot?.designProfile,
+      generatorId, content, site.url_file_map?.siteRoot?.componentTemplates, site.url_file_map?.siteRoot?.designProfile, site.id ?? siteId,
     ).issues : []),
     // The other rendering path (whole-new-page generation) — see that
     // function's own comment for why it's a separate call rather than one

@@ -1639,7 +1639,7 @@ export function storedExpandedSections(sections, stored, tokens = null, { standa
 const GROUNDED_MARKER = { 'expand-content': 'EXPANDEDCONTENT', 'refresh-content': 'EXPANDEDCONTENT', faq: 'FAQ', 'qa-content': 'QACONTENT', 'internal-links': 'INTERNALLINKS' };
 const GROUNDED_ACTION_TYPES = new Set(Object.keys(GROUNDED_MARKER));
 
-function buildMergeValuesUnchecked(actionType, content, mode = 'visible', componentTemplates = {}, designProfile = null, { suppressSchema = false, page = null, fileContent = null, pageHtml = null, storedFaq = null, storedComponents = null, designTokens = null } = {}) {
+function buildMergeValuesUnchecked(actionType, content, mode = 'visible', componentTemplates = {}, designProfile = null, { suppressSchema = false, siteId = null, page = null, fileContent = null, pageHtml = null, storedFaq = null, storedComponents = null, designTokens = null } = {}) {
   // Resolved per call rather than precomputed: only the branch that actually
   // renders visible HTML for this action type ever needs one.
   // sanitizeCapturedTemplate runs here, once, for every actionType that
@@ -1712,7 +1712,7 @@ function buildMergeValuesUnchecked(actionType, content, mode = 'visible', compon
     // Only when it shows none is the STANDARD FAQ used, styled from this site's measured tokens (standard-component.js): the same structure for every client, its own look.
     const siteHasFaqTemplate = Boolean(componentTemplates.faq || (inline && componentTemplates.faqInline));
     const standardFaq = !picked && !pageNativeFaq && !stored && !siteHasFaqTemplate ? resolveComponent('faq', null, designTokens) : null;
-    if (designNativeStrict() && !picked && !pageNativeFaq && !stored && !siteHasFaqTemplate && !standardFaq) return NO_TOKENS('FAQ component');
+    if (designNativeStrict(process.env, siteId) && !picked && !pageNativeFaq && !stored && !siteHasFaqTemplate && !standardFaq) return NO_TOKENS('FAQ component');
     const faqTemplate = picked
       ? sanitizeCapturedTemplate(picked, { inline, groundedHeadingClass })
       : pageNativeFaq
@@ -1775,7 +1775,7 @@ function buildMergeValuesUnchecked(actionType, content, mode = 'visible', compon
     const nativeLinks = storedRelatedLinks(content.suggestions, storedComponents, content.heading || undefined);
     if (nativeLinks?.ok) return { ok: true, nativeKind: nativeLinks.kind, componentOrigin: 'native', values: { links: nativeLinks.html }, notes: [`Built from the site's own verified ${nativeLinks.kind} component.`] };
     // the site's own component exists but cannot carry these links: never a generic one in its place
-    if (designNativeStrict() && nativeLinks) return { ok: false, reason: 'native-component-unfillable', error: `The site's verified component could not carry these links (${nativeLinks.reason}), so nothing was generated.` };
+    if (designNativeStrict(process.env, siteId) && nativeLinks) return { ok: false, reason: 'native-component-unfillable', error: `The site's verified component could not carry these links (${nativeLinks.reason}), so nothing was generated.` };
     const standard = componentTemplates.relatedGuidesStandard ? standardRelatedGuides(items, componentTemplates.relatedGuidesStandard) : null;
     if (standard?.ok) return { ok: true, values: { links: standard.html }, notes: ['This site has no related-guides card of its own, so the platform standard card was built from its measured look. Check how it looks before approving; once approved it is the site\'s saved standard.'] };
     const universal = !componentTemplates.relatedGuidesCard && !componentTemplates.relatedGuidesStandard && !nativeLinks ? standardRelatedLinks(content.suggestions, designTokens, content.heading || undefined) : null;
@@ -1849,7 +1849,7 @@ function buildMergeValuesUnchecked(actionType, content, mode = 'visible', compon
     const template = COMPACT_EXPAND_FOCUSES.has(content.focus)
       ? { ...baseTemplate, wrapper: appendWrapperClass(baseTemplate.wrapper, 'seoai-content-section--compact') }
       : baseTemplate;
-    const strict = designNativeStrict();
+    const strict = designNativeStrict(process.env, siteId);
     // strict: no site-profile projection; the site's own section, else the standard one from its tokens. Otherwise only the table falls back to the standard (a section keeps today's projection).
     const nativeExpanded = storedExpandedSections(content.sections, storedComponents, designTokens, { standardSection: strict && !componentTemplates.expandContent });
     if (strict && !nativeExpanded?.ok && !componentTemplates.expandContent) {

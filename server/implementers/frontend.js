@@ -1,4 +1,5 @@
 import { resolveConvertedBlogPost } from './lib/converted-blog-resolve.js';
+import { resolveConvertedLandingPage } from './lib/converted-landing-resolve.js';
 import { resolveFile, resolveNewContentTarget, resolveNewContentTargetConfig, resolveNewContentUrl, resolveNewContentLayout, resolveTranslationTarget, resolveMissingPageTarget, slugifyTitle } from './lib/url-file-map.js';
 import { deriveNewContentContract, deriveContractFromSourceFile, missingRequiredKeys, findBetterBlogDirectory } from './lib/newcontent-contract.js';
 import { deriveLegalTarget, isPlaceholderDir } from './lib/legal-target.js';
@@ -114,6 +115,11 @@ export async function resolveTargetAndBody(site, draft, repoDeps = {}) {
     const filePath = resolveNewContentTarget(site, 'landing-page', title);
     if (!filePath) {
       return { ok: false, reason: 'no-file-mapping', error: 'No url_file_map.newContentTargets["landing-page"] configured — add e.g. {"dir":"src/pages","extension":".njk"} via `npm run connect-repo` before this can be applied.' };
+    }
+    // A "converted" static site (MOBILISE): the page is made by copying one of the site's real page layouts (lib/converted-landing-page.js), not written as Markdown.
+    const lpConfig = resolveNewContentTargetConfig(site, 'landing-page');
+    if (lpConfig.mode === 'clone-sibling') {
+      return resolveConvertedLandingPage(site, content, lpConfig, { filePath, readFile: repoDeps.getFileContent || getFileContent, ref: baseBranch(site) });
     }
     const permalink = resolveNewContentUrl(site, 'landing-page', title);
     // Same sibling-derived contract as blog-outline/direct-answer below, for
@@ -578,7 +584,12 @@ export async function apply(site, draft) {
     path: resolved.filePath, content: resolved.body,
     contentFormat: resolved.contentFormat, actionType: draft.action_type,
   }];
-  for (const f of resolved.extraFiles || []) files.push({ ...f, actionType: draft.action_type });
+  for (const { merge, ...f } of resolved.extraFiles || []) {
+    // A shared file (the landing-page listing) is changed on top of what the batch branch already holds, so two approved pages in one batch both stay listed.
+    let content = f.content;
+    if (merge && batchInfo.exists) { const cur = await getFileContent(site, f.path, batchInfo.branchName).catch(() => null); const merged = cur ? merge(cur.content) : null; if (merged) content = merged; }
+    files.push({ ...f, content, actionType: draft.action_type });
+  }
 
   // blog-outline + filename-mode (App Router directory-per-post) is the
   // only combination with a manifest to update — see

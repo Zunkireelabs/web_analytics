@@ -46,6 +46,11 @@ export async function generate({ siteId, params }) {
     site = null;
   }
   const guidance = pageStructureGuidance(site, 'landing', { fallbackPageTypes: ['service', 'homepage'] });
+  // A "converted" static site (url_file_map.newContentTargets['landing-page'].mode = 'clone-sibling', MOBILISE): the page is one of the site's approved layouts
+  // (implementers/lib/converted-landing-page.js), so the model returns that layout's fields instead of the free-form shape below.
+  if (site?.url_file_map?.newContentTargets?.['landing-page']?.mode === 'clone-sibling') {
+    return generateConvertedLanding({ site, siteId, target, context, designCorrections });
+  }
   // Verified product knowledge (product sites only; '' for every website
   // tenant, whose prompt is unchanged). Gives the model the product's real
   // features / flow / pricing / proof to write from, so it has nothing to invent.
@@ -99,4 +104,46 @@ export async function generate({ siteId, params }) {
     groundingContext: [context, productFacts].filter(Boolean).join('\n\n'),
   };
   return { content, summary: `Landing page draft for "${target}"` };
+}
+
+
+// ---- converted-site landing pages --------------------------------------------------------------------------------------------------------------------------
+const CONVERTED_SYSTEM = 'You write a landing page for a B2B company website, in one of three fixed layouts. Pick the layout that fits the topic:\n'
+  + '- "offer": the topic is something the company DOES for clients (a service or programme). 3 to 5 sections; each has a heading (2-5 words), a one-sentence body, and 3 short bullets.\n'
+  + '- "guide": the topic is a problem or concept the reader needs explained. 3 to 5 sections, each a heading (2-5 words) and a body of 1-3 sentences; also 4 "tiles" (label of 1-3 words, text under 8 words) giving the topic at a glance (for an essay-style topic use labels like "The question", "Who feels it", "What to decide", "Talk to us"); also one "pullQuote" (one sentence under 25 words that states the tension of the topic).\n'
+  + '- "checklist": the topic is a list of checks, steps or questions. 4 to 8 sections, each a heading phrased as a short question or action and a one-sentence body.\n'
+  + 'Use ONLY what the topic and supporting data say. Never invent a statistic, client, award, price, date or claim about the company. Plain, direct sentences; no hype. '
+  + 'Also write: "eyebrow" (2-4 words, e.g. "Insights"), "headline" (the page title, under 8 words), "subheadline" (1-2 sentences), "sectionHeading" (guide/checklist: the heading above the sections), '
+  + '"faqItems" (3 question/answer pairs a buyer would ask about this topic), "metaTitle" (under 60 characters, without the company name) and "metaDescription" (under 155 characters). '
+  + 'Respond with ONLY a JSON object: {"layout","eyebrow","headline","subheadline","sectionHeading","sections":[{"heading","body","bullets"}],"tiles":[{"label","text"}],"pullQuote","faqItems":[{"question","answer"}],"metaTitle","metaDescription"}. '
+  + 'Omit "bullets" unless the layout is "offer"; omit "tiles" and "pullQuote" unless it is "guide".';
+
+const str = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
+/** Pure. The model's JSON as the fields the converted-site builder needs; anything it did not return stays empty so the draft is refused, never filled in. */
+export function normalizeConvertedLanding(p) {
+  const list = (a) => (Array.isArray(a) ? a : []);
+  return {
+    layout: ['offer', 'guide', 'checklist'].includes(p?.layout) ? p.layout : '',
+    eyebrow: str(p?.eyebrow), headline: str(p?.headline), subheadline: str(p?.subheadline), sectionHeading: str(p?.sectionHeading),
+    sections: list(p?.sections).map((s) => ({ heading: str(s?.heading), body: str(s?.body), ...(list(s?.bullets).length ? { bullets: list(s.bullets).map(str).filter(Boolean).slice(0, 4) } : {}) })).filter((s) => s.heading && s.body),
+    tiles: list(p?.tiles).map((x) => ({ label: str(x?.label), text: str(x?.text) })).filter((x) => x.label && x.text).slice(0, 4),
+    pullQuote: str(p?.pullQuote),
+    faqItems: list(p?.faqItems).map((x) => ({ question: str(x?.question), answer: str(x?.answer) })).filter((x) => x.question && x.answer).slice(0, 5),
+    metaTitle: str(p?.metaTitle), metaDescription: str(p?.metaDescription),
+  };
+}
+
+async function generateConvertedLanding({ site, siteId, target, context, designCorrections }) {
+  const productFacts = await loadProductFactsFor(site);
+  const user = `Topic: ${target}${context ? `\nSupporting data: ${context}` : ''}`
+    + (productFacts ? `\n\nVERIFIED PRODUCT FACTS — describe the product ONLY with these:\n${productFacts}` : '')
+    + (designCorrections ? `\n\n${designCorrections}` : '');
+  let parsed;
+  try {
+    parsed = await callLLMForJson(CONVERTED_SYSTEM, user, { task: 'content', maxTokens: 2200, generatorId: meta.id, siteId });
+  } catch (err) {
+    throw llmFailure(err, 'Landing page generation failed: model did not return valid JSON', { status: 400 });
+  }
+  const content = { target, ...normalizeConvertedLanding(parsed), groundingContext: [context, productFacts].filter(Boolean).join('\n\n') };
+  return { content, summary: `Landing page draft for "${target}" (${content.layout || 'no layout'})` };
 }

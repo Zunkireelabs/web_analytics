@@ -1658,7 +1658,7 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
     } catch { storedComponents = null; designTokens = null; }
   }
   const built = markdownNative ? { ok: true, values: { [MARKER_FIELD_BY_ACTION_TYPE[draft.action_type]]: markdownNative.rendered.value } } : buildMergeValues(draft.action_type, contentForBuild, mode, componentTemplatesForMerge, site.url_file_map?.siteRoot?.designProfile, {
-    suppressSchema, page, fileContent: file.content, pageHtml, storedComponents, designTokens,
+    suppressSchema, page, fileContent: file.content, pageHtml, storedComponents, designTokens, siteId: site.id,
     // A link target must resolve in this site's url_file_map; a site with no
     // page map at all is not judged on it (nothing to resolve against).
     resolveLinkTarget: hasLinkMap ? (url) => isPageMapped(site, url, 'internal-links') : null,

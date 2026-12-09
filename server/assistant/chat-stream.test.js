@@ -231,7 +231,8 @@ describe('data tools', () => {
       { agentId: 'technical-seo', createdAt: '2026-11-21T00:00:00Z', findings: [{ id: 'low1', priority: 'low', whyItMatters: 'minor' }, { id: 'hi1', priority: 'high', whyItMatters: 'major', evidence: { page: '/a' } }] },
       { agentId: 'opportunity', createdAt: '2026-11-22T00:00:00Z', findings: [{ id: 'med1', priority: 'medium', whyItMatters: 'mid' }] },
     ];
-    const client = await runTool('get_findings', { limit: 2 }, ctx, { getLatestFindings });
+    const now = () => Date.parse('2026-11-23T00:00:00Z');
+    const client = await runTool('get_findings', { limit: 2 }, ctx, { getLatestFindings, now });
     const data = JSON.parse(client.content);
     assert.deepEqual(data.findings.map((f) => f.id), ['hi1', 'med1']);
     assert.equal(data.asOf, '2026-11-21T00:00:00.000Z');
@@ -239,8 +240,17 @@ describe('data tools', () => {
     assert.ok(!client.content.includes('technical-seo'), 'a client never sees agent names');
     assert.deepEqual(client.cited.map((f) => f.id), ['hi1', 'med1']);
     assert.deepEqual(client.cited[0].evidence, { page: '/a' });
-    const admin = JSON.parse((await runTool('get_findings', {}, { ...ctx, role: 'platform_admin' }, { getLatestFindings })).content);
+    const admin = JSON.parse((await runTool('get_findings', {}, { ...ctx, role: 'platform_admin' }, { getLatestFindings, now })).content);
     assert.equal(admin.findings[0].agent, 'technical-seo');
+  });
+
+  test('findings: an analysis older than a week is left out and counted, never quoted as current', async () => {
+    const getLatestFindings = async () => [
+      { agentId: 'a', createdAt: '2026-11-01T00:00:00Z', findings: [{ id: 'old', priority: 'high', whyItMatters: 'stale' }] },
+      { agentId: 'b', createdAt: '2026-11-22T00:00:00Z', findings: [{ id: 'new', priority: 'low', whyItMatters: 'fresh' }] },
+    ];
+    const d = JSON.parse((await runTool('get_findings', {}, ctx, { getLatestFindings, now: () => Date.parse('2026-11-23T00:00:00Z') })).content);
+    assert.deepEqual(d.findings.map((f) => f.id), ['new']); assert.equal(d.olderAnalysesLeftOut, 1);
   });
 
   test('traffic: ends on the newest day with data (as the Overview does) and compares with the same-length window before', async () => {

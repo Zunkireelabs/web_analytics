@@ -290,3 +290,17 @@ describe('the topic step is AI work, so it only runs when the worker may (its wi
   test('outside the worker window the AI topic step is not attempted at all', async () => assert.equal(await run(false), 0));
   test('inside the worker window it runs', async () => assert.equal(await run(true), 1));
 });
+
+describe('landingPlanFor: a site that turns client topics into landing pages', async () => {
+  const { landingPlanFor } = await import('./keyword-schedule.js');
+  const site = (lp) => ({ url_file_map: { newContentTargets: { 'landing-page': lp } } });
+  const on = { mode: 'clone-sibling', topicsAsLandingPages: true };
+  test('a client-requested topic on such a site is planned as a landing page', () => assert.deepEqual(landingPlanFor(site(on), { source: 'user_request' }), { plan: 'landing' }));
+  test('a keyword the system found itself stays as it was', () => assert.deepEqual(landingPlanFor(site(on), { source: 'gsc' }), {}));
+  test('a site without the flag, or without a clone-sibling target, is unchanged', () => {
+    assert.deepEqual(landingPlanFor(site({ mode: 'clone-sibling' }), { source: 'user_request' }), {});
+    assert.deepEqual(landingPlanFor(site({ topicsAsLandingPages: true }), { source: 'user_request' }), {});
+    assert.deepEqual(landingPlanFor({}, { source: 'user_request' }), {});
+    assert.deepEqual(landingPlanFor(null, null), {});
+  });
+});
