@@ -133,16 +133,28 @@ describe('resolveTargetAndBody: a markdown blog post publishes its FAQ', () => {
 // One bug, five net-new-content branches. blog-outline and direct-answer were
 // fixed first; these are the three that were still resolving `layout` from
 // per-site config and so still writing a page out of its own template.
-describe('resolveTargetAndBody — a folder the site does not build is refused', () => {
-  for (const [type, dir] of [['landing-page', 'docs'], ['landing-page', 'docs/marketing'], ['direct-answer', 'src/content-drafts']]) {
-    test(`${type} configured into ${dir} is refused with the reason, nothing written`, async () => {
-      const site = { ...SITE, url_file_map: { ...SITE.url_file_map, newContentTargets: { [type]: { dir, extension: '.md' } } } };
-      const r = await resolveTargetAndBody(site, { action_type: type, content: { headline: 'Fleet Cleaning', title: 'Fleet Cleaning', sections: [] } }, repoDeps(REPO));
-      assert.equal(r.ok, false);
-      assert.equal(r.reason, 'no-file-mapping');
-      assert.match(r.error, /does not build/);
-    });
-  }
+describe('resolveTargetAndBody — a folder the site does not build', () => {
+  const draftOf = (type) => ({ action_type: type, content: { headline: 'Fleet Cleaning', title: 'Fleet Cleaning', sections: [] } });
+  const siteWith = (type, dir, pages) => ({ ...SITE, url_file_map: { ...SITE.url_file_map, pages, newContentTargets: { [type]: { dir, extension: '.md' } } } });
+  const REAL = { '/about/': { file: 'src/about.njk' }, '/services/': { file: 'src/services.njk' }, '/contact/': { file: 'src/contact.njk' }, '/x/': { file: 'src/areas/x.njk' } };
+
+  test('a landing page configured into docs/ goes where the site\'s own top-level pages live', async () => {
+    for (const dir of ['docs', 'docs/marketing']) {
+      const r = await resolveTargetAndBody(siteWith('landing-page', dir, REAL), draftOf('landing-page'), repoDeps(REPO));
+      assert.equal(r.ok, true);
+      assert.match(r.filePath, /^src\/fleet-cleaning\.njk$/);
+    }
+  });
+
+  test('a landing page with no built pages to learn from is refused with the reason, nothing written', async () => {
+    const r = await resolveTargetAndBody(siteWith('landing-page', 'docs', {}), draftOf('landing-page'), repoDeps(REPO));
+    assert.equal(r.ok, false); assert.equal(r.reason, 'no-file-mapping'); assert.match(r.error, /does not build/);
+  });
+
+  test('a direct answer configured into an unbuilt folder is refused with the reason', async () => {
+    const r = await resolveTargetAndBody(siteWith('direct-answer', 'src/content-drafts', REAL), draftOf('direct-answer'), repoDeps(REPO));
+    assert.equal(r.ok, false); assert.equal(r.reason, 'no-file-mapping'); assert.match(r.error, /does not build/);
+  });
 });
 
 describe('resolveTargetAndBody — layout comes from the repo, not from config', () => {

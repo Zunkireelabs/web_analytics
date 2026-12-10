@@ -15,6 +15,35 @@
 const PLACEHOLDER_DIRS = new Set(['docs', 'content-drafts', 'src/content-drafts', 'drafts', 'src/drafts']);
 export const isPlaceholderDir = (dir) => { const d = String(dir || '').replace(/^\.?\/+|\/+$/g, '').toLowerCase(); return PLACEHOLDER_DIRS.has(d) || d.startsWith('docs/'); }; // docs/<sub> too: Zennly's docs/marketing is no built folder either
 
+/**
+ * Where a NEW landing page goes when the site's configured folder is a placeholder (docs/ ...): the folder the site's own top-level pages live in, learned from url_file_map.pages.
+ * Template files only (.njk/.md/.html, never a blog, never a placeholder folder); the shallowest URLs; among their folders (3+ pages) the shallowest, so Chayce's src/*.njk beats
+ * its src/areas. The URL pattern keeps the prefix those pages share (Zennly: /businesses/{slug}). null when the site has no such pages (an Astro/React site): the caller refuses.
+ * @returns {null | { dir, extension, urlPattern }}
+ */
+export function deriveBuiltPageTarget(site) {
+  const pages = site?.url_file_map?.pages || {};
+  const rows = [];
+  for (const [url, e] of Object.entries(pages)) {
+    const file = e?.file; const path = pathOf(url);
+    if (!file || !path || path === '/' || !/\.(njk|md|html?)$/i.test(file) || /(^|\/)blog(\/|\.)/i.test(file)) continue;
+    const dir = file.split('/').slice(0, -1).join('/');
+    if (!dir || isPlaceholderDir(dir)) continue;
+    rows.push({ dir, ext: file.slice(file.lastIndexOf('.')), segs: path.split('/').filter(Boolean), slash: /\/$/.test(url) });
+  }
+  if (!rows.length) return null;
+  const minDepth = Math.min(...rows.map((r) => r.segs.length));
+  const top = rows.filter((r) => r.segs.length === minDepth);
+  const byDir = new Map(); for (const r of top) byDir.set(r.dir, (byDir.get(r.dir) || 0) + 1);
+  let dirs = [...byDir.entries()].filter(([, n]) => n >= 3); if (!dirs.length) dirs = [...byDir.entries()];
+  dirs.sort((a, b) => a[0].split('/').length - b[0].split('/').length || b[1] - a[1]);
+  const dir = dirs[0][0]; const inDir = top.filter((r) => r.dir === dir);
+  const count = (k) => { const m = new Map(); for (const r of inDir) m.set(k(r), (m.get(k(r)) || 0) + 1); return [...m.entries()].sort((a, b) => b[1] - a[1])[0][0]; };
+  const prefix = inDir[0].segs.slice(0, -1).join('/');
+  const slash = inDir.filter((r) => r.slash).length * 2 >= inDir.length;
+  return { dir, extension: count((r) => r.ext), urlPattern: `/${prefix ? `${prefix}/` : ''}{slug}${slash ? '/' : ''}` };
+}
+
 // What each compliance type is called in a URL when the site has none of its own.
 const SLUG = { 'cookie-policy': 'cookie-policy', 'privacy-policy': 'privacy-policy', 'terms-of-service': 'terms' };
 // A page URL that is some site's legal page. Used to find a sibling to copy the shape from.
