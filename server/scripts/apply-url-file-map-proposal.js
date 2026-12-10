@@ -26,7 +26,7 @@ import { merge3, stableStringify } from '../lib/json-merge3.js';
 // engine change to be DEPLOYED first, or those adapters would be configured but refuse every draft. They therefore refuse to run
 // without --engine-deployed.
 // Only sites 1, 8862, 8864, 8871, 8872 and 8874 are allowed (8871, Superrank, only for its own superrank-8871- proposals) (8872, Zennly, only for the zennly-8872-eleventy-source-map proposal: it re-points existing /businesses pages and patterns at their Eleventy source files); a proposal can never be applied to another site. 8874 (MOBILISE) is allowed ONLY for the one
-// two small settings prepared for it (mobilise-8874-section-order-off*, mobilise-8874-blog-target*), never for a page-map change: its existing pages are not touched.
+// small settings prepared for it (mobilise-8874-section-order-off*, mobilise-8874-blog-target*, mobilise-8874-landing-pages*), never for a page-map change: its existing pages are not touched.
 
 export const PROPOSAL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../docs/audits/2026-11-23-six-client-remediation/proposals');
 export const ALLOWED_SITES = new Set([1, 8862, 8864, 8871, 8872, 8874]);
@@ -61,7 +61,7 @@ export function checkGuards({ site, proposalName, engineDeployed }) {
   if (site === 8864 && !/^chayce-8864-/.test(proposalName)) return 'this proposal does not belong to site 8864';
   if (site === 8871 && !/^superrank-8871-/.test(proposalName)) return 'site 8871 (Superrank) accepts only its own superrank-8871- proposals';
   if (site === 8872 && !/^zennly-8872-eleventy-source-map/.test(proposalName)) return 'site 8872 (Zennly) accepts only the zennly-8872-eleventy-source-map proposal';
-  if (site === 8874 && !/^mobilise-8874-(section-order-off|blog-target|banned-words)/.test(proposalName)) return 'site 8874 accepts only the mobilise-8874-section-order-off and mobilise-8874-blog-target proposals (and mobilise-8874-banned-words, the client\'s banned words)';
+  if (site === 8874 && !/^mobilise-8874-(section-order-off|blog-target|banned-words|landing-pages)/.test(proposalName)) return 'site 8874 accepts only the mobilise-8874-section-order-off and mobilise-8874-blog-target proposals (and mobilise-8874-banned-words, the client\'s banned words, and mobilise-8874-landing-pages, its landing-page layouts)';
   return null;
 }
 

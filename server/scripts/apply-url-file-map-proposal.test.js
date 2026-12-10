@@ -280,3 +280,16 @@ describe('site 8871 (Superrank): only its own proposals', () => {
     assert.match(checkGuards({ site: 8871, proposalName: 'chayce-8864-proposed-map.json' }), /accepts only its own superrank-8871-/);
   });
 });
+
+describe('MOBILISE landing pages (clone-sibling): prepared change for the client\'s topics', () => {
+  test('is accepted for 8874 and changes only newContentTargets["landing-page"]', () => {
+    assert.equal(checkGuards({ site: 8874, proposalName: 'mobilise-8874-landing-pages-map.json', engineDeployed: true }), null);
+    const base = load('mobilise-8874-landing-pages-base.json'); const prop = load('mobilise-8874-landing-pages-map.json');
+    const { conflicts, merged } = planProposal(base, clone(base), prop);
+    assert.deepEqual(conflicts, []);
+    const lp = merged.newContentTargets['landing-page'];
+    assert.equal(lp.mode, 'clone-sibling'); assert.equal(lp.topicsAsLandingPages, true); assert.deepEqual(Object.keys(lp.layouts).sort(), ['checklist', 'guide', 'offer']);
+    assert.deepEqual(merged.newContentTargets['blog-outline'], base.newContentTargets['blog-outline']);
+    assert.deepEqual(merged.pages, base.pages);
+  });
+});

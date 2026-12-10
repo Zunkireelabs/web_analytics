@@ -181,7 +181,7 @@ export async function isDataReady(site, page, config, fetchFile = getFileContent
 // marker-splice into) gets byte-identical rendered HTML written into its
 // own data-array entry instead, using the site's own captured
 // componentTemplates for visual parity, not a second, divergent renderer.
-function scalarValuesFromDraft(actionType, content, componentTemplates, designProfile, page) {
+function scalarValuesFromDraft(actionType, content, componentTemplates, designProfile, page, siteId = null) {
   if (actionType === 'meta-title') {
     if (!content?.selectedTitle) {
       return { ok: false, error: 'No title has been selected for this draft yet — pick one of the title proposals first.' };
@@ -190,7 +190,7 @@ function scalarValuesFromDraft(actionType, content, componentTemplates, designPr
     if (content.metaDescription) values.metaDescription = content.metaDescription;
     return { ok: true, values };
   }
-  const result = buildMergeValues(actionType, content || {}, 'visible', componentTemplates, designProfile, { page });
+  const result = buildMergeValues(actionType, content || {}, 'visible', componentTemplates, designProfile, { page, siteId });
   // marker-merge.js's buildMergeValues can return an object-shaped value
   // ({block, line}) for a field with a front-matter LINE fallback (currently
   // just `canonical` — see LINE_HEAD_FALLBACK_KEY there) — that choice is
@@ -220,7 +220,7 @@ async function computeScalarFieldChange(site, draft, fetchFile, beforeRef, confi
   const page = draft.content?.page || draft.input?.page;
   const componentTemplates = site?.url_file_map?.siteRoot?.componentTemplates || {};
   const designProfile = site?.url_file_map?.siteRoot?.designProfile || null;
-  const valuesResult = scalarValuesFromDraft(draft.action_type, draft.content, componentTemplates, designProfile, page);
+  const valuesResult = scalarValuesFromDraft(draft.action_type, draft.content, componentTemplates, designProfile, page, site?.id);
   if (!valuesResult.ok) {
     return { ok: false, reason: 'draft-not-ready', error: valuesResult.error };
   }

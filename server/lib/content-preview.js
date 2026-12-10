@@ -4,6 +4,7 @@
 // colour, line height), with the site's own web fonts loaded and its brand colour on the buttons. Only the arrangement
 // (grids, gaps) is ours, and the copy is sample wording. Shown in a script-less sandboxed frame; nothing here runs.
 import { createHash } from 'node:crypto';
+import { renderedHtml } from './rendered-html.js';
 import { accentOf, normalizeHex, onColor } from '../report/brand.js';
 
 const ORIGIN_TTL = 6 * 3600 * 1000;
@@ -147,6 +148,33 @@ export async function previewsFor(site, catalog, deps = {}) {
 // A real DRAFT (not a sample option) drawn the same way: its own words, in the site's own look. Used by the side panel the client opens
 // from Drafted and History, so they see the page as it will read on their site. Returns null for a kind that is not a page of copy
 // (a meta title, a schema block): those are shown another way. Everything from the draft is escaped.
+/**
+ * The preview of a landing page for a "converted" static site (newContentTargets['landing-page'].mode = 'clone-sibling'): the WHOLE page as it will be built, not a card sketch.
+ * The site's own reference page for the draft's layout is fetched from its live domain (never run: scripts are dropped), its stylesheets, nav and footer are kept, and the draft's
+ * layout is rendered between them with the shared call-to-action. Returns null when the site or draft is not of that kind, or a short notice when the draft is not complete.
+ */
+export async function convertedLandingPreview(site, draft, { fetchImpl = globalThis.fetch } = {}) {
+  const cfg = site?.url_file_map?.newContentTargets?.['landing-page']; const c = draft?.content;
+  if (draft?.action_type !== 'landing-page' || cfg?.mode !== 'clone-sibling' || !c) return null;
+  const { landingContentProblem, renderLandingMain, LANDING_CTA_CSS } = await import('../implementers/lib/converted-landing-page.js');
+  const { originFor } = await import('../implementers/lib/converted-blog-resolve.js');
+  const notice = (m) => `<!doctype html><meta charset="utf-8"><body style="font:16px/1.5 system-ui;padding:32px;color:#444">${esc(m)}</body>`;
+  const problem = landingContentProblem(c); if (problem) return notice(`This draft is not complete yet: ${problem}.`);
+  // `previewOrigin`: where the reference pages can be read when they are not on the live domain yet (MOBILISE's Compare and location pages exist on its stage site only).
+  const origin = cfg.previewOrigin ? String(cfg.previewOrigin).replace(/\/+$/, '') : originFor(site); const refPath = cfg.layouts?.[c.layout]?.referencePage;
+  if (!origin || !refPath) return notice(`No reference page is set for the "${c.layout}" layout, so the page cannot be drawn.`);
+  const refUrl = `/${refPath.replace(/^src\//, '').replace(/index\.[a-z]+$/, '')}`;
+  const unread = notice(`The site's ${refUrl} page could not be read just now.`);
+  let html; try { const r = await fetchImpl(`${origin}${refUrl}`, { redirect: 'follow' }); if (!r.ok) return unread; html = await r.text(); } catch { return unread; }
+  const inner = (id) => { const i = html.indexOf(`<div id="${id}"`); if (i < 0) return ''; const j = html.indexOf('>', i) + 1; let d = 1; const re = /<div\b|<\/div>/g; re.lastIndex = j; let m; while ((m = re.exec(html))) { d += m[0][1] === '/' ? -1 : 1; if (!d) return html.slice(j, m.index); } return ''; };
+  const head = (/<head[^>]*>([\s\S]*?)<\/head>/i.exec(html) || [, ''])[1].replace(/<script\b[\s\S]*?<\/script>/gi, '').replace(/<base\b[^>]*>/gi, '');
+  const bodyAttrs = (/<body([^>]*)>/i.exec(html) || [, ''])[1].replace(/\son\w+="[^"]*"/gi, '');
+  const main = (/<main\b[^>]*>([\s\S]*?)<\/main>/i.exec(html) || [, ''])[1]; const mainTag = (/<main\b[^>]*>/i.exec(html) || ['<main>'])[0];
+  const keep = { where: (/<section class="where-sec"[\s\S]*?<\/section>/.exec(main) || [''])[0], facts: (/<section class="cmp-facts">[\s\S]*?<\/section>/.exec(main) || [''])[0] };
+  const base = '../'.repeat(refUrl.split('/').filter(Boolean).length);
+  return `<!doctype html><html lang="en"><head><base href="${esc(origin + refUrl)}">${head}${LANDING_CTA_CSS}</head><body${bodyAttrs}>${inner('navbar-placeholder')}${mainTag}${renderLandingMain(c, base, keep)}</main>${inner('footer-placeholder')}</body></html>`;
+}
+
 export function renderDraft(draft, k) {
   const c = draft?.content || {};
   const type = draft?.action_type;
@@ -179,11 +207,45 @@ export function renderDraft(draft, k) {
   return `<div class="pv">${body}</div>`;
 }
 
+/**
+ * Any other site: the draft's words inside the site's REAL page shell. A real page of the site (the page the draft is for, else the site's configured previewReferenceUrl) is fetched from the live domain,
+ * scripts are dropped, and everything between the header and the footer (its <main>, else the region between them) is replaced by the draft drawn in the site's measured look,
+ * so the site's own head, stylesheets, navigation and footer surround the text. Returns null when no shell can be found (a script-rendered page has none), and the caller falls back to the sketch.
+ */
+export async function siteShellPreview(site, draft, k, { fetchImpl = globalThis.fetch, render = null } = {}) {
+  const body = renderDraft(draft, k); const origin = originOf(site);
+  if (!body || !origin || draft?.action_type === 'meta-title') return null;
+  // The page the draft is for, else the site's configured `previewReferenceUrl` (an ordinary inner page of that client). Never the home page: it carries intro animations and hero blocks that are not a page shell.
+  const pg = draft?.input?.page || draft?.content?.page || site?.url_file_map?.siteRoot?.previewReferenceUrl; let url = null;
+  if (pg) { try { const u = new URL(String(pg), `${origin}/`); if (u.origin === origin && u.pathname !== '/') url = u.href; } catch { /* no shell */ } }
+  if (!url) return null;
+  let html; try { const r = await fetchImpl(url, { redirect: 'follow' }); if (r.ok) html = await r.text(); } catch { /* try the rendered page */ }
+  // A navigation or footer that a script builds is not in the plain page: read the page as a browser shows it instead.
+  const hasNav = (h) => /<(nav|header)\b[\s\S]*?<a\s/i.test(h || '') && /<footer\b[\s\S]*?(<a\s|\w{4})/i.test(h || '');
+  if (!hasNav(html)) { const r = await (render || renderedHtml)(url); if (r && hasNav(r)) html = r; }
+  if (!html) return null;
+  const clean = html.replace(/<script\b[\s\S]*?<\/script>/gi, '').replace(/<noscript\b[\s\S]*?<\/noscript>/gi, '').replace(/\son\w+="[^"]*"/gi, '');
+  const open = /<main\b[^>]*>/i.exec(clean); const close = clean.search(/<\/main>/i);
+  let before; let after;
+  if (open && close > open.index) { before = clean.slice(0, open.index + open[0].length); after = clean.slice(close); }
+  else {
+    const h = clean.search(/<\/header>/i); const f = clean.search(/<footer\b/i);
+    if (h < 0 || f < 0 || f < h) return null;
+    before = clean.slice(0, h + '</header>'.length); after = clean.slice(f);
+  }
+  const hasBase = /<base\b/i.test(before);
+  return `${hasBase ? '' : before.replace(/<head([^>]*)>/i, `<head$1><base href="${esc(url)}">`)}${hasBase ? before : ''}<style>${LAYOUT_CSS}</style>${body}${after}`;
+}
+
 // The full document for a draft, in the site's own design (its stylesheets, fonts and colours), or null when there is nothing to draw.
 export async function draftPreviewFor(site, draft, deps = {}) {
+  const converted = await convertedLandingPreview(site, draft, { fetchImpl: deps.fetchImpl || globalThis.fetch });
+  if (converted) return converted;
   const kit = designKitFor(site);
   const html = renderDraft(draft, kit);
   if (!html) return null;
+  const shell = await siteShellPreview(site, draft, kit, { fetchImpl: deps.fetchImpl || globalThis.fetch, render: deps.render });
+  if (shell) return shell;
   const { origin, hrefs } = await getSiteStylesheets(site, deps.fetchImpl);
   const head = `<!doctype html><meta charset="utf-8">${origin ? `<base href="${esc(origin)}/">` : ''}${hrefs.slice(0, 4).map((h) => `<link rel="stylesheet" href="${esc(h)}">`).join('')}<style>${LAYOUT_CSS}</style>`;
   return head + html;

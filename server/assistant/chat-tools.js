@@ -11,6 +11,8 @@ import { PLATFORM_GUIDE } from '../agents/lib/platform-guide.js';
 
 const MAX_RESULT_CHARS = 6000;
 const day = (offset, from = new Date()) => { const d = new Date(from); d.setUTCDate(d.getUTCDate() + offset); return d.toISOString().slice(0, 10); };
+// An analysis older than this is not shown as current: the chat answers from fresh results only and says how many it left out.
+const FRESH_DAYS = 7;
 const clampDays = (v, dflt = 28) => Math.min(90, Math.max(1, Math.round(Number(v) || dflt)));
 
 // name -> { description, parameters, label (shown while it runs), capability? }
@@ -53,7 +55,7 @@ const TOOLS = {
   get_findings: {
     label: 'Reading the latest analysis…',
     description: 'The most important issues and opportunities from the latest stored analysis of the site (SEO, AI visibility, content, technical), most important first, with how old the analysis is.',
-    parameters: { type: 'object', properties: { limit: { type: 'integer', description: 'How many, 1-15. Default 8.' } } },
+    parameters: { type: 'object', properties: { limit: { type: 'integer', description: 'How many, 1-15. Default 5.' } } },
   },
   get_traffic: {
     label: 'Looking at your search data…',
@@ -79,8 +81,11 @@ export const toolLabel = (name) => TOOLS[name]?.label || 'Looking that up…';
 // a platform admin also gets the agent id, since for them that vocabulary is useful. `cited` keeps each finding's real evidence
 // object (not the shortened text the model sees) for the "Generate draft" cards under the answer.
 async function findingsTool(ctx, args, deps) {
-  const limit = Math.min(15, Math.max(1, Math.round(Number(args.limit) || 8)));
-  const runs = await (deps.getLatestFindings || getLatestFindings)(ctx.siteId, RECOMMENDATION_AGENT_IDS);
+  const limit = Math.min(15, Math.max(1, Math.round(Number(args.limit) || 5)));
+  const allRuns = await (deps.getLatestFindings || getLatestFindings)(ctx.siteId, RECOMMENDATION_AGENT_IDS);
+  const cutoff = (deps.now ? deps.now() : Date.now()) - FRESH_DAYS * 86_400_000;
+  const runs = allRuns.filter((r) => !(new Date(r.createdAt).getTime() < cutoff));
+  const olderAnalysesLeftOut = allRuns.length - runs.length;
   const all = runs.flatMap((r) => (r.findings || []).map((f) => ({ ...f, agentId: r.agentId })))
     .sort((a, b) => (PRIORITY_RANK[a.priority] ?? 1) - (PRIORITY_RANK[b.priority] ?? 1));
   const times = runs.map((r) => new Date(r.createdAt).getTime()).filter(Number.isFinite);
@@ -88,7 +93,7 @@ async function findingsTool(ctx, args, deps) {
   return {
     data: {
       asOf: times.length ? new Date(Math.min(...times)).toISOString() : null,
-      totalFindings: all.length,
+      totalFindings: all.length, olderAnalysesLeftOut,
       findings: top.map((f) => ({
         id: f.id, priority: f.priority, whyItMatters: f.whyItMatters,
         suggestedFix: f.recommendedAction?.label || null,

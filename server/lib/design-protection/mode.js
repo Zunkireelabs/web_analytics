@@ -12,4 +12,10 @@ export const designRepairAttempts = (env = process.env) => Math.max(0, Math.min(
 //   - the site shows no such component                            -> the standard one, styled from this site's measured tokens (standard-component.js)
 //   - no reliable tokens to style it from                         -> stop and say so (a look is never invented)
 // Off (default): today's fallbacks (the site's design-profile projections) remain for the kinds that have them. Turning it on changes which drafts can ship: the owner's call.
-export const designNativeStrict = (env = process.env) => ['on', '1', 'true'].includes(String(env.DESIGN_NATIVE_STRICT || '').toLowerCase());
+// DESIGN_NATIVE_STRICT_SITES="8864,8862" turns it on for those sites only (the rollout path: clients whose design data is good first). A call that does not say which site it is for
+// (no siteId) only ever sees the all-sites switch, so a caller that has not been given the site can never turn strict on for a site not on the list.
+export const designNativeStrict = (env = process.env, siteId = null) => {
+  if (['on', '1', 'true'].includes(String(env.DESIGN_NATIVE_STRICT || '').toLowerCase())) return true;
+  const only = String(env.DESIGN_NATIVE_STRICT_SITES || '').split(',').map((s) => s.trim()).filter(Boolean);
+  return siteId != null && only.includes(String(siteId));
+};

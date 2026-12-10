@@ -636,7 +636,7 @@ export function resolveNewContentTargetConfig(site, actionType) {
   return {
     dir: target.dir, extension: target.extension, filename: target.filename || null,
     // "clone-sibling": a converted static site whose pages are made by copying a real post (lib/converted-blog-resolve.js). Absent for every other site.
-    ...(target.mode === 'clone-sibling' ? { mode: 'clone-sibling', referencePage: target.referencePage || null, headDir: target.headDir || null, listingPage: target.listingPage || null } : {}),
+    ...(target.mode === 'clone-sibling' ? { mode: 'clone-sibling', referencePage: target.referencePage || null, headDir: target.headDir || null, listingPage: target.listingPage || null, urlPattern: target.urlPattern || null, layouts: target.layouts || null } : {}),
   };
 }
 

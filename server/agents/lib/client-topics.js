@@ -188,6 +188,52 @@ export async function cleanupStageBlogs(siteId, site, subjects, { query = null, 
   } catch (err) { console.error(`[client-topics] site ${siteId} stage cleanup skipped: ${err.message}`); return null; }
 }
 
+/** Pure. Does this site turn its client's topics into landing pages (clone-sibling landing target with topicsAsLandingPages)? Then blogs stop for it. */
+export function topicsAsLandingFor(site) {
+  const lp = site?.url_file_map?.newContentTargets?.['landing-page'];
+  return lp?.mode === 'clone-sibling' && lp?.topicsAsLandingPages === true;
+}
+
+/**
+ * For a site whose client topics are landing pages: every blog still headed our way is stopped (open recommendations dismissed, drafts abandoned, never deleted), and each
+ * client-requested topic that was waiting as a BLOG goes back to the queue, where the schedule now creates a landing page for it. This is how the blog drafts already written
+ * for the client's topics are "converted": the topic carries on as a landing page, the blog draft is set aside. Reversible by design (dismissed / abandoned).
+ */
+export async function retireBlogsForLanding(siteId, { query = null, deps = {} } = {}) {
+  const q = query || await db();
+  const abandon = deps.markDraftAbandoned || (await import('../../store/drafts.js')).markDraftAbandoned;
+  const reason = 'This client\'s topics are landing pages now, not blogs. Bring it back from the dashboard if it was wanted.';
+  const out = { blogRecsDismissed: 0, blogDraftsAbandoned: 0, topicsRequeued: 0 };
+  const { rows: recs } = await q(`SELECT id FROM recommendations WHERE site_id = $1 AND recommendation_type = 'blog-outline' AND status = 'open'`, [siteId]);
+  for (const r of recs) { await q(`UPDATE recommendations SET status = 'dismissed', updated_at = now() WHERE id = $1 AND site_id = $2`, [r.id, siteId]); out.blogRecsDismissed++; }
+  // Every client-requested topic that is approved but sits behind a BLOG recommendation (open, drafted or already merged to stage) or behind nothing yet goes back to the queue,
+  // where the schedule creates a landing page for it. A topic that already has a landing-page recommendation is not touched, so this is safe to run every day. A gap the
+  // system found itself is never touched.
+  const { rowCount } = await q(`UPDATE keyword_gaps SET status = 'pending_review', recommendation_id = NULL, schedule_batch = NULL, scheduled_for = NULL, ship_mode = NULL, target_page = NULL
+    WHERE site_id = $1 AND source = 'user_request' AND status = 'accepted'
+      AND (recommendation_id IS NULL OR recommendation_id IN (SELECT id FROM recommendations WHERE site_id = $1 AND recommendation_type = 'blog-outline'))`, [siteId]);
+  out.topicsRequeued = rowCount || 0;
+  const { rows: drafts } = await q(`SELECT id FROM drafts WHERE site_id = $1 AND action_type = 'blog-outline' AND status = 'draft'`, [siteId]);
+  for (const d of drafts) if (await abandon(siteId, d.id, reason, null)) out.blogDraftsAbandoned++;
+  return out;
+}
+
+/**
+ * Once a landing page has been merged to stage (the client has seen what it asked for), opens ONE pull request into the stage branch that removes every blog the system wrote
+ * (everything on stage that is not on the default branch), through the same removal planner as the topic cleanup. A person merges it. Nothing happens before a landing page is merged.
+ */
+export async function cleanupStageBlogsForLanding(siteId, site, { query = null, deps = {} } = {}) {
+  try {
+    const q = query || await db();
+    const { rows } = await q(`SELECT 1 FROM drafts WHERE site_id = $1 AND action_type = 'landing-page' AND status = 'implemented' LIMIT 1`, [siteId]);
+    if (!rows.length) return { opened: false, reason: 'no-landing-page-merged-yet' };
+    const open = deps.openTopicCleanupPr || (await import('../../implementers/lib/blog-topic-cleanup.js')).openTopicCleanupPr;
+    const everyBlogGoes = async (_subjects, titles) => new Map(titles.map((t) => [t, false]));
+    const r = await open(site, { subjects: [], judge: everyBlogGoes, deps: deps.cleanupDeps || {} });
+    return { opened: r.opened, reason: r.reason || null, prUrl: r.prUrl || null };
+  } catch (err) { console.error(`[client-topics] site ${siteId} stage blog removal skipped: ${err.message}`); return null; }
+}
+
 /** Pure. Is this site held to its documents' subjects? Only when its own blog config opts in. */
 export function topicsOnlyFor(site) {
   return site?.url_file_map?.newContentTargets?.['blog-outline']?.topicsOnly === true;
@@ -195,10 +241,17 @@ export function topicsOnlyFor(site) {
 
 /** The daily step. A site that has not opted in, or whose documents list no subjects, returns { enforced: false }: nothing is queued or set aside. */
 export async function enforceClientTopicsForSite(siteId, { site = null, query = null, ask = null, deps = {} } = {}) {
-  if (!topicsOnlyFor(site)) return { enforced: false, reason: 'not-topics-only' };
+  const asLanding = topicsAsLandingFor(site);
+  if (!topicsOnlyFor(site) && !asLanding) return { enforced: false, reason: 'not-topics-only' };
   const synced = await syncDocumentTopics(siteId, { query, ask: ask?.read, deps });
   const subjects = await currentSubjects(siteId, { query });
   if (!subjects.length) return { enforced: false, ...synced };
+  if (asLanding) {
+    // Landing-page topics: no blog judge is involved. Every blog stops, the topics carry on as landing pages, and the stage blogs are removed in one PR once a landing page is merged.
+    const retired = await retireBlogsForLanding(siteId, { query, deps });
+    const cleanup = await cleanupStageBlogsForLanding(siteId, site, { query, deps });
+    return { enforced: true, asLanding: true, subjects: subjects.length, ...synced, ...retired, ...(cleanup ? { cleanup } : {}) };
+  }
   const held = await holdOffTopicBlogs(siteId, subjects, { query, deps, ask: ask?.judge });
   const cleanup = await cleanupStageBlogs(siteId, site, subjects, { query, deps, ask: ask?.judge });
   return { enforced: true, subjects: subjects.length, ...synced, ...held, ...(cleanup ? { cleanup } : {}) };

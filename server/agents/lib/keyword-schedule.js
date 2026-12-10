@@ -208,6 +208,15 @@ export async function assignBlogSlots(siteId, site, { now = new Date() } = {}) {
 }
 
 /**
+ * A site that turns its client's topics into landing pages (newContentTargets['landing-page'] is a clone-sibling target with topicsAsLandingPages: true, MOBILISE)
+ * gets a landing-page recommendation for every client-requested topic instead of a blog. Every other gap and every other site gets {}: unchanged.
+ */
+export function landingPlanFor(site, gap) {
+  const lp = site?.url_file_map?.newContentTargets?.['landing-page'];
+  return gap?.source === 'user_request' && lp?.mode === 'clone-sibling' && lp?.topicsAsLandingPages === true ? { plan: 'landing' } : {};
+}
+
+/**
  * One project, one day. Always books blog days; on a ship day also queues this cycle's keywords. Never drafts or opens a PR
  * itself: it creates the Action Center items, and the daily shipping run does the rest on the day each one is due.
  */
@@ -248,7 +257,7 @@ export async function runKeywordScheduleForSite(siteId, site, { now = new Date()
   const queueOne = async (g, cycle) => {
     try {
       const updated = await updateKeywordGapStatus(siteId, g.id, 'approved');
-      const r = await create(siteId, { ...g, ...(updated || {}), _scheduled: true }, { deferDraft: true });
+      const r = await create(siteId, { ...g, ...(updated || {}), _scheduled: true }, { deferDraft: true, ...landingPlanFor(s, g) });
       if (!r?.recommendationId) {
         // Not shippable by the schedule (a landing page, a comparison, a designed page): back to the queue for a person.
         await updateKeywordGapStatus(siteId, g.id, 'pending_review'); out.deferred++;
