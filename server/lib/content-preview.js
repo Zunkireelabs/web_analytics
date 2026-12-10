@@ -164,7 +164,8 @@ export async function convertedLandingPreview(site, draft, { fetchImpl = globalT
   const origin = cfg.previewOrigin ? String(cfg.previewOrigin).replace(/\/+$/, '') : originFor(site); const refPath = cfg.layouts?.[c.layout]?.referencePage;
   if (!origin || !refPath) return notice(`No reference page is set for the "${c.layout}" layout, so the page cannot be drawn.`);
   const refUrl = `/${refPath.replace(/^src\//, '').replace(/index\.[a-z]+$/, '')}`;
-  let html; try { const r = await fetchImpl(`${origin}${refUrl}`, { redirect: 'follow' }); if (!r.ok) throw new Error(`HTTP ${r.status}`); html = await r.text(); } catch (e) { return notice(`The site's ${refUrl} page could not be read just now (${e.message}).`); }
+  const unread = notice(`The site's ${refUrl} page could not be read just now.`);
+  let html; try { const r = await fetchImpl(`${origin}${refUrl}`, { redirect: 'follow' }); if (!r.ok) return unread; html = await r.text(); } catch { return unread; }
   const inner = (id) => { const i = html.indexOf(`<div id="${id}"`); if (i < 0) return ''; const j = html.indexOf('>', i) + 1; let d = 1; const re = /<div\b|<\/div>/g; re.lastIndex = j; let m; while ((m = re.exec(html))) { d += m[0][1] === '/' ? -1 : 1; if (!d) return html.slice(j, m.index); } return ''; };
   const head = (/<head[^>]*>([\s\S]*?)<\/head>/i.exec(html) || [, ''])[1].replace(/<script\b[\s\S]*?<\/script>/gi, '').replace(/<base\b[^>]*>/gi, '');
   const bodyAttrs = (/<body([^>]*)>/i.exec(html) || [, ''])[1].replace(/\son\w+="[^"]*"/gi, '');
