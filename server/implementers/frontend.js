@@ -3,6 +3,14 @@ import { resolveConvertedLandingPage } from './lib/converted-landing-resolve.js'
 import { resolveFile, resolveNewContentTarget, resolveNewContentTargetConfig, resolveNewContentUrl, resolveNewContentLayout, resolveTranslationTarget, resolveMissingPageTarget, slugifyTitle } from './lib/url-file-map.js';
 import { deriveNewContentContract, deriveContractFromSourceFile, missingRequiredKeys, findBetterBlogDirectory } from './lib/newcontent-contract.js';
 import { deriveLegalTarget, isPlaceholderDir } from './lib/legal-target.js';
+
+// A new page configured to land in a folder nothing builds (docs/, content-drafts/) is a file in the repo and a 404 on the site while the draft shows as done
+// (Chayce PR 85, 2026-12-09: four landing pages in docs/). Refuse it with the reason instead; the legal pages learn a real folder instead (deriveLegalTarget).
+function unbuiltTargetRefusal(site, type) {
+  const cfg = resolveNewContentTargetConfig(site, type);
+  if (cfg.mode === 'clone-sibling' || !isPlaceholderDir(cfg.dir)) return null;
+  return { ok: false, reason: 'no-file-mapping', error: `url_file_map.newContentTargets["${type}"] points at "${cfg.dir}", a folder the site does not build, so the page would be a 404. Nothing was written. Point it at a folder the site builds (for example src/) and apply again.` };
+}
 import { getFileContent, getRepoTree } from '../github/client.js';
 import { loadSiteStyleRules, normalizeContent, styleViolations } from '../generators/lib/site-style-rules.js';
 import { pushDraftBranch, openPrForBranch, getOrInitBatchBranch, resolveBatchBranch, baseBranch, batchBranchConflictError } from './lib/github-ops.js';
@@ -113,6 +121,7 @@ export async function resolveTargetAndBody(site, draft, repoDeps = {}) {
   if (actionType === 'landing-page') {
     const title = content.metaTitle || content.headline || content.target;
     const filePath = resolveNewContentTarget(site, 'landing-page', title);
+    const unbuilt = unbuiltTargetRefusal(site, 'landing-page'); if (unbuilt) return unbuilt;
     if (!filePath) {
       return { ok: false, reason: 'no-file-mapping', error: 'No url_file_map.newContentTargets["landing-page"] configured — add e.g. {"dir":"src/pages","extension":".njk"} via `npm run connect-repo` before this can be applied.' };
     }
@@ -258,6 +267,7 @@ export async function resolveTargetAndBody(site, draft, repoDeps = {}) {
   if (actionType === 'direct-answer') {
     const title = content.title || content.heading || content.query;
     const filePath = resolveNewContentTarget(site, 'direct-answer', title);
+    const unbuilt = unbuiltTargetRefusal(site, 'direct-answer'); if (unbuilt) return unbuilt;
     if (!filePath) {
       return { ok: false, reason: 'no-file-mapping', error: 'No url_file_map.newContentTargets["direct-answer"] configured — add e.g. {"dir":"src/answers","extension":".md"} via `npm run connect-repo` before this can be applied.' };
     }

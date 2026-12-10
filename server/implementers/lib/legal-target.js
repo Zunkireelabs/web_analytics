@@ -13,7 +13,7 @@
 
 // Directories nothing builds into the website. A new page configured to land here is a placeholder, not a decision.
 const PLACEHOLDER_DIRS = new Set(['docs', 'content-drafts', 'src/content-drafts', 'drafts', 'src/drafts']);
-export const isPlaceholderDir = (dir) => PLACEHOLDER_DIRS.has(String(dir || '').replace(/^\.?\/+|\/+$/g, '').toLowerCase());
+export const isPlaceholderDir = (dir) => { const d = String(dir || '').replace(/^\.?\/+|\/+$/g, '').toLowerCase(); return PLACEHOLDER_DIRS.has(d) || d.startsWith('docs/'); }; // docs/<sub> too: Zennly's docs/marketing is no built folder either
 
 // What each compliance type is called in a URL when the site has none of its own.
 const SLUG = { 'cookie-policy': 'cookie-policy', 'privacy-policy': 'privacy-policy', 'terms-of-service': 'terms' };

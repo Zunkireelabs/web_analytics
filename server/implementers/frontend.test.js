@@ -133,6 +133,18 @@ describe('resolveTargetAndBody: a markdown blog post publishes its FAQ', () => {
 // One bug, five net-new-content branches. blog-outline and direct-answer were
 // fixed first; these are the three that were still resolving `layout` from
 // per-site config and so still writing a page out of its own template.
+describe('resolveTargetAndBody — a folder the site does not build is refused', () => {
+  for (const [type, dir] of [['landing-page', 'docs'], ['landing-page', 'docs/marketing'], ['direct-answer', 'src/content-drafts']]) {
+    test(`${type} configured into ${dir} is refused with the reason, nothing written`, async () => {
+      const site = { ...SITE, url_file_map: { ...SITE.url_file_map, newContentTargets: { [type]: { dir, extension: '.md' } } } };
+      const r = await resolveTargetAndBody(site, { action_type: type, content: { headline: 'Fleet Cleaning', title: 'Fleet Cleaning', sections: [] } }, repoDeps(REPO));
+      assert.equal(r.ok, false);
+      assert.equal(r.reason, 'no-file-mapping');
+      assert.match(r.error, /does not build/);
+    });
+  }
+});
+
 describe('resolveTargetAndBody — layout comes from the repo, not from config', () => {
   test('landing-page declares no layout when the target directory\'s pages declare none', async () => {
     const draft = { action_type: 'landing-page', content: { headline: 'AI Consulting', sections: [] } };
