@@ -97,3 +97,40 @@ export async function layoutSlotsContent(site, pageContent, pageFilePath, { fetc
   }
   return null;
 }
+
+/**
+ * Pure. The front-matter keys a layout prints inside <title>: `{{ seoTitle or title | safe }}` -> ['seoTitle', 'title']. Dotted names (site.name), filters and
+ * template comments are ignored. null when the layout has no <title> (it may be in a parent layout).
+ */
+export function layoutTitleKeys(layoutSource) {
+  const src = String(layoutSource || '').replace(/{#[\s\S]*?#}|<!--[\s\S]*?-->/g, ' ');
+  const t = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(src);
+  if (!t) return null;
+  const keys = [];
+  for (const m of t[1].matchAll(/\{\{-?\s*([\s\S]*?)\s*-?\}\}/g)) {
+    for (const part of m[1].split('|')[0].split(/\s+or\s+|\|\|/)) { const k = part.trim(); if (/^[A-Za-z_]\w*$/.test(k) && !keys.includes(k)) keys.push(k); }
+  }
+  return keys;
+}
+
+/**
+ * The keys the page's layout chain prints in <title> (layoutTitleKeys), following each layout's own `layout:` up to 4 levels (blog-post.njk -> base.njk).
+ * Never throws: a layout that cannot be read is null, nothing proven.
+ */
+export async function layoutTitleKeysFor(site, pageContent, pageFilePath, { fetchFile = getFileContent, ref = defaultBranchName(site) } = {}) {
+  let content = pageContent; let from = pageFilePath;
+  for (let depth = 0; depth < 4; depth++) {
+    const layout = frontMatterLayout(content);
+    if (!layout) return null;
+    let file = null; let at = null;
+    for (const path of layoutCandidatePaths(from, layout)) {
+      try { file = await fetchFile(site, path, ref); } catch { file = null; }
+      if (file?.content != null) { at = path; break; }
+    }
+    if (file?.content == null) return null;
+    const keys = layoutTitleKeys(file.content);
+    if (keys) return keys;
+    content = file.content; from = at;
+  }
+  return null;
+}

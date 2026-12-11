@@ -20,6 +20,7 @@ import { getSiteById, getTopPagePerQuery } from '../../store/read.js';
 import { createRecommendationGates } from './recommendation-gates.js';
 import { callLLMForJson } from '../../llm.js';
 import { PACED_GENERATORS } from './ship-pacing.js';
+import { topicsAsLandingFor } from './client-topics.js';
 import { claimForItem } from './work-claims.js';
 import { loadTenantContext } from '../../lib/tenant-context.js';
 import { resolveBusinessContext, describeCompany, groundingTerms } from '../../lib/business-profile.js';
@@ -570,6 +571,11 @@ async function buildClusterContext(siteId, gap) {
 //                     blog-outline on params.topic alone, so it can't split a
 //                     topic into two rows, and blog-outline.js destructures
 //                     only { topic, context }.
+/** Pure. On a landing-page site a person's or client's topic with no plan of its own becomes a landing page; anything else keeps the plan it came with. */
+export function planOnLandingSite(site, gap, plan) {
+  return !plan && gap?.source === 'user_request' && topicsAsLandingFor(site) ? 'landing' : plan;
+}
+export const LANDING_SITE_BLOG_HOLD = 'This site turns its client\'s topics into landing pages and writes no blogs. A keyword found by the system waits for the owner to decide whether it becomes a landing page.';
 export async function createActionCenterRecommendationForGap(siteId, gap, { deferDraft = false, clientRequested = false, plan = null } = {}) {
   // Classification and the existing-page check both run once, on first
   // approval — in parallel, since neither depends on the other's result —
@@ -626,9 +632,15 @@ export async function createActionCenterRecommendationForGap(siteId, gap, { defe
   const gapLocalNote = gapSite ? localSeoNote(gapSite) : null;
   if (gapLocalNote) gap = { ...gap, local_seo_note: gapLocalNote };
 
+  // A site whose client topics are landing pages (MOBILISE) writes no blogs: every keyword path comes through here, so this is the one place it is decided.
+  // A person's or the client's own topic becomes a landing page. A keyword the system found itself is HELD, not turned into a landing page: whether those
+  // become landing pages too is the owner's call, not ours (SRANK-49).
+  const asLanding = topicsAsLandingFor(gapSite);
+  plan = planOnLandingSite(gapSite, gap, plan);
   const eligibility = plan === 'landing' ? requestedLandingEligibility(gap)
     : clientRequested ? requestedBlogEligibility(gap) : gapDraftEligibility(gap);
   if (!eligibility) return { eligible: false };
+  if (asLanding && eligibility.generatorId === 'blog-outline') return { eligible: false, held: LANDING_SITE_BLOG_HOLD };
 
   const relatedQueries = await getRelatedQueriesForTopic(siteId, gap.topic);
   const evidence = relatedQueries.length
@@ -893,6 +905,7 @@ export function seoDraftEligibility(site, insight, resolved = null) {
 // keyword blog goes through: the new-content gate, the topic claim, the evidence gate, the blog day's ceiling and the normal unattended shipping. It used to be a bare draft with
 // no recommendation row, which nothing ever shipped. Idempotent: the same prompt twice reuses the open row. Never throws; a refusal is returned with its reason.
 export async function queuePromptBlogRecommendation(siteId, site, prompt) {
+  if (topicsAsLandingFor(site)) return { ok: false, error: `held: ${LANDING_SITE_BLOG_HOLD}` };
   const params = { topic: prompt.prompt_text, context: `A buyer-style prompt people ask AI engines, where this company is not named (source: ${prompt.source}).` };
   const findingId = `ai-visibility:prompt:${prompt.id}`;
   const page = recommendationPageKey({ generatorId: 'blog-outline', params });

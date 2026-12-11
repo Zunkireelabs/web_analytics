@@ -169,3 +169,60 @@ webTest('a request that came with screenshots may also use Read, and nothing els
 });
 
 
+
+webTest('SRANK-49: a web request GRANTS WebSearch and WebFetch (made available is not permitted in -p mode), and Read is never granted', () => {
+  const allowed = (a) => (a.includes('--allowedTools') ? a[a.indexOf('--allowedTools') + 1] : null);
+  assertWeb.equal(allowed(buildArgsWeb({ systemFile: 's', webSearch: true })), 'WebSearch,WebFetch');
+  assertWeb.equal(allowed(buildArgsWeb({ systemFile: 's', webSearch: true, hasImages: true })), 'WebSearch,WebFetch');
+  assertWeb.equal(allowed(buildArgsWeb({ systemFile: 's', hasImages: true })), null);
+  assertWeb.equal(allowed(buildArgsWeb({ systemFile: 's' })), null);
+});
+
+webTest('SRANK-49: an answer written after a tool was refused is a failure, never delivered as researched', () => {
+  const out = parseClaudeOutputWeb({ stdout: JSON.stringify({ is_error: false, result: '["https://example.org/from-memory"]', permission_denials: [{ tool_name: 'WebSearch', tool_use_id: 't1', tool_input: {} }, { tool_name: 'WebSearch' }] }) });
+  assertWeb.equal(out.ok, false);
+  assertWeb.equal(out.kind, 'tool-denied');
+  assertWeb.equal(out.retryable, false);
+  assertWeb.match(out.error, /WebSearch/);
+  assertWeb.equal(parseClaudeOutputWeb({ stdout: JSON.stringify({ is_error: false, result: 'ok', permission_denials: [] }) }).ok, true);
+});
+
+import { resultFileName } from '../../tools/claude-code-worker/lib.mjs';
+test('a kept answer is named from the request id, generator and site only, and cannot escape the folder', () => {
+  assert.equal(resultFileName({ id: 12, generatorId: 'meta-title', siteId: 1 }), '12-meta-title-site1.txt');
+  assert.equal(resultFileName({ id: '../../x', generatorId: 'a/b', siteId: null }), 'x-ab-sitex.txt');
+});
+
+import { nextSession, MAX_PER_SESSION } from '../../tools/claude-code-worker/lib.mjs';
+describe('one client at a time: a client\'s quick fixes share a session, then it is cleared', () => {
+  const mk = (generatorId, siteId) => ({ generatorId, siteId });
+  let n = 0; const id = () => `s${++n}`;
+  test('the same client\'s quick fixes resume one session, and it is cleared after the third', () => {
+    const a = nextSession(null, mk('meta-title', 1), id);
+    assert.deepEqual(a.session, { id: 's1', resume: false });
+    const b = nextSession(a.lane, mk('faq', 1), id);
+    assert.deepEqual(b.session, { id: 's1', resume: true }); assert.equal(b.clear, null);
+    const c = nextSession(b.lane, mk('internal-links', 1), id);
+    assert.equal(c.session.resume, true); assert.equal(c.clear, 's1'); assert.equal(MAX_PER_SESSION, 3);
+    const d = nextSession(c.lane, mk('meta-title', 1), id);
+    assert.equal(d.session.resume, false, 'a fourth starts a fresh session'); assert.notEqual(d.session.id, 's1');
+  });
+  test('a different client never shares the session: the old one is cleared first', () => {
+    const a = nextSession(null, mk('meta-title', 1), id);
+    const b = nextSession(a.lane, mk('meta-title', 2), id);
+    assert.equal(b.session.resume, false); assert.notEqual(b.session.id, a.session.id); assert.equal(b.clear, a.session.id);
+  });
+  test('a long job (blog, landing page) gets no saved session and clears the open one', () => {
+    const a = nextSession(null, mk('faq', 1), id);
+    const b = nextSession(a.lane, mk('blog-outline', 1), id);
+    assert.equal(b.session, null); assert.equal(b.lane, null); assert.equal(b.clear, a.session.id);
+    assert.equal(nextSession(null, mk('meta-title', null), id).session, null, 'no site, no shared session');
+  });
+  test('a session id is passed to Claude Code; without one nothing is saved', () => {
+    const f = { systemFile: 'x' };
+    const resumed = buildClaudeArgs({ ...f, session: { id: 'abc', resume: true } });
+    assert.ok(resumed.includes('--resume') && resumed.includes('abc') && !resumed.includes('--no-session-persistence'));
+    assert.ok(buildClaudeArgs({ ...f, session: { id: 'abc', resume: false } }).includes('--session-id'));
+    assert.ok(buildClaudeArgs(f).includes('--no-session-persistence'));
+  });
+});

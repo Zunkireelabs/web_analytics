@@ -2,10 +2,11 @@
 // The Claude Code worker. Runs on a laptop; connects OUT to the SuperRank server, takes AI writing requests, writes the text with Claude Code and sends it back.
 // It never sees a repository, GitHub or the database: a prompt in, text out. The server does everything else. See README.md.
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
-import { tmpdir, hostname, homedir, userInfo } from 'node:os';
+import { writeFileSync, rmSync, mkdirSync, readdirSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { hostname, homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
-import { buildClaudeArgs, modelForRequest, parseClaudeOutput, workerIdFrom, backoffMs, logLine, decideClaimFailure, deliverWithRetry } from './lib.mjs';
+import { buildClaudeArgs, modelForRequest, parseClaudeOutput, workerIdFrom, backoffMs, resultFileName, nextSession, logLine, decideClaimFailure, deliverWithRetry } from './lib.mjs';
 
 const env = process.env;
 const SERVER = String(env.SUPERRANK_URL || '').replace(/\/+$/, '');
@@ -17,6 +18,11 @@ const CLAUDE_BIN = env.CLAUDE_BIN || 'claude';
 const USE_DEFAULT_PROFILE = env.WORKER_CLAUDE_CONFIG_DIR === 'default';
 const CONFIG_DIR = USE_DEFAULT_PROFILE ? null : (env.WORKER_CLAUDE_CONFIG_DIR || join(homedir(), '.superrank-worker', 'claude'));
 const MODEL = env.WORKER_MODEL || null;
+// ONE folder the worker always works in (never a new one per request), and one folder where every answer is kept. They are separate on purpose: a request that came with
+// screenshots may Read inside the work folder, and must not be able to see another client's finished answer.
+const WORK_DIR = env.WORKER_WORK_DIR || join(homedir(), '.superrank-worker', 'work');
+const RESULTS_DIR = env.WORKER_RESULTS_DIR || join(homedir(), '.superrank-worker', 'results');
+mkdirSync(WORK_DIR, { recursive: true }); mkdirSync(RESULTS_DIR, { recursive: true });
 const WORKER_ID = env.WORKER_ID || workerIdFrom(hostname(), userInfo().username);
 const VERSION = '1';
 
@@ -49,37 +55,51 @@ async function api(path, body, { timeoutMs = 40_000, method = 'POST' } = {}) {
   return json;
 }
 
+/** Deletes a finished session's saved conversation from the worker's own Claude Code profile. */
+function clearSession(sessionId) {
+  if (!sessionId) return;
+  const projects = join(CONFIG_DIR || join(homedir(), '.claude'), 'projects');
+  try { for (const d of readdirSync(projects)) rmSync(join(projects, d, `${sessionId}.jsonl`), { force: true }); } catch { /* nothing saved */ }
+}
+
 /** Runs Claude Code on one request: system prompt in a file, user prompt on stdin, answer from its JSON output. */
-function runClaude({ system, user, model = MODEL, webSearch = false, images = [] }) {
-  const dir = mkdtempSync(join(tmpdir(), 'srw-'));   // an empty directory: nothing to read, nothing to leak
-  const systemFile = join(dir, 'system.txt');
+function runClaude({ id, session = null, system, user, model = MODEL, webSearch = false, images = [] }) {
+  const dir = WORK_DIR;
+  const scratch = [];   // this request's own input files: removed when it ends (the work folder itself and the saved answers are never removed)
+  const systemFile = join(dir, `system-${id}.txt`); scratch.push(systemFile);
   writeFileSync(systemFile, system);
   // Screenshots sent with the request are saved next to nothing else, and the prompt names them so Claude Code reads each one before answering.
   const imageNames = (Array.isArray(images) ? images : []).slice(0, 4).map((b64, i) => {
-    const name = `image-${i + 1}.jpg`;
-    writeFileSync(join(dir, name), Buffer.from(String(b64), 'base64'));
+    const name = `image-${id}-${i + 1}.jpg`;
+    writeFileSync(join(dir, name), Buffer.from(String(b64), 'base64')); scratch.push(join(dir, name));
     return name;
   });
   if (imageNames.length) user = `${user}\n\nScreenshot file${imageNames.length > 1 ? 's' : ''} for this task (in the current folder): ${imageNames.join(', ')}. Open and look at each one with the Read tool before you answer.`;
   if (CONFIG_DIR) mkdirSync(CONFIG_DIR, { recursive: true });
+  const cleanup = () => { for (const f of scratch) rmSync(f, { force: true }); };
   return new Promise((resolve) => {
-    const child = spawn(CLAUDE_BIN, buildClaudeArgs({ systemFile, model, webSearch, hasImages: imageNames.length > 0 }), { cwd: dir, env: CONFIG_DIR ? { ...env, CLAUDE_CONFIG_DIR: CONFIG_DIR } : (({ CLAUDE_CONFIG_DIR: _drop, ...rest }) => rest)(env), stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(CLAUDE_BIN, buildClaudeArgs({ systemFile, model, webSearch, hasImages: imageNames.length > 0, session }), { cwd: dir, env: CONFIG_DIR ? { ...env, CLAUDE_CONFIG_DIR: CONFIG_DIR } : (({ CLAUDE_CONFIG_DIR: _drop, ...rest }) => rest)(env), stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = ''; let stderr = ''; let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, TIMEOUT_MS);
     child.stdout.on('data', (d) => { stdout += d; }); child.stderr.on('data', (d) => { stderr += d; });
-    child.on('error', (e) => { clearTimeout(timer); rmSync(dir, { recursive: true, force: true }); resolve(parseClaudeOutput({ stderr: `spawn failed: ${e.message}`, code: 1 })); });
-    child.on('close', (code, signal) => { clearTimeout(timer); rmSync(dir, { recursive: true, force: true }); resolve(parseClaudeOutput({ stdout, stderr, code, signal, timedOut })); });
+    child.on('error', (e) => { clearTimeout(timer); cleanup(); resolve(parseClaudeOutput({ stderr: `spawn failed: ${e.message}`, code: 1 })); });
+    child.on('close', (code, signal) => { clearTimeout(timer); cleanup(); resolve(parseClaudeOutput({ stdout, stderr, code, signal, timedOut })); });
     child.stdin.end(user);
   });
 }
 
-async function handle(req) {
+async function handle(req, lane) {
   const started = Date.now();
   say({ type: 'claimed', id: req.id, generatorId: req.generatorId, siteId: req.siteId });
   stats.active++; held.add(req.id);
+  const plan = nextSession(lane.state, req, randomUUID);
+  lane.state = plan.lane;
+  let ok = false;
   try {
-    const out = await runClaude({ system: req.system, user: req.user, model: modelForRequest(req, { model: MODEL, lightModel: env.WORKER_LIGHT_MODEL === undefined ? 'haiku' : env.WORKER_LIGHT_MODEL, lightGenerators: env.WORKER_LIGHT_GENERATORS ? env.WORKER_LIGHT_GENERATORS.split(',').map((x) => x.trim()).filter(Boolean) : undefined }), webSearch: req.options?.webSearch === true, images: req.options?.images });
+    const out = await runClaude({ id: req.id, session: plan.session, system: req.system, user: req.user, model: modelForRequest(req, { model: MODEL, lightModel: env.WORKER_LIGHT_MODEL === undefined ? 'haiku' : env.WORKER_LIGHT_MODEL, lightGenerators: env.WORKER_LIGHT_GENERATORS ? env.WORKER_LIGHT_GENERATORS.split(',').map((x) => x.trim()).filter(Boolean) : undefined }), webSearch: req.options?.webSearch === true, images: req.options?.images });
+    ok = out.ok;
     if (out.ok) {
+      try { writeFileSync(join(RESULTS_DIR, resultFileName(req)), out.text); } catch (e) { say({ type: 'server-error', error: `could not keep a copy of #${req.id}: ${e.message}`, ms: 0 }); }
       // The answer is already paid for: hand it over even if the server is restarting right now (see deliverWithRetry).
       const sent = await deliverWithRetry(() => api(`/requests/${req.id}/complete`, { text: out.text, usage: out.usage }), { onRetry: ({ error, attempt, ms }) => say({ type: 'server-error', error: `could not hand over #${req.id}: ${error.message} (attempt ${attempt}, keeping the answer)`, ms }) });
       if (!sent.ok) throw sent.error;
@@ -95,17 +115,24 @@ async function handle(req) {
     }
   } catch (e) {
     say({ type: 'failed', id: req.id, error: `could not report the result: ${e.message}`, retryable: true });
-  } finally { stats.active--; held.delete(req.id); }
+  } finally {
+    stats.active--; held.delete(req.id);
+    // A failed call may have left a half-written session: drop it. Otherwise it is cleared when its client's fixes are done (or it hit its limit).
+    if (plan.session && !ok) { clearSession(plan.session.id); lane.state = null; }
+    else if (plan.clear) clearSession(plan.clear);
+  }
 }
 
 async function lane() {
   let attempt = 0; let firstNotFoundAt = null;
+  const lane = { state: null };   // this lane's open session: one client's quick fixes, see nextSession
   while (!stopping) {
     if (Date.now() < restUntil) { await sleep(Math.min(5000, restUntil - Date.now())); continue; }
     try {
-      const { requests } = await api('/claim', { limit: 1, waitMs: 20_000, info: { host: hostname(), version: VERSION } }, { timeoutMs: 45_000 });
+      const { requests } = await api('/claim', { limit: 1, waitMs: 20_000, preferSite: lane.state?.siteId, info: { host: hostname(), version: VERSION } }, { timeoutMs: 45_000 });
       attempt = 0; serverFailures = 0; firstNotFoundAt = null;
-      for (const r of requests) await handle(r);
+      for (const r of requests) await handle(r, lane);
+      if (!requests.length && lane.state) { clearSession(lane.state.sessionId); lane.state = null; }   // nothing left for this client: clear its session
     } catch (e) {
       if (e.status === 404) firstNotFoundAt ??= Date.now(); else firstNotFoundAt = null;
       const d = decideClaimFailure({ status: e.status, firstNotFoundAt });

@@ -61,3 +61,13 @@ describe('loadProductFactsFor — tenant safety', () => {
     assert.equal(text, '');
   });
 });
+
+describe('SRANK-49: a landing page writer sees the facts its positioning check uses', () => {
+  const getKnowledge = async () => [{ name: 'Home Sorting', category: 'Relocation Services', kind: 'capability' }];
+  test('a website site gets its verified facts when asked for a landing page', async () => {
+    assert.match(await loadProductFactsFor({ id: 8864, property_type: 'website' }, { getKnowledge, includeWebsites: true }), /Home Sorting/);
+  });
+  test('without that, a website prompt stays exactly as before', async () => {
+    assert.equal(await loadProductFactsFor({ id: 8864, property_type: 'website' }, { getKnowledge }), '');
+  });
+});

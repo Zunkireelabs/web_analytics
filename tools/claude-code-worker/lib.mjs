@@ -8,20 +8,24 @@
  *   --disable-slash-commands / --strict-mcp-config   no skills, no connectors
  * The system prompt goes in a file (it can be tens of kilobytes) and the user prompt on stdin.
  */
-export function buildClaudeArgs({ systemFile, model = null, webSearch = false, hasImages = false }) {
+export function buildClaudeArgs({ systemFile, model = null, webSearch = false, hasImages = false, session = null }) {
   const args = [
     '-p', '--output-format', 'json',
     // Text only, EXCEPT a request that asked for web research (finding official sources for a post): that one may search and read pages, and nothing else. Shell, files
     // and every other tool stay off. The server verifies every URL it gets back (lib/verified-sources.js), so a wrong page found here still never ships.
-    // A request that came with screenshots may also use Read, so Claude Code can look at them. It runs inside the request's own empty folder holding only those images, and a read
+    // A request that came with screenshots may also use Read, so Claude Code can look at them. It runs inside the worker's one work folder (only request inputs live there, saved answers are kept elsewhere), and a read
     // outside that folder is not permitted in this non-interactive mode.
     '--tools', [webSearch ? 'WebSearch,WebFetch' : '', hasImages ? 'Read' : ''].filter(Boolean).join(','),
-    '--no-session-persistence',
+    // A session is kept on disk ONLY while one client's quick fixes share it (see nextSession); every other request is a clean, unsaved session.
+    ...(session ? [session.resume ? '--resume' : '--session-id', session.id] : ['--no-session-persistence']),
     '--setting-sources', '',
     '--disable-slash-commands',
     '--strict-mcp-config',
     '--system-prompt-file', systemFile,
   ];
+  // --tools only makes a tool available; in -p mode an ungranted tool is refused and the model answers from memory. Grant the web tools by name.
+  // Never Read: granting it lets the writer read any file on the laptop, while the default rule already permits a Read inside the request's own folder.
+  if (webSearch) args.push('--allowedTools', 'WebSearch,WebFetch');
   if (model) args.push('--model', model);
   return args;
 }
@@ -88,6 +92,12 @@ export function parseClaudeOutput({ stdout = '', stderr = '', code = 0, signal =
   if (timedOut) return { ok: false, error: 'claude took too long and was stopped', retryable: true, cooldownMs: 0, kind: 'timeout' };
   let j = null;
   try { j = JSON.parse(String(stdout).trim()); } catch { /* not JSON: handled below */ }
+  // A refused tool means the answer was written without what it asked for (a "researched" source list from memory): never deliver it as done.
+  const denied = Array.isArray(j?.permission_denials) ? j.permission_denials : [];
+  if (denied.length) {
+    const names = [...new Set(denied.map((d) => d?.tool_name).filter(Boolean))].join(', ') || 'a tool';
+    return { ok: false, error: `claude was refused ${names}, so the answer was not written with it`, retryable: false, cooldownMs: 0, kind: 'tool-denied' };
+  }
   if (j && j.is_error !== true && typeof j.result === 'string') {
     const text = j.result.trim();
     if (!text) return { ok: false, error: 'claude returned an empty answer', retryable: true, cooldownMs: 0, kind: 'empty' };
@@ -162,4 +172,25 @@ export function logLine(event, d = new Date()) {
     case 'stop': return `${at}  stopping${event.held ? `, giving back ${event.held} unfinished` : ''}`;
     default: return `${at}  ${JSON.stringify(event)}`;
   }
+}
+
+/** The file name a finished answer is kept under: request id, generator and site, nothing taken from the answer or the page. */
+export function resultFileName(req) {
+  const part = (v) => String(v ?? 'x').replace(/[^a-z0-9-]/gi, '').slice(0, 40) || 'x';
+  return `${part(req?.id)}-${part(req?.generatorId)}-site${part(req?.siteId)}.txt`;
+}
+
+// ONE CLIENT AT A TIME. A client's quick fixes (meta title, FAQ, internal links) share one Claude Code session, up to MAX_PER_SESSION; then the session is cleared and the next
+// client starts a new one. A long job (a blog draft, a landing page) always gets a session of its own, cleared as soon as it ends. A session is never shared across clients.
+export const SMALL_FIXES = ['meta-title', 'faq', 'internal-links'];
+export const MAX_PER_SESSION = 3;
+/** Pure. `lane` is { siteId, sessionId, count } or null. Returns { session: {id, resume} | null, lane: next state, clear: a session id to delete or null }. */
+export function nextSession(lane, req, newId) {
+  const small = SMALL_FIXES.includes(req?.generatorId) && req?.siteId != null;
+  const reuse = small && lane && lane.siteId === req.siteId && lane.count < MAX_PER_SESSION;
+  if (reuse) return { session: { id: lane.sessionId, resume: true }, lane: { ...lane, count: lane.count + 1 }, clear: lane.count + 1 >= MAX_PER_SESSION ? lane.sessionId : null };
+  const clear = lane?.sessionId || null;
+  if (!small) return { session: null, lane: null, clear };
+  const id = newId();
+  return { session: { id, resume: false }, lane: { siteId: req.siteId, sessionId: id, count: 1 }, clear };
 }

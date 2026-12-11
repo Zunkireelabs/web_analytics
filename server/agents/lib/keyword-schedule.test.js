@@ -130,7 +130,7 @@ describe('what may ship', () => {
     assert.equal(shapeForKeyword({ generatorId: 'blog-outline' }), 'new_blog');
     assert.equal(shapeForKeyword({ generatorId: 'expand-content' }), 'existing_page');
     assert.equal(shapeForKeyword({ generatorId: 'faq' }), 'faq');
-    assert.equal(shapeForKeyword({ generatorId: 'landing-page' }), null);
+    assert.equal(shapeForKeyword({ generatorId: 'landing-page' }), 'landing'); // SRANK-49: a scheduled client topic on a landing-page site
     assert.equal(shapeForKeyword({ generatorId: 'blog-outline', requiresFutureInfrastructure: true }), null);
   });
 });
@@ -302,5 +302,30 @@ describe('landingPlanFor: a site that turns client topics into landing pages', a
     assert.deepEqual(landingPlanFor(site({ topicsAsLandingPages: true }), { source: 'user_request' }), {});
     assert.deepEqual(landingPlanFor({}, { source: 'user_request' }), {});
     assert.deepEqual(landingPlanFor(null, null), {});
+  });
+});
+
+describe('SRANK-49: a landing-page site writes no blogs, and only its client topics become landing pages', async () => {
+  const { assignBlogSlots } = await import('./keyword-schedule.js');
+  const { planOnLandingSite, queuePromptBlogRecommendation } = await import('./analyst-seo-mapping.js');
+  const LANDING = { url_file_map: { newContentTargets: { 'landing-page': { mode: 'clone-sibling', topicsAsLandingPages: true } } } };
+  const PLAIN = { url_file_map: { newContentTargets: { 'landing-page': { dir: 'src/pages' } } } };
+  test('no blog days are booked on a landing-page site (returns before touching the database)', async () => {
+    assert.deepEqual(await assignBlogSlots(8874, LANDING), { booked: 0 });
+  });
+  test('an AI-visibility prompt does not become a blog on a landing-page site (returns before touching the database)', async () => {
+    const r = await queuePromptBlogRecommendation(8874, LANDING, { id: 1, prompt_text: 'best cloud partner', source: 'probe' });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /^held:/);
+  });
+  test("a client's topic becomes a landing page; a system-found keyword is NOT assumed to (owner's call)", () => {
+    assert.equal(planOnLandingSite(LANDING, { source: 'user_request' }, null), 'landing');
+    assert.equal(planOnLandingSite(LANDING, { source: 'gsc' }, null), null);
+    assert.equal(planOnLandingSite(LANDING, { source: 'trend_radar' }, null), null);
+  });
+  test('a plan a person already chose is kept, and other sites are untouched', () => {
+    assert.equal(planOnLandingSite(LANDING, { source: 'user_request' }, 'blog'), 'blog');
+    assert.equal(planOnLandingSite(PLAIN, { source: 'user_request' }, null), null);
+    assert.equal(planOnLandingSite(null, { source: 'user_request' }, null), null);
   });
 });

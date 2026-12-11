@@ -45,8 +45,10 @@ describe('the worker\'s side', () => {
     const got = await S.claimRequests('w1', 99);
     assert.deepEqual(got, [{ id: 3, siteId: 8862, generatorId: 'faq', system: 'S', user: 'U', options: { maxTokens: 9 } }]);
     assert.match(issued[0].sql, /FOR UPDATE SKIP LOCKED/);
-    assert.match(issued[0].sql, /status = 'pending' AND expires_at > now\(\) ORDER BY id/);
-    assert.deepEqual(issued[0].params, ['w1', 5]);
+    assert.match(issued[0].sql, /status = 'pending' AND expires_at > now\(\) ORDER BY \(generator_id = ANY\(\$3::text\[\]\)\) DESC, \(site_id = \$4::int\) DESC NULLS LAST, id/);
+    assert.deepEqual(issued[0].params, ['w1', 5, ['meta-title', 'faq', 'internal-links'], null]);
+    await S.claimRequests('w1', 1, 8862);   // a client the worker already has a session for goes first
+    assert.deepEqual(issued[1].params, ['w1', 1, ['meta-title', 'faq', 'internal-links'], 8862]);
   });
   test('only the worker holding the claim can answer, and a too-long or non-text answer is refused', async () => {
     respond = () => ({ rows: [], rowCount: 1 });

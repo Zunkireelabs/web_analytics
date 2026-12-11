@@ -57,3 +57,28 @@ describe('repairDraftForGate', () => {
     assert.equal(await repairDraftForGate({ content: draft(), issues: [issue('duplicate-paragraph')], env: { GATE_REPAIR: 'off' }, callLLM: async () => ({ title: 'x' }) }), null);
   });
 });
+
+describe('SRANK-49: a landing page with a positioning mismatch is repaired, never added fields it did not have', () => {
+  const landing = () => ({ headline: 'Storage for seniors', subheadline: 'We store it all', cta: 'Book storage', sections: [{ heading: 'A', body: 'b' }], target: { slug: 'x' } });
+  test('headline, subheadline and CTA may be rewritten on a landing page; other fields are kept', () => {
+    const next = mergeRepair(landing(), { headline: 'Packing & Removals for seniors', cta: 'Book Packing & Removals', target: { slug: 'evil' } });
+    assert.equal(next.headline, 'Packing & Removals for seniors');
+    assert.equal(next.cta, 'Book Packing & Removals');
+    assert.deepEqual(next.target, { slug: 'x' }, 'not a repairable field');
+  });
+  test('a blog draft never gains a CTA or headline from a repair', () => {
+    assert.equal(mergeRepair(draft(), { cta: 'Buy now', headline: 'H' }), null);
+  });
+  test('repairDraftForGate sends the positioning fix to the model and returns only a changed draft', async () => {
+    let sent = '';
+    const callLLM = async (_s, user) => { sent = user; return { cta: 'Book Packing & Removals' }; };
+    const out = await repairDraftForGate({ content: landing(), issues: [issue('positioning-mismatch', { correction: 'Describe only these verified offerings (Packing & Removals)' })], generatorId: 'landing-page', siteId: 8864, callLLM, env: {} });
+    assert.deepEqual(out.repaired, ['positioning-mismatch']);
+    assert.equal(out.content.cta, 'Book Packing & Removals');
+    assert.match(sent, /fix: Describe only these verified offerings/);
+  });
+  test('a failing model leaves nothing repaired (the caller refuses as before)', async () => {
+    const out = await repairDraftForGate({ content: landing(), issues: [issue('positioning-mismatch')], generatorId: 'landing-page', siteId: 8864, callLLM: async () => { throw new Error('down'); }, env: {} });
+    assert.equal(out, null);
+  });
+});

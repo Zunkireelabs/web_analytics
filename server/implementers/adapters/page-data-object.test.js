@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeChange, slugOfTarget, withRelatedSlugs, templateImportPath, __testables } from './page-data-object.js';
+import { computeChange, hasManagedLinksSection, withoutManagedLinksSection, slugOfTarget, withRelatedSlugs, templateImportPath, __testables } from './page-data-object.js';
 
 const { findPageDataObjectRange, findExportedItemsArray, readDataFileConfig, targetFilePath } = __testables;
 
@@ -383,6 +383,34 @@ describe('page-data-object: internal links', () => {
     assert.equal(buildRelatedGuidesBody([{ targetUrl: '/a', anchorText: 'A [x]' }], '').body, '- [A x](/a)', 'brackets in an anchor cannot break the link');
   });
 
+  describe('the bare "Related guides" list an earlier run wrote (our own markers) is removed, nothing else', () => {
+    const LIST = `    {
+      "heading": "Sources",
+      "body": "- [Ministry portal](https://noc.moest.gov.np)"
+    }`;
+    const WITH_LIST = POST_FIXTURE.replace(LIST, `    /* SEOAI:INTERNALLINKS:START */
+      { heading: "Related guides", body: "- [study abroad](/study-abroad)", },
+      /* SEOAI:INTERNALLINKS:END */
+${LIST}`);
+    test('own-cards template: a removal change that keeps every hand-written section and still parses', async () => {
+      assert.equal(hasManagedLinksSection(WITH_LIST), true);
+      assert.equal(hasManagedLinksSection(POST_FIXTURE), false);
+      const r = await computeChange(SITE, draft(SUGG), fetcher(WITH_LIST), 'main');
+      assert.equal(r.ok, true);
+      assert.equal(r.newContent, withoutManagedLinksSection(WITH_LIST));
+      assert.doesNotMatch(r.newContent, /SEOAI:INTERNALLINKS|Related guides/);
+      assert.match(r.newContent, /"heading": "What is the NOC\?"/);
+      assert.match(r.newContent, /"heading": "Sources"/);
+      assert.match(r.newContent, /"faqItems"/);
+      assert.doesNotThrow(() => new Function(r.newContent.replace(/^import .*$/m, '').replace('export default function', 'function').replace(/return <GeneratedBlogPost \{\.\.\.post\} \/>;/, 'return post;')));
+      assert.equal((await computeChange(SITE, draft(SUGG), fetcher(r.newContent), 'main')).reason, 'already-linked', 'once removed, nothing is left to do');
+    });
+    test('a hand-written "Related guides" section (no markers) is never touched', () => {
+      const hand = POST_FIXTURE.replace(LIST, `    { "heading": "Related guides", "body": "- [x](/x)" },\n${LIST}`);
+      assert.equal(withoutManagedLinksSection(hand), hand);
+    });
+  });
+
   test('never writes a bulleted "Related guides" list: the template draws its own related-article cards, so the answer is "already linked"', async () => {
     const r = await computeChange(SITE, draft(SUGG), fetcher(POST_FIXTURE), 'main');
     assert.equal(r.ok, false);
@@ -397,6 +425,8 @@ describe('page-data-object: internal links', () => {
     const WITH_SLUG = POST_FIXTURE.replace('"title": "NOC for Study Abroad",', '"title": "NOC for Study Abroad",\n  "slug": "how-to-get-your-noc",');
     const TEMPLATE = 'export interface P { relatedSlugs?: string[] | null }';
     const byPath = (page, tpl) => async (site, path) => (path === 'src/components/GeneratedBlogPost.tsx' ? (tpl == null ? null : { content: tpl }) : { content: page, sha: 'x' });
+    // Admizz maps every post through one pattern; a target counts only when its own file is a post of the same template (SRANK-49).
+    const POSTS = { patterns: [{ match: '^/([a-z0-9-]+)$', file: 'src/app/$1/page.tsx' }] };
     const LINKS = [{ targetUrl: 'https://admizzeducation.com/5-benefits-of-studying-in-uae', anchorText: 'UAE' }, { targetUrl: '/study-in-australia', anchorText: 'Australia' }, { targetUrl: 'https://other.example/x', anchorText: 'elsewhere' }];
 
     test('slugOfTarget: a same-site single-segment link is a slug; other sites, nested paths and junk are not', () => {
@@ -414,21 +444,21 @@ describe('page-data-object: internal links', () => {
     });
 
     test('a template that takes relatedSlugs gets the slugs (same-site targets only), written once, and no list', async () => {
-      const r = await computeChange({ ...SITE, website_domain: 'admizzeducation.com' }, draft(LINKS), byPath(WITH_SLUG, TEMPLATE), 'main');
+      const r = await computeChange({ ...SITE, url_file_map: { ...SITE.url_file_map, ...POSTS }, website_domain: 'admizzeducation.com' }, draft(LINKS), byPath(WITH_SLUG, TEMPLATE), 'main');
       assert.equal(r.ok, true, r.error);
       assert.match(r.newContent, /"relatedSlugs": \["5-benefits-of-studying-in-uae", "study-in-australia"\],/);
       assert.ok(!/Related guides|SEOAI:INTERNALLINKS/.test(r.newContent), 'never a list or a marker block');
-      const again = await computeChange({ ...SITE, website_domain: 'admizzeducation.com' }, draft(LINKS), byPath(r.newContent, TEMPLATE), 'main');
+      const again = await computeChange({ ...SITE, url_file_map: { ...SITE.url_file_map, ...POSTS }, website_domain: 'admizzeducation.com' }, draft(LINKS), byPath(r.newContent, TEMPLATE), 'main');
       assert.equal(again.reason, 'already-linked', 'idempotent: the same links are not added twice');
     });
 
     test('new slugs are merged into an existing relatedSlugs, and a template without the prop (or none found) refuses', async () => {
-      const first = await computeChange({ ...SITE, website_domain: 'admizzeducation.com' }, draft([LINKS[0]]), byPath(WITH_SLUG, TEMPLATE), 'main');
-      const second = await computeChange({ ...SITE, website_domain: 'admizzeducation.com' }, draft([LINKS[1]]), byPath(first.newContent, TEMPLATE), 'main');
+      const first = await computeChange({ ...SITE, url_file_map: { ...SITE.url_file_map, ...POSTS }, website_domain: 'admizzeducation.com' }, draft([LINKS[0]]), byPath(WITH_SLUG, TEMPLATE), 'main');
+      const second = await computeChange({ ...SITE, url_file_map: { ...SITE.url_file_map, ...POSTS }, website_domain: 'admizzeducation.com' }, draft([LINKS[1]]), byPath(first.newContent, TEMPLATE), 'main');
       assert.match(second.newContent, /"relatedSlugs": \["5-benefits-of-studying-in-uae", "study-in-australia"\]/);
       assert.equal((second.newContent.match(/relatedSlugs/g) || []).length, 1);
-      assert.equal((await computeChange({ ...SITE, website_domain: 'admizzeducation.com' }, draft(LINKS), byPath(WITH_SLUG, 'export const x = 1;'), 'main')).reason, 'already-linked');
-      assert.equal((await computeChange({ ...SITE, website_domain: 'admizzeducation.com' }, draft(LINKS), byPath(WITH_SLUG, null), 'main')).reason, 'already-linked');
+      assert.equal((await computeChange({ ...SITE, url_file_map: { ...SITE.url_file_map, ...POSTS }, website_domain: 'admizzeducation.com' }, draft(LINKS), byPath(WITH_SLUG, 'export const x = 1;'), 'main')).reason, 'already-linked');
+      assert.equal((await computeChange({ ...SITE, url_file_map: { ...SITE.url_file_map, ...POSTS }, website_domain: 'admizzeducation.com' }, draft(LINKS), byPath(WITH_SLUG, null), 'main')).reason, 'already-linked');
     });
   });
 
@@ -560,5 +590,36 @@ export default function P() { return <NepalVariantTemplate data={nepalData} />; 
     assert.equal(typeof canHandleExpandContent, 'function');
     assert.ok(addEmptyArrayField('const o = {\n  a: 1\n};', { start: 10, end: 19 }, 'extraSections').includes('a: 1,\n    extraSections: [],'));
     assert.deepEqual(expandSectionRange('xx', { start: 0, end: 2 }), { start: 0, end: 2 });
+  });
+});
+
+describe('SRANK-49: one answer for "can this data-object page carry links", before drafting and at apply', async () => {
+  const { dataObjectLinksVerdict, realPostSlugs } = await import('./page-data-object.js');
+  const FILE = 'src/app/how-to-get-your-noc/page.tsx';
+  const tplFetch = (tpl) => async (_s, path) => (path === 'src/components/GeneratedBlogPost.tsx' ? (tpl == null ? null : { content: tpl }) : null);
+  test("Admizz's real GeneratedBlogPost (computes related posts, takes no relatedSlugs) draws its own cards: nothing to draft", async () => {
+    const real = 'function relatedPosts(currentSlug: string, categories) {}\nconst related = relatedPosts(slug, categories || []);';
+    assert.equal(await dataObjectLinksVerdict(SITE, FILE, POST_FIXTURE, tplFetch(real), 'main'), 'own-cards');
+  });
+  test('a template taking relatedSlugs accepts them', async () => {
+    assert.equal(await dataObjectLinksVerdict(SITE, FILE, POST_FIXTURE, tplFetch('relatedSlugs?: string[]'), 'main'), 'accepts');
+  });
+  test('an unreadable template proves nothing (unknown), so the gate never drops on a network error; the apply step still refuses', async () => {
+    assert.equal(await dataObjectLinksVerdict(SITE, FILE, POST_FIXTURE, async () => { throw new Error('502'); }, 'main'), 'unknown');
+    assert.equal((await computeChange(SITE, draft(SUGG), async (_s, p) => (p === FILE ? { content: POST_FIXTURE, sha: 'x' } : null), 'main')).reason, 'already-linked');
+  });
+  test('a page that is not one template call with sections is not this route (null)', async () => {
+    assert.equal(await dataObjectLinksVerdict(SITE, FILE, 'export default function P() { return (<main><p>x</p></main>); }', tplFetch('relatedSlugs'), 'main'), null);
+    assert.equal(await dataObjectLinksVerdict(SITE, 'src/a.njk', POST_FIXTURE, tplFetch('relatedSlugs'), 'main'), null);
+  });
+  test('only real posts of the same template become related slugs: /register, other templates, other sites and repeats are dropped', async () => {
+    const site = { id: 8862, website_domain: 'admizzeducation.com', url_file_map: { patterns: [{ match: '^/([a-z0-9-]+)$', file: 'src/app/$1/page.tsx' }] } };
+    const files = {
+      'src/app/study-in-australia/page.tsx': POST_FIXTURE,
+      'src/app/register/page.tsx': 'import RegisterForm from "@/components/RegisterForm";\nexport default function P() { return <RegisterForm />; }',
+    };
+    const fetchFile = async (_s, p) => (files[p] ? { content: files[p] } : null);
+    const sugg = ['/study-in-australia', 'https://admizzeducation.com/study-in-australia', '/register', '/affiliate-dashboard', 'https://other.example/x'].map((targetUrl) => ({ targetUrl }));
+    assert.deepEqual(await realPostSlugs(site, sugg, 'src/components/GeneratedBlogPost.tsx', fetchFile, 'main'), ['study-in-australia']);
   });
 });

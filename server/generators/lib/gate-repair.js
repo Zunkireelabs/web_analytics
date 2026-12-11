@@ -10,17 +10,21 @@ import { callLLMForJson } from '../../llm.js';
 export const REPAIRABLE_PATTERNS = new Set([
   'blog-unsupported-statistics', 'competitor-directory', 'competitor-outweighs-brand', 'competitor-headline',
   'duplicate-paragraph', 'blog-meta-description-length', 'blog-title-length',
+  'positioning-mismatch', // a landing page naming an offering the client does not have: its fix names the verified ones (positioning-guard.js)
 ]);
 // The fields the repair may rewrite. Everything else on the draft (image, sources, dates, category, links the generator verified) is kept exactly as it was.
-export const REPAIRABLE_FIELDS = ['title', 'metaDescription', 'excerpt', 'quickAnswer', 'sections', 'faqItems'];
+export const REPAIRABLE_FIELDS = ['title', 'metaDescription', 'excerpt', 'quickAnswer', 'sections', 'faqItems', 'headline', 'subheadline', 'cta'];
+// Landing-page fields: rewritten only when the draft already has them, never added to a draft that does not (a blog has no CTA).
+const ONLY_IF_PRESENT = new Set(['headline', 'subheadline', 'cta']);
 
 export const gateRepairMode = (env = process.env) => (String(env.GATE_REPAIR || 'on').toLowerCase() === 'off' ? 'off' : 'on');
 
 /** Pure. The issues a text edit can fix, blocking ones only. */
 export const repairableIssues = (issues) => (issues || []).filter((i) => i && i.blocking !== false && REPAIRABLE_PATTERNS.has(i.patternId));
 
-const SYSTEM = 'You are an editor fixing a finished blog draft that failed a quality check. Fix ONLY the problems listed, with the smallest edit that solves each one. '
+const SYSTEM = 'You are an editor fixing a finished blog or landing-page draft that failed a quality check. Fix ONLY the problems listed, with the smallest edit that solves each one. '
   + 'Never add a fact, number, statistic, name, quote or link that is not already in the draft. To fix an unsupported statistic, remove the number or rewrite the sentence without it. '
+  + 'To fix a positioning problem, describe only the verified offerings the fix names (naming one of them is allowed) and make the headline and CTA match it. '
   + 'To fix a section that lists or profiles competitors, rewrite it around the client and keep any comparison brief and fair, without a directory of rivals. '
   + 'Keep the meaning, the voice, the headings that are not at fault, and the length (never shorter than a section needs). Respond with ONLY a JSON object containing the fields you changed, '
   + 'using the same field names and shapes as the draft. A field you do not change must be left out.';
@@ -33,6 +37,7 @@ export function mergeRepair(content, answer) {
   for (const key of REPAIRABLE_FIELDS) {
     if (!(key in answer) || answer[key] == null) continue;
     const before = content[key]; const after = answer[key];
+    if (before === undefined && ONLY_IF_PRESENT.has(key)) continue;
     if (before !== undefined && Array.isArray(before) !== Array.isArray(after)) continue;   // same shape as the draft, or the field is ignored
     if (before !== undefined && typeof before !== typeof after) continue;
     if (Array.isArray(after) && after.length === 0) continue;                              // an emptied list is a deletion, not a repair

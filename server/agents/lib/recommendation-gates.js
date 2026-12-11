@@ -3,7 +3,8 @@ import { ensureMeasurementId, needsInputMessage, isMeasurementId } from '../../l
 import { generatedPageBlockReason } from './page-type.js';
 import { listAreas, siteForUrl, siteForActionType, areaNameOf } from '../../implementers/lib/site-areas.js';
 import { resolveLineKeys } from '../../implementers/lib/url-file-map.js';
-import { planMarkdownTitleField, loadSiblingMarkdown, isMarkdownFile } from '../../implementers/lib/markdown-native.js';
+import { planMarkdownTitleField, loadSiblingMarkdown, isMarkdownFile, hasFrontMatter } from '../../implementers/lib/markdown-native.js';
+import { layoutTitleKeysFor } from '../../implementers/lib/layout-slot.js';
 import { isPageMapped, resolveAdapter, resolveFile, resolveNewContentTarget, resolveNotApplicable, resolveNewContentNotApplicable } from '../../implementers/lib/url-file-map.js';
 import { hasExistingFaqSchema, INSPECTABLE_ACTION_TYPES } from '../../implementers/lib/render-inspector.js';
 import { templateRendersItemsField } from '../../implementers/lib/faq-render-mode.js';
@@ -26,10 +27,12 @@ import { discoverPaginationRoutes, matchPaginationRoute, paginationBlockedReason
 import { healPaginationAdapter } from '../../implementers/lib/pagination-adapter-discovery.js';
 import { isUnshippablePaginationFix, PAGINATED_BLOCKED_REASON } from './paginated-pages.js';
 import { nestedIdsFromPageUrl } from '../../implementers/adapters/data-array-content.js';
+import { dataObjectLinksVerdict, hasManagedLinksSection } from '../../implementers/adapters/page-data-object.js';
 import { evaluateLocationServiceGap, GAP_CLASS } from './location-service-gap.js';
 import { getCachedGapEvaluation, saveGapEvaluation } from '../../store/location-service-gaps.js';
 import { findOpenRecommendation, insertRecommendation } from '../../store/recommendations.js';
 import { hasExistingFaqStructure } from '../../lib/existing-faq.js';
+import { topicsAsLandingFor } from './client-topics.js';
 import { stripManagedMarkers } from '../../lib/managed-markers.js';
 
 // The gates that decide whether a candidate recommendation is real, and
@@ -422,6 +425,9 @@ function createGatesForSite(siteId, initialSite, deps = {}) {
     if (!site) return { drop: null, blockedReason: null };
     const page = params?.page;
 
+    // A site whose client topics are landing pages writes no blogs, whichever producer found the topic (content gap, narrative, AI recommendation). SRANK-49.
+    if (generatorId === 'blog-outline' && topicsAsLandingFor(site)) return { drop: 'landing-site-writes-no-blogs', blockedReason: null };
+
     // The site's own map says this action does not apply to this page (its template already provides it). Nothing to draft, nothing to block.
     if (page && resolveNotApplicable(site, page, generatorId)) return { drop: 'declared-not-applicable', blockedReason: null };
 
@@ -564,9 +570,10 @@ function createGatesForSite(siteId, initialSite, deps = {}) {
         // A meta-title fix on a Markdown page whose `title:` is also the visible headline, on a site with no separate SEO-title field, is refused when it is applied
         // (markdown-native.js planMarkdownTitleField: changing a headline is not a meta fix). Asked here, with the same function, before any draft is written, so the worker
         // does not write nine titles (Zunkiree, 2026-11-26) that cannot ship. The page stays visible with the exact reason, and nothing is retried daily.
-        if (file && generatorId === 'meta-title' && isMarkdownFile(filePath) && !resolveAdapter(site, page, generatorId)) {
+        if (file && generatorId === 'meta-title' && (isMarkdownFile(filePath) || hasFrontMatter(file.content)) && !resolveAdapter(site, page, generatorId)) {
           const siblings = await loadSiblingMarkdown(site, filePath, { getRepoTree: cachedFetchTree, getFileContent: cachedFetchFile, ref }).catch(() => []);
-          const plan = planMarkdownTitleField(file.content, siblings, resolveLineKeys(site, page, generatorId));
+          const layoutKeys = await layoutTitleKeysFor(site, file.content, filePath, { fetchFile: cachedFetchFile, ref }).catch(() => null);
+          const plan = planMarkdownTitleField(file.content, siblings, resolveLineKeys(site, page, generatorId), { layoutKeys });
           if (!plan.ok) return { drop: null, blockedReason: plan.error };
         }
 
@@ -584,7 +591,11 @@ function createGatesForSite(siteId, initialSite, deps = {}) {
         // same dead end at apply time — see store/drafts.js's redraft-churn
         // comment (24 attempts across 6 findings historically for exactly
         // this failure).
-        const templateDriven = file ? (templateDrivenBodyBlock(file.content, generatorId, filePath) || templateEmitsSchemaBlock(file.content, generatorId, filePath)) : null;
+        // Internal links on a data-object page: the same answer the apply route uses (page-data-object.js), before any draft is written. Its template drawing its own
+        // related cards is an answer, not a failure; a template that takes relatedSlugs is a route that CAN carry them, so the template-driven block does not apply.
+        const linksVerdict = file && generatorId === 'internal-links' ? await dataObjectLinksVerdict(site, filePath, file.content, cachedFetchFile, ref) : null;
+        if (linksVerdict === 'own-cards' && !hasManagedLinksSection(file.content)) return { drop: 'template-shows-own-related-links', blockedReason: null };
+        const templateDriven = file && linksVerdict !== 'accepts' ? (templateDrivenBodyBlock(file.content, generatorId, filePath) || templateEmitsSchemaBlock(file.content, generatorId, filePath)) : null;
         if (templateDriven && !resolveAdapter(site, page, generatorId)) return { drop: null, blockedReason: templateDriven };
         const schemaOnlyFaq = file ? faqSchemaOnlyBlock(file.content, generatorId, filePath) : null;
         if (schemaOnlyFaq && !resolveAdapter(site, page, generatorId)) return { drop: 'page-has-own-faq', blockedReason: null };

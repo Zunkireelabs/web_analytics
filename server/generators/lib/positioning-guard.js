@@ -30,6 +30,12 @@ function pageSummary(content) {
   return `Headline: ${content.headline || ''}\nSubheadline: ${content.subheadline || ''}\nCTA: ${content.cta || ''}\n\nSections:\n${sections}`;
 }
 
+/** Pure. The fix for a positioning issue, from the same verified rows the check used: name only these, and make the CTA ask for one of them. */
+export function positioningCorrection(capabilities) {
+  const names = [...new Set((capabilities || []).map((c) => c?.name).filter(Boolean))].slice(0, 15);
+  return `Describe only these verified offerings (${names.join('; ')}); remove any offering not in this list, make the headline and subheadline say which of them the page is about, and make the CTA ask for that offering.`;
+}
+
 export async function checkPositioning(content, siteId) {
   if (!content || typeof content !== 'object') return [];
 
@@ -45,7 +51,9 @@ export async function checkPositioning(content, siteId) {
   try {
     const parsed = await callLLMForJson(POSITIONING_SYSTEM, user, { task: 'content', maxTokens: 300, generatorId: 'positioning-guard', siteId });
     const issues = Array.isArray(parsed?.issues) ? parsed.issues.filter((i) => typeof i === 'string' && i.trim()) : [];
-    return issues.map((snippet) => ({ path: 'positioning', patternId: 'positioning-mismatch', snippet }));
+    // Each issue carries its fix, so the next attempt (buildCorrectionFeedback) and the repair (gate-repair.js) are told what to change, not just re-rolled blind.
+    const correction = positioningCorrection(capabilities);
+    return issues.map((snippet) => ({ path: 'positioning', patternId: 'positioning-mismatch', snippet, detail: snippet, correction }));
   } catch (e) {
     // A failed check must never block a draft that's otherwise fine — same
     // fail-open discipline classifyGapRelevance/findExistingPageMatch use.

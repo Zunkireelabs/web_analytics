@@ -141,6 +141,11 @@ const ALLOW_LINK_LIST_SECTION = false; // a bulleted list is never written; see 
 const LINKS_KEYS = { question: 'heading', answer: 'body' };
 // Its own marker name, so it can never be mistaken for (or replaced by) the FAQ adapter's managed region on a page that has both.
 const LINKS_MARKERS = { start: '/* SEOAI:INTERNALLINKS:START */', end: '/* SEOAI:INTERNALLINKS:END */' };
+const MANAGED_LINKS_RE = /[ \t]*\/\* SEOAI:INTERNALLINKS:START \*\/[\s\S]*?\/\* SEOAI:INTERNALLINKS:END \*\/[ \t]*\n?/;
+/** Pure. True when the file carries OUR managed "Related guides" list (the markers are ours; a hand-written section is never matched). */
+export const hasManagedLinksSection = (content) => MANAGED_LINKS_RE.test(content || '');
+/** Pure. The file without our managed "Related guides" list; hand-written sections and the template's own related cards are untouched. */
+export const withoutManagedLinksSection = (content) => String(content || '').replace(MANAGED_LINKS_RE, '');
 const CLOSING_SECTION = /\{\s*["']?heading["']?\s*:\s*["'](?:sources?|references?)["']/gi;
 
 /** Pure. The array range to splice into: the whole `sections` interior, or only what precedes a final Sources/References section. */
@@ -190,6 +195,45 @@ export function slugOfTarget(url, domain) {
   return parts.length === 1 && /^[a-z0-9][a-z0-9-]*$/i.test(parts[0]) ? parts[0] : null;
 }
 
+/**
+ * Can the data-object route carry internal links on this page? The ONE answer both the pre-draft gate and computeLinksChange use (SRANK-49: they disagreed,
+ * so drafts were written for Admizz posts and refused at apply as "already linked").
+ *   null          not a data-object page (one self-closing template call with a `sections` array): the normal route decides
+ *   'accepts'     its template takes `relatedSlugs` and draws them as its own related cards
+ *   'own-cards'   its template draws its own related cards and takes no hand-picked links (GeneratedBlogPost): nothing to draft
+ *   'unknown'     a data-object page whose template could not be read
+ * Never throws.
+ */
+export async function dataObjectLinksVerdict(site, filePath, fileContent, fetchFile = getFileContent, ref = baseBranch(site)) {
+  try {
+    if (!filePath || !isJsxFile(filePath) || !fileContent) return null;
+    if (detectInsertionPoint(fileContent, filePath).reason !== 'self-closing-root-no-body') return null;
+    const { range } = findPageDataObjectRange(fileContent);
+    if (!range || !findArrayFieldRange(fileContent, range, 'sections')) return null;
+    if (ALLOW_LINK_LIST_SECTION) return 'accepts';
+    const tplPath = templateImportPath(fileContent);
+    const tpl = tplPath ? await fetchFile(site, tplPath, ref).catch(() => null) : null;
+    if (!tpl?.content) return 'unknown'; // unreadable proves nothing: the gate carries on, the apply step still refuses
+    return new RegExp(`\\b${RELATED_FIELD}\\b`).test(tpl.content) ? 'accepts' : 'own-cards';
+  } catch { return null; }
+}
+
+/**
+ * The suggested targets that are real posts drawn by the SAME template as this page: a one-segment path alone is not a post (/register, /about,
+ * /affiliate-dashboard all are). The target's own file must exist and make the same root template call.
+ */
+export async function realPostSlugs(site, suggestions, templatePath, fetchFile, ref) {
+  const out = [];
+  for (const sg of suggestions || []) {
+    const slug = slugOfTarget(sg?.targetUrl, site.website_domain);
+    if (!slug || out.includes(slug)) continue;
+    const targetFile = resolveFile(site, `/${slug}`);
+    const target = targetFile ? await fetchFile(site, targetFile, ref).catch(() => null) : null;
+    if (target?.content && templateImportPath(target.content) === templatePath) out.push(slug);
+  }
+  return out;
+}
+
 /** Pure. The source path of the template component the page's root call imports through "@/", or null. */
 export function templateImportPath(pageContent) {
   const call = /return\s*\(?\s*<\s*([A-Z][A-Za-z0-9]*)\b/.exec(pageContent || '');
@@ -232,17 +276,21 @@ async function computeLinksChange(site, draft, fetchFile, beforeRef) {
   // design to the page). If the page's template accepts `relatedSlugs`, the links go there and the template draws them as cards. If it does not, this is an ANSWER ("already linked"),
   // not a draft: it closes the recommendation instead of shipping a list that does not match the site.
   if (!ALLOW_LINK_LIST_SECTION) {
-    const tplPath = templateImportPath(file.content);
-    const tpl = tplPath ? await fetchFile(site, tplPath, beforeRef).catch(() => null) : null;
-    if (!tpl?.content || !new RegExp(`\\b${RELATED_FIELD}\\b`).test(tpl.content)) {
+    // A bare list an earlier run wrote between OUR markers (Admizz, 2026-12-07) is taken out here, in the normal draft and PR flow: only the managed region goes.
+    const stripped = withoutManagedLinksSection(file.content);
+    const hadList = stripped !== file.content;
+    const removal = { ok: true, filePath, oldContent: file.content, newContent: stripped, changedRegions: [{ field: 'sections', markerName: 'AI-managed', before: `${LINKS_SECTION_HEADING} (bulleted list added earlier)`, after: '(removed: the template draws its own related cards)' }] };
+    if (await dataObjectLinksVerdict(site, filePath, stripped, fetchFile, beforeRef) !== 'accepts') {
+      if (hadList) return removal;
       return { ok: false, reason: 'already-linked', error: 'This page\'s template shows related-article cards of its own and takes no hand-picked links, so a plain list of links is not added.' };
     }
-    const slugs = (draft.content?.suggestions || []).map((sg) => slugOfTarget(sg?.targetUrl, site.website_domain)).filter(Boolean);
-    const newContent = slugs.length ? withRelatedSlugs(file.content, objRange, slugs) : null;
+    const slugs = await realPostSlugs(site, draft.content?.suggestions, templateImportPath(stripped), fetchFile, beforeRef);
+    const withSlugs = slugs.length ? withRelatedSlugs(stripped, findPageDataObjectRange(stripped).range, slugs) : null;
+    const newContent = withSlugs || (hadList ? stripped : null);
     if (!newContent) return { ok: false, reason: 'already-linked', error: 'This page already links to every suggested target, so nothing was added.' };
     return {
       ok: true, filePath, oldContent: file.content, newContent,
-      changedRegions: [{ field: RELATED_FIELD, markerName: 'AI-managed', before: '(related cards)', after: `${slugs.length} post(s) shown as related cards` }],
+      changedRegions: [{ field: RELATED_FIELD, markerName: 'AI-managed', before: hadList ? '(earlier bulleted list)' : '(related cards)', after: withSlugs ? `${slugs.length} post(s) shown as related cards` : '(earlier list removed)' }],
     };
   }
   const built = buildRelatedGuidesBody(draft.content?.suggestions, file.content.replace(/\/\* SEOAI:INTERNALLINKS:START \*\/[\s\S]*?\/\* SEOAI:INTERNALLINKS:END \*\//, ''));
