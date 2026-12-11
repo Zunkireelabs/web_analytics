@@ -54,7 +54,7 @@ export async function generate({ siteId, params }) {
   // Verified product knowledge (product sites only; '' for every website
   // tenant, whose prompt is unchanged). Gives the model the product's real
   // features / flow / pricing / proof to write from, so it has nothing to invent.
-  const productFacts = await loadProductFactsFor(site);
+  const productFacts = await loadProductFactsFor(site, { includeWebsites: true });
   // designCorrections is appended last so it is the most recent instruction
   // the model reads — a previous attempt at THIS draft was checked against
   // the site's own design and something didn't match. See
@@ -134,7 +134,7 @@ export function normalizeConvertedLanding(p) {
 }
 
 async function generateConvertedLanding({ site, siteId, target, context, designCorrections }) {
-  const productFacts = await loadProductFactsFor(site);
+  const productFacts = await loadProductFactsFor(site, { includeWebsites: true });
   const user = `Topic: ${target}${context ? `\nSupporting data: ${context}` : ''}`
     + (productFacts ? `\n\nVERIFIED PRODUCT FACTS — describe the product ONLY with these:\n${productFacts}` : '')
     + (designCorrections ? `\n\n${designCorrections}` : '');

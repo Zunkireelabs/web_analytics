@@ -111,8 +111,13 @@ describe('planMarkdownTitleField', () => {
     assert.equal(r.ok, false);
     assert.equal(r.reason, 'title-is-visible-headline');
   });
-  test('an explicitly configured title field always wins', () => {
-    assert.deepEqual(planMarkdownTitleField(withTitleMarker, [], { title: 'title' }).lineKeys, { title: 'title' });
+  test('an explicitly configured separate title field always wins', () => {
+    assert.deepEqual(planMarkdownTitleField(withTitleMarker, [], { title: 'seoTitle' }).lineKeys, { title: 'seoTitle' });
+  });
+  test('SRANK-49: a configured key of `title` IS the headline field: it gets the same checks, not a pass', () => {
+    const r = planMarkdownTitleField(withTitleMarker, ['---\ntitle: "Other"\n---\n'], { title: 'title' });
+    assert.equal(r.ok, false);
+    assert.equal(r.reason, 'title-is-visible-headline');
   });
 });
 
@@ -175,13 +180,43 @@ describe('planMarkdownTitleField with a person-configured title key', async () =
     const r = ensureMarkers(plan.content, { title: 'TITLE' }, 'src/de-ch/blog/x.md', { lineKeys: plan.lineKeys });
     assert.deepEqual(r.inserted, ['TITLE']); assert.match(r.content, /^seoTitle: .*# SEOAI:TITLE/m); assert.ok(!/^title: .*SEOAI/m.test(r.content), 'the visible headline is never marked');
   });
-  test('a post that already has the key, or a configured key of "title" itself, is left exactly as it was', () => {
+  test('a post that already has the key is left exactly as it was; a configured key of "title" gets the headline check (SRANK-49)', () => {
     const has = post.replace('description: "d"', 'description: "d"\nseoTitle: "Existing"');
     assert.equal(planMarkdownTitleField(has, [], { title: 'seoTitle' }).changed, false);
-    assert.equal(planMarkdownTitleField(post, [], { title: 'title' }).changed, false);
+    assert.equal(planMarkdownTitleField(post, [], { title: 'title' }).reason, 'title-is-visible-headline');
+  });
+  test('SRANK-49: a configured key is added to a CRLF post without mixing line endings', () => {
+    const plan = planMarkdownTitleField(post.replace(/\n/g, '\r\n'), [], { title: 'seoTitle' });
+    assert.equal(plan.changed, true);
+    assert.ok(!/\r\r|[^\r]\n/.test(plan.content), JSON.stringify(plan.content));
   });
   test('quotes in the current title are escaped, not broken', () => {
     const q = '---\ntitle: \'Der "Weg" zur KI\'\n---\nBody';
     assert.match(planMarkdownTitleField(q, [], { title: 'seoTitle' }).content, /^seoTitle: "Der \\"Weg\\" zur KI"$/m);
+  });
+});
+
+describe('SRANK-49: the title check reads Windows line endings and the layout, and covers any front-matter page', async () => {
+  const { planMarkdownTitleField, hasFrontMatter } = await import('./markdown-native.js');
+  const crlf = '---\r\ntitle: "Downsizing help"\r\nlayout: v2-page.njk\r\n---\r\n<p>x</p>';
+  test('a CRLF page with no SEO-title field is refused (it used to skip the check)', () => {
+    assert.equal(planMarkdownTitleField(crlf, []).reason, 'title-is-visible-headline');
+  });
+  test("a layout whose <title> prints only `title` proves no other key reaches it: refused even if siblings use seoTitle (Chayce's base.njk)", () => {
+    const r = planMarkdownTitleField(crlf, ['---\nseoTitle: "x"\ntitle: "y"\n---\n'], null, { layoutKeys: ['title'] });
+    assert.equal(r.ok, false);
+  });
+  test('a layout printing `metaTitle or title` proves metaTitle: it is added, CRLF kept, the headline untouched', () => {
+    const r = planMarkdownTitleField(crlf, [], null, { layoutKeys: ['metaTitle', 'title'] });
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.lineKeys, { title: 'metaTitle' });
+    assert.match(r.content, /^---\r\ntitle: "Downsizing help"\r\nmetaTitle: "Downsizing help"\r\nlayout: v2-page.njk\r\n---\r\n/);
+  });
+  test('a layout that does not print `title` at all proves nothing: the old rules apply', () => {
+    assert.equal(planMarkdownTitleField(crlf, [], null, { layoutKeys: ['pageTitle'] }).reason, 'title-is-visible-headline');
+  });
+  test('front matter is recognised in any file, CRLF included', () => {
+    assert.equal(hasFrontMatter(crlf), true);
+    assert.equal(hasFrontMatter('<html>'), false);
   });
 });

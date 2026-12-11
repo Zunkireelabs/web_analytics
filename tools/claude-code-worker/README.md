@@ -57,6 +57,8 @@ Stop with Ctrl+C: it finishes what it is writing (up to a minute), gives back an
 | `WORKER_MODEL` | Claude Code's default |
 | `WORKER_LIGHT_MODEL` | `haiku`: the model for mechanical jobs (meta titles, page-type labels, schema, QA, internal links); `off` uses `WORKER_MODEL` for everything |
 | `WORKER_LIGHT_GENERATORS` | `meta-title,page-content-classifier,gap-coverage,schema,qa-content,internal-links` |
+| `WORKER_WORK_DIR` | `~/.superrank-worker/work`: the one folder Claude Code runs in. It is never deleted; only each request's own input files are removed when it ends |
+| `WORKER_RESULTS_DIR` | `~/.superrank-worker/results`: every finished answer is kept here as `<id>-<generator>-site<id>.txt` (not pruned) |
 | `WORKER_CLAUDE_CONFIG_DIR` | `~/.superrank-worker/claude` |
 | `CLAUDE_BIN` | `claude` |
 

@@ -1,5 +1,5 @@
 import { growthStageFor, ACCELERATION_DAYS } from '../../lib/growth-stage.js';
-import { topicsOnlyFor } from './client-topics.js';
+import { topicsOnlyFor, topicsAsLandingFor } from './client-topics.js';
 
 // THE KEYWORD SCHEDULE (owner's plan, revised 2026-11-26). One queue and one calendar per project, run by the daily cron
 // (job.js runKeywordScheduleForAllSites). A FIXED WEEKLY CALENDAR (owner, 2026-11-27): Saturday the Claude worker gathers keywords and
@@ -118,7 +118,10 @@ export function shapeForKeyword(eligibility) {
   if (eligibility.generatorId === 'blog-outline') return 'new_blog';
   if (eligibility.generatorId === 'faq') return 'faq';
   if (eligibility.generatorId === 'expand-content') return 'existing_page';
-  return null; // landing pages are a bigger commitment: never scheduled, always a person's call (see qualifyAndShipContentGaps)
+  // Only a client's own topic on a landing-page site is scheduled as a landing page (createActionCenterRecommendationForGap); its URL comes from the written page,
+  // so target_page stays empty and the day-15 check matches it by query (followUpFor falls back to the top page). shortcut: record the URL at merge if follow-ups need it.
+  if (eligibility.generatorId === 'landing-page') return 'landing';
+  return null; // every other landing page is a bigger commitment: never scheduled, always a person's call (see qualifyAndShipContentGaps)
 }
 
 /** Pure. Did a shipped keyword get enough impressions, and what does the follow-up look like. */
@@ -185,6 +188,7 @@ export function planBlogSlots(open, { today, lastWritten = null, gapDays = BLOG_
  * Writes params.scheduledFor; the shipping loop holds a blog until that day (ship-pacing.js). Returns how many blogs got a new day.
  */
 export async function assignBlogSlots(siteId, site, { now = new Date() } = {}) {
+  if (topicsAsLandingFor(site)) return { booked: 0 }; // writes no blogs (client-topics.js retires any that are left)
   const query = await db();
   const tz = site?.timezone || 'UTC';
   const gapDays = site?.blog_min_gap_days ?? BLOG_GAP_DEFAULT_DAYS;
@@ -212,8 +216,7 @@ export async function assignBlogSlots(siteId, site, { now = new Date() } = {}) {
  * gets a landing-page recommendation for every client-requested topic instead of a blog. Every other gap and every other site gets {}: unchanged.
  */
 export function landingPlanFor(site, gap) {
-  const lp = site?.url_file_map?.newContentTargets?.['landing-page'];
-  return gap?.source === 'user_request' && lp?.mode === 'clone-sibling' && lp?.topicsAsLandingPages === true ? { plan: 'landing' } : {};
+  return gap?.source === 'user_request' && topicsAsLandingFor(site) ? { plan: 'landing' } : {};
 }
 
 /**

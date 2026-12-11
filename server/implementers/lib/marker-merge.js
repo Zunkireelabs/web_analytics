@@ -1787,6 +1787,8 @@ function buildMergeValuesUnchecked(actionType, content, mode = 'visible', compon
     // Never the bare list, strict mode or not: it shipped as stray unstyled text on zunkireelabs-web's home page (PR #170, 2026-12-07) and broke Admizz's pages
     // before it. A site with no card of its own, no verified component and no measured tokens gets no internal-links block until one of them exists.
     if (!componentTemplates.internalLinks) return NO_TOKENS('related-guides component');
+    // A links template captured from the header, footer, menu or page shell would ship body links dressed as site chrome (SRANK-49): never used.
+    if (isNavigationTemplate(componentTemplates.internalLinks)) return { ok: false, reason: 'template-is-navigation', error: 'The stored internal-links template was captured from the site\'s header, footer or page frame, not from a related-content block, so it was not used. Capture the page\'s own related-guides block first.' };
     return { ok: true, values: { links: renderLinksHtml(content.suggestions, templateFor('internal-links', componentTemplates.internalLinks, DEFAULT_LINKS_TEMPLATE)) } };
   }
 
@@ -2010,4 +2012,16 @@ export function deriveMergeValueKey(actionType) {
   }
   mergeValueKeyCache.set(actionType, key);
   return key;
+}
+
+/**
+ * Pure. Was this stored links template captured from the site's CHROME (header, footer, menu) or its page shell rather than a content block? Production, 2026-12-10:
+ * MOBILISE's came from the footer (footer-link-list), Admizz's from the full-page wrapper (min-h-[80vh]); links built from them look like the footer or the page frame.
+ */
+export function isNavigationTemplate(template) {
+  const t = typeof template === 'string' ? template : JSON.stringify(template || '');
+  // a bare <nav> can be a legitimate related-links block; the site header and footer elements are not
+  if (/<\\?(?:header|footer)\b/i.test(t)) return true;
+  // whole class names only ("card-header" is a content card): chrome families and the page shell
+  return /class(?:Name)?=\\?["'](?:[^"'\\]*\s)?(?:(?:nav|navbar|menu|header|footer|dropdown|site-header|site-footer|main-menu)(?:-[\w-]+)?|min-h-screen|min-h-\[\d+(?:\.\d+)?d?vh\])(?=[\s"'\\])/i.test(t);
 }

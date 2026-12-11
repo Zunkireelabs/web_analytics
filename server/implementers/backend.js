@@ -12,7 +12,7 @@ import { getFileContent, getRepoTree } from '../github/client.js';
 import { stripManagedMarkers } from '../lib/managed-markers.js';
 import { templateKeyFor } from '../lib/design-protection/template.js';
 import { loadVerifiedComponents, loadBaselineTokens } from '../lib/design-protection/store.js';
-import { MARKDOWN_NATIVE_TYPES, isMarkdownFile, canUseCapturedTemplateInstead, learnMarkdownConventions, renderMarkdownNative, placeMarkdownMarker, loadSiblingMarkdown, planMarkdownTitleField, expandedContentBelowClosingSection } from './lib/markdown-native.js';
+import { MARKDOWN_NATIVE_TYPES, isMarkdownFile, canUseCapturedTemplateInstead, learnMarkdownConventions, renderMarkdownNative, placeMarkdownMarker, loadSiblingMarkdown, planMarkdownTitleField, hasFrontMatter, expandedContentBelowClosingSection } from './lib/markdown-native.js';
 import { searchRepoLocalForStrings } from './lib/repo-local-search.js';
 import { planRedirect } from './lib/redirect-writer.js';
 import { planSecurityHeaders } from './lib/host-headers-writer.js';
@@ -21,7 +21,7 @@ import { buildMergeValues, spliceMarkers, getMarkerContent, ANALYTICS_PROVIDER_F
 import { resolveInsertion, buildUnresolvedInsertionFailure } from './lib/insertion-engine.js';
 import { validatePageDesignIntegrity } from './lib/page-design-integrity-gate.js';
 import { pageDesignIntegrityMode } from '../design-agent/lib/live-design-validation.js';
-import { layoutSlotsContent } from './lib/layout-slot.js';
+import { layoutSlotsContent, layoutTitleKeysFor } from './lib/layout-slot.js';
 import { isJsxFile } from './lib/structural-detect.js';
 import { loadExpandStructurePrior } from '../design-agent/lib/expand-structure-loader.js';
 import { classifyPageType } from '../design-agent/live-analysis/schema.js';
@@ -1649,7 +1649,8 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   const KINDS_FOR = { faq: ['faq'], 'internal-links': ['cards', 'related-links'], 'expand-content': ['content-section', 'table'], 'refresh-content': ['content-section', 'table'], table: ['table'], cta: ['cta'] };
   if (KINDS_FOR[draft.action_type] && !markdownNative && page) {
     try {
-      const key = templateKeyFor(site.url_file_map?.siteRoot?.designProfile, page)?.key;
+      // With the page's own type, as design protection asks it (protect.js): without it every page the survey did not capture (all of Admizz's posts) had no template.
+      const key = templateKeyFor(site.url_file_map?.siteRoot?.designProfile, page, { pageType: classifyPageType(page, { propertyType: site?.property_type }) })?.key;
       if (key) {
         storedComponents = await loadVerifiedComponents(site.id, key, KINDS_FOR[draft.action_type], { siteFingerprint: site.design_fingerprint || null });
         // only to style the STANDARD component of a kind this site does not show itself; the site's own verified one always wins (standard-component.js)
@@ -1796,10 +1797,12 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
     ? placeMarkdownMarker(file.content, markerMap[MARKER_FIELD_BY_ACTION_TYPE[draft.action_type]], markdownNative.rendered).content
     : file.content;
   let lineKeysForInsert = resolveLineKeys(site, page, draft.action_type);
-  // A title fix on a Markdown page goes to the site's SEO-title field, never the visible headline (markdown-native.js).
-  if (draft.action_type === 'meta-title' && isMarkdownFile(filePath)) {
+  // A title fix on a front-matter page goes to the site's SEO-title field, never the visible headline (markdown-native.js). Any front-matter page, not only .md:
+  // Chayce's .njk pages had their `title:` (headline AND <title>, base.njk) overwritten unchecked (SRANK-49). The layout says which key <title> prints.
+  if (draft.action_type === 'meta-title' && (isMarkdownFile(filePath) || hasFrontMatter(placedContent))) {
     const siblings = await loadSiblingMarkdown(site, filePath, { getRepoTree, getFileContent, ref: branch }).catch(() => []);
-    const plan = planMarkdownTitleField(placedContent, siblings, lineKeysForInsert);
+    const layoutKeys = await layoutTitleKeysFor(site, placedContent, filePath, { fetchFile: getFileContent, ref: branch }).catch(() => null);
+    const plan = planMarkdownTitleField(placedContent, siblings, lineKeysForInsert, { layoutKeys });
     if (!plan.ok) return { ok: false, reason: plan.reason, error: plan.error };
     placedContent = plan.content;
     lineKeysForInsert = plan.lineKeys;

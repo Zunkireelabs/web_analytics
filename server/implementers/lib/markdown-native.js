@@ -237,9 +237,15 @@ export async function loadSiblingMarkdown(site, filePath, { getRepoTree, getFile
 //  - other pages in the collection use `seoTitle:` (so the site supports it) → add one, seeded with the current title;
 //  - otherwise refuse: changing the visible headline is not a meta fix.
 // Any `# SEOAI:TITLE` marker sitting on `title:` is removed so it can never be written there again.
-export function planMarkdownTitleField(fileContent, siblingTexts = [], configuredLineKeys = null) {
+//  - layoutKeys (layoutTitleKeysFor): the front-matter keys the page's own layout prints in <title>. A separate key there (e.g. `seoTitle or title`)
+//    proves the site supports it even when no sibling uses it yet; null = the layout was not read, nothing proven.
+// A configured key of `title` IS the headline field, so it gets the same checks as no configuration (SRANK-49; no live site configures it, 2026-12-10).
+/** Pure. Does the file open with a front-matter block (any extension: .md, .njk, .html)? */
+export const hasFrontMatter = (content) => /^---\r?\n[\s\S]*?\r?\n---/.test(String(content || ''));
+
+export function planMarkdownTitleField(fileContent, siblingTexts = [], configuredLineKeys = null, { layoutKeys = null } = {}) {
   const src = String(fileContent || '');
-  if (configuredLineKeys?.title) {
+  if (configuredLineKeys?.title && String(configuredLineKeys.title).replace(/[^\w-]/g, '') !== 'title') {
     // A person decided where the title fix goes (e.g. `seoTitle`). A post that does not declare that key yet gets it added, seeded with the post's current title, so the
     // visible headline is never touched and the fix has a field to land in. (Zunkiree's /de/ and /de-ch/ posts: the pattern says seoTitle, the posts had none, so every
     // title fix was refused as "no-front-matter".)
@@ -249,28 +255,38 @@ export function planMarkdownTitleField(fileContent, siblingTexts = [], configure
       const titleLine = /^title:[ \t]*(.*?)(\r?)$/m.exec(fmc[1]);
       if (titleLine) {
         const value = titleLine[1].trim().replace(/[ \t]+#[ \t]*SEOAI:TITLE[ \t]*$/, '').replace(/^(["'])(.*)\1$/, '$2').replace(/"/g, '\\"');
-        const block = fmc[1].replace(titleLine[0], `${titleLine[0]}\n${key}: "${value}"`);
-        return { ok: true, content: src.replace(fmc[0], `---\n${block}\n---`), lineKeys: configuredLineKeys, changed: true };
+        const eol = /^---\r\n/.test(fmc[0]) ? '\r\n' : '\n'; const cr = titleLine[2];
+        const block = fmc[1].replace(titleLine[0], `${titleLine[0].slice(0, titleLine[0].length - cr.length)}${eol}${key}: "${value}"${cr}`);
+        return { ok: true, content: src.replace(fmc[0], `---${eol}${block}${eol}---`), lineKeys: configuredLineKeys, changed: true };
       }
     }
     return { ok: true, content: fileContent, lineKeys: configuredLineKeys, changed: false };
   }
-  const fm = /^---\n([\s\S]*?)\n---/.exec(src);
+  // \r?\n: a page saved with Windows line endings is the same page (it used to skip this check and have its headline rewritten).
+  const fm = /^---(\r?\n)([\s\S]*?)\r?\n---/.exec(src);
   if (!fm) return { ok: true, content: src, lineKeys: configuredLineKeys, changed: false }; // no front matter: not this case
-  const block = fm[1];
-  const unmarked = block.replace(/^(title:.*?)[ \t]+#[ \t]*SEOAI:TITLE[ \t]*$/m, '$1');
-  const rebuild = (newBlock) => src.replace(fm[0], `---\n${newBlock}\n---`);
-  const lineKeys = { ...(configuredLineKeys || {}), title: 'seoTitle' };
-  if (/^seoTitle:/m.test(unmarked)) return { ok: true, content: rebuild(unmarked), lineKeys, changed: unmarked !== block };
-  const supported = siblingTexts.some((t) => /^---\n[\s\S]*?^seoTitle:[\s\S]*?\n---/m.test(String(t || '')));
-  const titleLine = /^title:[ \t]*(.*)$/m.exec(unmarked);
-  if (supported && titleLine) {
-    const value = titleLine[1].trim().replace(/^(["'])(.*)\1$/, '$2').replace(/"/g, '\\"');
-    const withSeo = unmarked.replace(titleLine[0], `${titleLine[0]}\nseoTitle: "${value}"`);
-    return { ok: true, content: rebuild(withSeo), lineKeys, changed: true };
-  }
-  return {
+  const eol = fm[1]; const block = fm[2];
+  const unmarked = block.replace(/^(title:.*?)[ \t]+#[ \t]*SEOAI:TITLE[ \t]*(\r?)$/m, '$1$2');
+  const rebuild = (newBlock) => src.replace(fm[0], `---${eol}${newBlock}${eol}---`);
+  // The layout is evidence only when its <title> prints `title` itself (`seoTitle or title`): then any other key there is a real override, and a <title> of
+  // `title` alone proves no other key reaches the browser title (Chayce's base.njk), so writing one would change nothing. Otherwise the seoTitle convention.
+  const proven = Array.isArray(layoutKeys) && layoutKeys.includes('title');
+  const layoutSeo = proven ? layoutKeys.find((k) => k !== 'title') || null : null;
+  const refuse = {
     ok: false, reason: 'title-is-visible-headline',
     error: 'On this site the front-matter title is also the visible headline, and no separate SEO-title field is in use, so the title was not changed. Set a title field for this collection (lineKeys) to allow it.',
   };
+  if (proven && !layoutSeo) return refuse;
+  const seoKey = layoutSeo || 'seoTitle';
+  const lineKeys = { ...(configuredLineKeys || {}), title: seoKey };
+  if (new RegExp(`^${seoKey}:`, 'm').test(unmarked)) return { ok: true, content: rebuild(unmarked), lineKeys, changed: unmarked !== block };
+  const supported = Boolean(layoutSeo) || siblingTexts.some((t) => /^---\r?\n[\s\S]*?^seoTitle:[\s\S]*?\r?\n---/m.test(String(t || '')));
+  const titleLine = /^title:[ \t]*(.*?)\r?$/m.exec(unmarked);
+  if (supported && titleLine) {
+    const value = titleLine[1].trim().replace(/^(["'])(.*)\1$/, '$2').replace(/"/g, '\\"');
+    const cr = titleLine[0].endsWith('\r') ? '\r' : '';
+    const withSeo = unmarked.replace(titleLine[0], `${titleLine[0].slice(0, titleLine[0].length - cr.length)}${eol}${seoKey}: "${value}"${cr}`);
+    return { ok: true, content: rebuild(withSeo), lineKeys, changed: true };
+  }
+  return refuse;
 }

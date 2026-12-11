@@ -1019,3 +1019,40 @@ describe('createRecommendationGates — a meta-title that cannot be applied is h
     assert.doesNotMatch(String(r.blockedReason || ''), /visible headline/);
   });
 });
+
+describe('SRANK-49: the shared gate stops a blog on a landing-page site, whichever producer found it', () => {
+  const landing = { ...baseSite, url_file_map: { ...(baseSite.url_file_map || {}), newContentTargets: { 'blog-outline': { dir: 'src/blog', extension: '.md' }, 'landing-page': { mode: 'clone-sibling', topicsAsLandingPages: true } } } };
+  test('blog-outline is dropped with its own reason', async () => {
+    const r = await createRecommendationGates(1, landing, neutralDeps()).evaluate('blog-outline', { topic: 'x' });
+    assert.equal(r.drop, 'landing-site-writes-no-blogs');
+  });
+  test('a landing page on the same site is not dropped by it', async () => {
+    const r = await createRecommendationGates(1, landing, neutralDeps()).evaluate('landing-page', { topic: 'x' });
+    assert.notEqual(r.drop, 'landing-site-writes-no-blogs');
+  });
+});
+
+describe('SRANK-49: internal links on a data-object post are decided before drafting, with the apply route\'s own answer', () => {
+  const site = { ...baseSite, id: 8862, website_domain: 'acme.com', url_file_map: { patterns: [{ match: '^/([a-z0-9-]+)/?$', file: 'src/app/$1/page.tsx' }] } };
+  const page = 'https://acme.com/how-to-get-your-noc';
+  const POST = 'import GeneratedBlogPost from "@/components/GeneratedBlogPost";\n\nconst post = {\n  "title": "NOC",\n  "sections": [\n    { "heading": "A", "body": "b" }\n  ]\n};\n\nexport default function Page() {\n  return <GeneratedBlogPost {...post} />;\n}\n';
+  const gatesWith = (tpl) => createRecommendationGates(8862, site, { ...neutralDeps(), fetchFile: async (_s, path) => (path === 'src/app/how-to-get-your-noc/page.tsx' ? { content: POST } : path === 'src/components/GeneratedBlogPost.tsx' ? (tpl == null ? null : { content: tpl }) : null) });
+  test('a template that draws its own related cards: dropped before any draft is written', async () => {
+    const r = await gatesWith('const related = relatedPosts(slug, categories);').evaluate('internal-links', { page });
+    assert.equal(r.drop, 'template-shows-own-related-links');
+  });
+  test('a post that still carries our earlier managed list is NOT dropped: the removal has to reach the apply step', async () => {
+    const withList = POST.replace('"sections": [', '"sections": [\n    /* SEOAI:INTERNALLINKS:START */\n    { heading: "Related guides", body: "- [a](/a)", },\n    /* SEOAI:INTERNALLINKS:END */');
+    const g = createRecommendationGates(8862, site, { ...neutralDeps(), fetchFile: async (_s, path) => (path === 'src/app/how-to-get-your-noc/page.tsx' ? { content: withList } : path === 'src/components/GeneratedBlogPost.tsx' ? { content: 'const related = relatedPosts(slug);' } : null) });
+    assert.notEqual((await g.evaluate('internal-links', { page })).drop, 'template-shows-own-related-links');
+  });
+  test('a template that takes relatedSlugs is not blocked as template-driven (the route can carry the links)', async () => {
+    const r = await gatesWith('relatedSlugs?: string[]').evaluate('internal-links', { page });
+    assert.notEqual(r.drop, 'template-shows-own-related-links');
+    assert.doesNotMatch(r.blockedReason || '', /no page markup of its own/);
+  });
+  test('an unreadable template never drops the recommendation', async () => {
+    const r = await gatesWith(null).evaluate('internal-links', { page });
+    assert.notEqual(r.drop, 'template-shows-own-related-links');
+  });
+});

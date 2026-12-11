@@ -1883,3 +1883,30 @@ test('explainLineGap says which front-matter problem it is, not always "no-front
   assert.equal(explainLineGap('---\ndescription: "x"\n---\nbody', 'seoTitle'), 'no-seoTitle-line-in-front-matter');
   assert.equal(explainLineGap('---\ntitle: "x"\n---\nbody', 'title'), 'front-matter-value-not-safe-to-annotate');
 });
+
+import { isNavigationTemplate as isNavTpl } from './marker-merge.js';
+import { test as navTest } from 'node:test';
+import navAssert from 'node:assert/strict';
+navTest('SRANK-49: a links template captured from the header or menu is recognised, a content block (even with card-header) is not', () => {
+  navAssert.equal(isNavTpl({ wrapper: '<ul class="nav-menu">{{items}}</ul>' }), true);
+  navAssert.equal(isNavTpl({ item: '<a class="text-sm nav-link" href="{{url}}">' }), true);
+  navAssert.equal(isNavTpl('<header class="x"><ul>'), true);
+  navAssert.equal(isNavTpl({ wrapper: '<nav aria-label="Related">{{ROWS}}</nav>' }), false, 'a bare <nav> may be a real related-links block');
+  navAssert.equal(isNavTpl({ wrapper: '<div class="card card-header">' }), false);
+  navAssert.equal(isNavTpl({ wrapper: '<section class="related-guides">' }), false);
+  navAssert.equal(isNavTpl(null), false);
+});
+
+navTest("SRANK-49: production's stored links templates (2026-12-10): footer and page-shell captures refused, content blocks kept", () => {
+  const live = {
+    admizz: '<ul class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-4 min-h-[80vh] overflow-x-clip">\n{{ROWS}}\n</ul>',
+    mobilise: '<ul class="footer-link-list section">\n{{ROWS}}\n</ul>',
+    chayce: '<ul class="container v2-steps v2-sec">\n{{ROWS}}\n</ul>',
+    superrank: '<ul class="container checks section">\n{{ROWS}}\n</ul>',
+    zennly: '<ul class="mx-auto max-w-7xl px-6 mt-3 flex flex-col gap-2 max-w-4xl px-5 py-10">\n{{ROWS}}\n</ul>',
+    zunkiree: '<ul class="container-custom space-y-1 sm:space-y-3 px-4 py-12 sm:px-6 sm:py-16 lg:px-8 lg:py-20">\n{{ROWS}}\n</ul>',
+  };
+  const verdict = Object.fromEntries(Object.entries(live).map(([k, wrapper]) => [k, isNavTpl({ wrapper })]));
+  navAssert.deepEqual(verdict, { admizz: true, mobilise: true, chayce: false, superrank: false, zennly: false, zunkiree: false });
+  navAssert.equal(isNavTpl({ wrapper: '<footer><ul>' }), true);
+});

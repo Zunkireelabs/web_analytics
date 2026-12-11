@@ -60,8 +60,10 @@ export function formatProductFacts(rows) {
 // Returns '' for a website tenant, a site with no verified facts yet, or any
 // lookup failure — generation then proceeds exactly as it did before this
 // existed (never a fabricated fallback, never a blocked draft).
-export async function loadProductFactsFor(site, { getKnowledge = getProductKnowledge } = {}) {
-  if (!site || site.property_type !== 'product') return '';
+// includeWebsites: a landing page on ANY site is checked against these facts by the positioning guard, so its writer must see them too (SRANK-49:
+// Chayce is a 'website' site and 48 landing pages were refused for describing offerings the writer had never been shown).
+export async function loadProductFactsFor(site, { getKnowledge = getProductKnowledge, includeWebsites = false } = {}) {
+  if (!site || (site.property_type !== 'product' && !includeWebsites)) return '';
   try {
     return formatProductFacts(await getKnowledge(site.id, 'verified'));
   } catch (e) {

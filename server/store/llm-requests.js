@@ -67,13 +67,16 @@ export async function sweep() {
   await query(`DELETE FROM llm_requests WHERE status IN ('done', 'failed', 'expired') AND created_at < now() - ($1::int * interval '1 day')`, [RETENTION_DAYS]);
 }
 
+// The quick fixes go first, so the day's meta titles, FAQs and internal links are done for every client before a long blog draft holds the worker.
+export const SMALL_FIXES_FIRST = ['meta-title', 'faq', 'internal-links'];
+
 /** The worker's side: takes up to `limit` waiting requests, oldest first. Two workers can never take the same one. */
-export async function claimRequests(workerId, limit = 1) {
+export async function claimRequests(workerId, limit = 1, preferSite = null) {
   const { rows } = await query(
     `UPDATE llm_requests SET status = 'claimed', worker_id = $1, claimed_at = now(), attempts = attempts + 1
-      WHERE id IN (SELECT id FROM llm_requests WHERE status = 'pending' AND expires_at > now() ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED)
+      WHERE id IN (SELECT id FROM llm_requests WHERE status = 'pending' AND expires_at > now() ORDER BY (generator_id = ANY($3::text[])) DESC, (site_id = $4::int) DESC NULLS LAST, id LIMIT $2 FOR UPDATE SKIP LOCKED)
       RETURNING id, site_id, generator_id, system_text, user_text, options`,
-    [workerId, Math.max(1, Math.min(limit, 5))],
+    [workerId, Math.max(1, Math.min(limit, 5)), SMALL_FIXES_FIRST, Number.isInteger(preferSite) ? preferSite : null],
   );
   return rows.map((r) => ({ id: r.id, siteId: r.site_id, generatorId: r.generator_id, system: r.system_text, user: r.user_text, options: r.options || {} }));
 }

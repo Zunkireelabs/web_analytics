@@ -48,7 +48,7 @@ export function makeHandlers({ store = realStore, env = process.env, now = Date.
       const limit = Math.max(1, Math.min(Number(req.body?.limit) || 1, 5));
       const deadline = now() + Math.max(0, Math.min(Number(req.body?.waitMs) || 0, MAX_WAIT_MS));
       for (;;) {
-        const requests = await store.claimRequests(workerId, limit);
+        const requests = await store.claimRequests(workerId, limit, Number(req.body?.preferSite) || null);
         if (requests.length || now() >= deadline) return res.json({ requests });
         await sleep(POLL_MS);
       }

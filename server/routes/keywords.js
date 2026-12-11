@@ -268,6 +268,8 @@ router.put('/internal/keywords/:siteId/gaps/:gapId', async (req, res, next) => {
     let actionCenter = null;
     if (status === 'approved') {
       actionCenter = await createActionCenterRecommendationForGap(req.params.siteId, updated);
+      // Held (a landing-page site writes no blogs): nothing was created, so nothing was decided.
+      if (actionCenter?.held) await updateKeywordGapStatus(req.params.siteId, req.params.gapId, 'pending_review');
     }
 
     res.json({ ...updated, actionCenter });
@@ -302,6 +304,7 @@ router.post('/internal/keywords/:siteId/gaps/:gapId/request-blog', async (req, r
       deferDraft: true,
       clientRequested: true,
     });
+    if (actionCenter?.held) await updateKeywordGapStatus(req.params.siteId, req.params.gapId, 'pending_review');
     res.json({ ...updated, actionCenter });
   } catch (e) { next(e); }
 });

@@ -60,7 +60,7 @@ after(() => { server?.close(); rmSync(dir, { recursive: true, force: true }); })
 const waitFor = async (fn, ms = 20_000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await new Promise((r) => setTimeout(r, 100)); } return false; };
 function startWorker(extraEnv = {}) {
   const worker = fileURLToPath(new URL('../../tools/claude-code-worker/worker.mjs', import.meta.url));
-  const child = spawn(process.execPath, [worker], { env: { ...process.env, SUPERRANK_URL: base, LLM_WORKER_TOKEN: TOKEN, CLAUDE_BIN: fakeClaude, WORKER_CONCURRENCY: '1', WORKER_CLAUDE_CONFIG_DIR: join(dir, 'profile'), WORKER_ID: 'e2e-laptop', ...extraEnv }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [worker], { env: { ...process.env, SUPERRANK_URL: base, LLM_WORKER_TOKEN: TOKEN, CLAUDE_BIN: fakeClaude, WORKER_CONCURRENCY: '1', WORKER_CLAUDE_CONFIG_DIR: join(dir, 'profile'), WORKER_WORK_DIR: join(dir, 'work'), WORKER_RESULTS_DIR: join(dir, 'results'), WORKER_ID: 'e2e-laptop', ...extraEnv }, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
   return { child, output: () => out };
 }
@@ -75,9 +75,9 @@ describe('the real worker program against the real endpoint code', () => {
     const call = JSON.parse(readFileSync(argsLog, 'utf8').trim().split('\n')[0]);
     assert.equal(call.sys, 'SYSTEM PROMPT TEXT', 'the system prompt reached claude through a file');
     assert.equal(call.input, 'USER PROMPT TEXT', 'the user prompt reached claude on stdin');
-    assert.deepEqual(call.cwdFiles.filter((f) => f !== 'system.txt'), [], 'it ran in an empty directory');
+    assert.deepEqual(call.cwdFiles.filter((f) => f !== `system-${id}.txt`), [], 'it ran in the work folder holding only this request\'s own input');
     assert.equal(call.configDir, join(dir, 'profile'), 'it used its own isolated profile, not the person\'s');
-    for (const f of ['--tools', '--no-session-persistence', '--setting-sources', '--disable-slash-commands', '--strict-mcp-config']) assert.ok(call.args.includes(f), f);
+    for (const f of ['--tools', '--session-id', '--setting-sources', '--disable-slash-commands', '--strict-mcp-config']) assert.ok(call.args.includes(f), f);
 
     assert.match(output(), /picked up/); assert.match(output(), /done in [\d.]+s \(\d+ characters\)/);
     assert.ok(!/USER PROMPT TEXT|SYSTEM PROMPT TEXT/.test(output()), 'no prompt content in the log');
