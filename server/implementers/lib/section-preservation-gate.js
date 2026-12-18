@@ -112,6 +112,48 @@ export function findRemovedSections(beforeContent, afterContent) {
   return losses;
 }
 
+// What a tag count cannot see: the page's title, its canonical, its JSON-LD, and a paragraph that is simply gone.
+const MARKER_REGION_RE = /<!--\s*SEOAI:([\w-]+):START\s*-->[\s\S]*?<!--\s*SEOAI:\1:END\s*-->|\{\/\*\s*SEOAI:([\w-]+):START\s*\*\/\}[\s\S]*?\{\/\*\s*SEOAI:\2:END\s*\*\/\}/g;
+const TITLE_CHANGE_PERMITTED_ACTION_TYPES = new Set(['meta-title', 'refresh-content']);
+const JSON_LD_REMOVAL_PERMITTED_ACTION_TYPES = new Set(['schema', 'schema-repair']);
+const plain = (s) => String(s).replace(/<[^>]*>/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim();
+const titleOf = (text) => {
+  const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
+  const raw = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(text)?.[1] ?? (front && /^title:[ \t]*(.+)$/m.exec(front)?.[1]);
+  return raw ? plain(raw).replace(/^(["'])(.*)\1$/, '$2') : null;
+};
+const hasCanonical = (text) => /rel=["']?canonical\b/i.test(text);
+const jsonLdCount = (text) => (text.match(/application\/ld\+json/gi) || []).length;
+function paragraphsOf(text, path) {
+  if (!/\.(md|markdown)$/i.test(path || '')) return [...text.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)].map((m) => plain(m[1]));
+  return text.replace(/^---\r?\n[\s\S]*?\r?\n---/, '').split(/\n[ \t]*\n/).map((b) => b.trim())
+    .filter((b) => b && !/^(#|\||[-+*]\s|\d+\.\s|<|\{|```|>|!\[)/.test(b)).map(plain);
+}
+
+/** Pure. Content losses between the file as it is and as it would be committed. */
+export function findRemovedContent(beforeContent, afterContent, { path = '', actionType = null } = {}) {
+  const before = String(beforeContent || '').replace(HTML_COMMENT_RE, (c) => (/SEOAI:/.test(c) ? c : ''));
+  const after = String(afterContent || '').replace(HTML_COMMENT_RE, (c) => (/SEOAI:/.test(c) ? c : ''));
+  const losses = [];
+  const title = titleOf(before);
+  if (title && !TITLE_CHANGE_PERMITTED_ACTION_TYPES.has(actionType) && titleOf(after) !== title) {
+    losses.push(titleOf(after) ? `page title changed from "${title.slice(0, 120)}" to "${titleOf(after).slice(0, 120)}"` : `page title "${title.slice(0, 120)}" removed`);
+  }
+  if (hasCanonical(before) && !hasCanonical(after)) losses.push('canonical link removed');
+  if (!JSON_LD_REMOVAL_PERMITTED_ACTION_TYPES.has(actionType) && jsonLdCount(after) < jsonLdCount(before)) {
+    losses.push(`${jsonLdCount(before) - jsonLdCount(after)} JSON-LD block(s) removed`);
+  }
+  // A rewritten paragraph is allowed (the count holds); text inside a SEOAI marker is ours to replace. Only fewer paragraphs AND missing text is a deletion.
+  // shortcut: a paragraph replaced by an unrelated one keeps the count and passes; compare word overlap if that ships.
+  const own = paragraphsOf(before.replace(MARKER_REGION_RE, ''), path);
+  if (paragraphsOf(after.replace(MARKER_REGION_RE, ''), path).length < own.length) {
+    const all = plain(after);
+    const gone = own.filter((p) => p.length >= 40 && !all.includes(p));
+    if (gone.length) losses.push(`${gone.length} paragraph(s) deleted, starting "${gone[0].slice(0, 100)}"`);
+  }
+  return losses;
+}
+
 // Action types whose PURPOSE includes removing markup — CLAUDE.md §2's own
 // "unless the task explicitly requires removal" carve-out, kept as an
 // explicit, reviewable list rather than inferred, so adding a new removing
@@ -136,27 +178,42 @@ export const REMOVAL_PERMITTED_ACTION_TYPES = new Set([
 /**
  * @returns {{ok: true}} | {{ok: false, reason: 'section-removed', error: string, losses: Array}}
  *
- * Fails OPEN on its own plumbing (a file it cannot read on the base branch),
- * the same contract checkTemplateFreshness documents and findSyncCorruption
- * follows: an unreadable base is "we learned nothing", never "the draft
- * deleted a section". A brand-new file has no before-state and nothing to
- * preserve, which is the common case for every net-new page generator.
+ * A brand-new file (the read returns null: 404) has no before-state and nothing
+ * to preserve. A read that FAILS is not that: nothing can be said about the file,
+ * so the push is held as a retryable GitHub failure instead of passing unchecked.
  *
  * `ref` is passed in by the caller (github-ops.js's own baseBranch(site))
  * rather than imported from there — this module is imported BY github-ops.js,
  * and importing back would make a cycle for one trivial expression.
  */
-export async function validateSectionPreservation(site, draft, files, { fetchFile = getFileContent, ref = null } = {}) {
+export async function validateSectionPreservation(site, draft, files, { fetchFile = getFileContent, ref = null, batchRef = null } = {}) {
   if (REMOVAL_PERMITTED_ACTION_TYPES.has(draft?.action_type)) return { ok: true };
 
   const baseRef = ref || site?.repo_default_branch || 'main';
 
   for (const file of files) {
     // eslint-disable-next-line no-await-in-loop -- fail on the first real loss, in file order, same as validateRenderingBatch
-    const existing = await fetchFile(site, file.path, baseRef).catch(() => null);
-    if (!existing?.content) continue; // net-new file, or unreadable: nothing provably lost
+    let existing; let current;
+    try {
+      existing = await fetchFile(site, file.path, baseRef);
+      // Title and paragraphs are compared with what the file is NOW on today's batch branch, so an earlier draft's own title change is not blamed on this one.
+      current = (batchRef && await fetchFile(site, file.path, batchRef)) || existing;
+    } catch (err) {
+      console.warn(`[section-preservation-gate] ${file.path} could not be read:`, err?.message || err); // operator log only; the customer-facing text carries no raw error
+      return {
+        ok: false,
+        reason: 'base-unreadable',
+        error: `${file.path} could not be read to check that nothing is being removed from it, so this change could not be pushed to GitHub right now — it will be tried again.`,
+        path: file.path,
+      };
+    }
+    if (!existing?.content) continue; // net-new file: nothing to lose
 
-    const losses = findRemovedSections(existing.content, file.content);
+    const losses = [
+      ...findRemovedSections(existing.content, file.content),
+      // A rollback restores an older file on purpose.
+      ...(/-rollback$/.test(String(draft?.id ?? '')) ? [] : findRemovedContent(current.content, file.content, { path: file.path, actionType: draft?.action_type })),
+    ];
     if (losses.length) {
       return {
         ok: false,

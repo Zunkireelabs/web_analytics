@@ -41,6 +41,16 @@ describe('which phase a project is in (one calendar for every client: gather Sat
   });
 });
 
+describe('a missed ship Sunday', () => {
+  const phase = (today, last) => cyclePhase({ lastCycleAt: last && `${last}T06:00:00Z`, now: new Date(`${today}T06:00:00Z`), anchor: '2026-11-29' }).phase;
+  test('ships on the Monday', () => assert.equal(phase('2026-12-14', '2026-11-29'), 'ship'));
+  test('not on the Monday when the Sunday did ship', () => assert.equal(phase('2026-12-14', '2026-12-13'), 'wait'));
+  test('not on the Monday of an off week', () => assert.equal(phase('2026-12-07', '2026-11-29'), 'wait'));
+  test('not on the Tuesday', () => assert.equal(phase('2026-12-15', '2026-11-29'), 'wait'));
+  test('not twice on the Monday', () => assert.equal(phase('2026-12-14', '2026-12-14'), 'wait'));
+  test('after a Monday ship the next calendar Sunday still ships', () => assert.equal(phase('2026-12-27', '2026-12-14'), 'ship'));
+});
+
 describe('one cycle never floods a client', () => {
   const gaps = Array.from({ length: 30 }, (_, i) => ({ id: i + 1, priority: 'medium', search_volume: i }));
   test('at most KEYWORD_CYCLE_MAX ship, best first; the rest wait', () => {

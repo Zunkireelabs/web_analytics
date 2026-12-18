@@ -16,6 +16,7 @@
 // configured, so a site never loses keyword-gap discovery outright while
 // waiting on credentials.
 
+import { gateIdeasByRelevance } from './topic-relevance.js';
 import { resolveOwnDomain } from './site-domain.js';
 import { analyzePageUrl } from './page-content.js';
 import { callLLMForJson } from '../../llm.js';
@@ -219,7 +220,11 @@ export async function runKeywordDemandIfDue(site, { deps = {} } = {}) {
   const { ideas, failedLocations, errors = [] } = paid
     ? await (deps.fetchIdeas || fetchIdeasAcrossLocations)(seedTerms, locations, { siteId: site.id })
     : { ideas: [], failedLocations: locations, errors: [] };
-  const top = ideas.slice(0, MAX_GAPS_PER_RUN);
+  // Relevance gate before anything is saved (no model call): off-topic phrases near a seed term never become keywords. If the profile cannot be loaded only noise is dropped.
+  const gateCtx = await (deps.loadBusinessContext || (async (id) => (await import('../../lib/tenant-context.js')).loadBusinessContext(id, { agent: 'keyword' })))(site.id).catch(() => null);
+  const { kept, dropped } = gateIdeasByRelevance(ideas, gateCtx);
+  if (dropped.length) console.log(`[keyword-demand] site ${site.id}: relevance gate dropped ${dropped.length} of ${ideas.length} idea(s), e.g. "${dropped[0].keyword}" (${dropped[0].reason}).`);
+  const top = kept.slice(0, MAX_GAPS_PER_RUN);
 
   if (top.length) {
     const gaps = top.map((idea) => ({

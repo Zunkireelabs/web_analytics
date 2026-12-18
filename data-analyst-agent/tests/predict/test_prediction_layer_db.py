@@ -25,7 +25,7 @@ pytestmark = [
 
 from app.api.routes.scorecard import get_prediction_scorecard  # noqa: E402
 from app.db.models import (  # noqa: E402
-    Client, ForecastPoint, ForecastRun, Insight, MetricCatalog, MetricObservation, PageQueryObservation, PredictedIssue, PredictionLog,
+    Client, ForecastPoint, ForecastRun, Insight, KeywordPrediction, MetricCatalog, MetricObservation, PageQueryObservation, PredictedIssue, PredictionLog,
 )
 from app.db.session import SessionLocal  # noqa: E402
 from app.forecast.run import _forecast_one  # noqa: E402
@@ -39,11 +39,10 @@ AS_OF = date(2026, 11, 23)          # a Monday: the week now starting is the one
 FALLING, STEADY, TINY = "https://example.test/falling", "https://example.test/steady", "https://example.test/tiny"
 
 
-async def _seed(through: date):
+async def _seed(through: date, start: date = date(2026, 6, 22)):
     """22 weeks of daily history ending on `through`. Site clicks/impressions drift down a little; one page collapses in its latest
     weeks, one is steady, one is below the noise floor."""
     rng = np.random.default_rng(7)
-    start = date(2026, 6, 22)
     days = [start + timedelta(days=i) for i in range((through - start).days + 1)]
     async with SessionLocal() as s:
         if await s.get(Client, CID) is None:
@@ -65,6 +64,11 @@ async def _seed(through: date):
         await s.commit()
 
 
+@pytest.fixture(autouse=True)
+def _predictions_on(monkeypatch):
+    monkeypatch.setattr(settings, "predictions_enabled", True)   # this file tests the layer itself; the switch has its own tests
+
+
 @pytest_asyncio.fixture(autouse=True, loop_scope="module")
 async def _clean():
     async def wipe():
@@ -76,6 +80,17 @@ async def _clean():
     await wipe()
 
 
+async def test_switched_off_writes_no_prediction_row_for_a_client_that_would_get_them(monkeypatch):
+    monkeypatch.setattr(settings, "predictions_enabled", False)
+    await _seed(through=date(2026, 11, 22))                          # the same history that the test below turns into predictions
+    await run_predictions(as_of=AS_OF)
+    async with SessionLocal() as s:
+        for table in (PredictionLog, PredictedIssue, KeywordPrediction):
+            assert (await s.execute(select(table).where(table.client_id == CID))).first() is None, table.__tablename__
+        assert (await s.execute(select(Insight).where(Insight.client_id == CID, Insight.insight_type == "forecast_risk"))).first() is None
+
+
+@pytest.mark.asyncio(loop_scope="module")
 async def test_predictions_are_written_scored_and_honest_end_to_end():
     await _seed(through=date(2026, 11, 22))
     await run_predictions(as_of=AS_OF)
@@ -212,3 +227,102 @@ async def test_a_client_with_no_predictions_gets_an_empty_honest_scorecard():
     page = card["page_decline_warnings"]
     assert page["predicted"] == 0 and page["n"] == 0 and page["hit_rate"] is None and all(b["n"] == 0 for b in page["bands"])
     assert card["unit"] == "percent" and card["notes"]
+
+
+# --- GET /outlook against the real tables, on exactly the minimum history (MIN_WEEKS full weeks; 8 is one short) -----------------------------------------
+from app.api.routes import outlook as outlook_route  # noqa: E402
+
+from app.predict.outlook import MIN_WEEKS  # noqa: E402
+MIN_FROM = AS_OF - timedelta(weeks=MIN_WEEKS)           # exactly MIN_WEEKS full Monday-start weeks before the week being predicted
+
+
+def _today_is(monkeypatch, day: date):
+    class _D(date):
+        @classmethod
+        def today(cls):
+            return day
+    monkeypatch.setattr(outlook_route, "date", _D)
+
+
+async def _outlook():
+    async with SessionLocal() as s:
+        return await outlook_route.get_outlook(client=await s.get(Client, CID), session=s)
+
+
+async def test_outlook_with_the_minimum_weeks_returns_a_forecast_and_hides_every_unmeasured_percentage(monkeypatch):
+    _today_is(monkeypatch, AS_OF)
+    await _seed(through=AS_OF - timedelta(days=1), start=MIN_FROM)
+    await run_predictions(as_of=AS_OF)
+    out = await _outlook()
+    assert out["status"] == "ok", out
+    fc = out["forecast"]
+    assert fc["nextWeek"] == "2026-11-23" and len(fc["history"]) == min(MIN_WEEKS, 8) and len(fc["future"]) == 3
+    assert fc["clicks"]["low"] <= fc["clicks"]["predicted"] <= fc["clicks"]["high"]
+    assert fc["accuracy"] is None and out["lastWeek"] is None                  # nothing has been scored yet: no invented accuracy
+    assert out["issues"], "the collapsing page must still be listed"
+    for i in out["issues"]:                                                     # no resolved outcomes: no percentage, no loss figure
+        assert i["likelihoodPct"] is None and i["expectedLossClicks"] is None and i["bandResolved"] == 0
+    assert out["keywords"] == [] or all(k["likelihoodPct"] is None for k in out["keywords"])
+
+
+async def test_outlook_with_eight_weeks_is_one_short_and_says_so(monkeypatch):
+    _today_is(monkeypatch, AS_OF)
+    await _seed(through=AS_OF - timedelta(days=1), start=MIN_FROM + timedelta(weeks=1))
+    out = await _outlook()
+    assert out["status"] == "not-ready" and out["weeksOfHistory"] == 8 and str(MIN_WEEKS) in out["message"]
+
+
+async def test_outlook_with_history_but_no_prediction_yet_says_so(monkeypatch):
+    _today_is(monkeypatch, AS_OF)
+    await _seed(through=AS_OF - timedelta(days=1), start=MIN_FROM)
+    out = await _outlook()
+    assert out["status"] == "not-ready" and "first prediction" in out["message"]
+
+
+async def test_outlook_is_switched_off_with_the_switch(monkeypatch):
+    monkeypatch.setattr(settings, "predictions_enabled", False)
+    out = await _outlook_no_client()
+    assert out["status"] == "not-ready" and "switched off" in out["message"]
+
+
+async def _outlook_no_client():
+    return await outlook_route.get_outlook(client=None, session=None)       # the switch answers before either is touched
+
+
+# --- the rest of GET /outlook and /predicted-issues -----------------------------------------------------------------------------
+from types import SimpleNamespace  # noqa: E402
+
+
+async def test_outlook_after_a_week_shows_last_weeks_scored_forecast_but_still_no_issue_percentage(monkeypatch):
+    _today_is(monkeypatch, AS_OF)
+    await _seed(through=AS_OF - timedelta(days=1))
+    await run_predictions(as_of=AS_OF)
+    await _seed(through=date(2026, 11, 29))
+    _today_is(monkeypatch, date(2026, 11, 30))
+    await run_predictions(as_of=date(2026, 11, 30))
+    out = await _outlook()
+    assert out["status"] == "ok", out
+    clicks_row = next(r for r in out["lastWeek"] if r["label"] == "Clicks")
+    assert clicks_row["actual"] is not None and clicks_row["errorPct"] is not None          # last week's prediction was scored
+    assert out["forecast"]["accuracy"]["weeksChecked"] == 1
+    assert all(i["likelihoodPct"] is None for i in out["issues"])                             # one resolved outcome is far below a trusted band
+
+
+async def test_issue_percentage_appears_only_at_ten_resolved_outcomes_in_its_band():
+    issue = SimpleNamespace(id=1, page="/p", likelihood=0.72, expected_loss_clicks=40, reason="r", model="m", insight_id=None, target_week=AS_OF)
+    nine = [(0.71, True)] * 6 + [(0.74, False)] * 3
+    ten = nine + [(0.73, True)]
+    low, high = outlook_route._issue(issue, nine), outlook_route._issue(issue, ten)
+    assert low["likelihoodPct"] is None and low["expectedLossClicks"] is None and low["bandResolved"] == 9
+    assert high["likelihoodPct"] == 70 and high["expectedLossClicks"] == 40 and high["bandResolved"] == 10   # observed hit rate 7/10, not the model's 72%
+
+
+async def test_predicted_issues_endpoint_lists_the_falling_page_without_a_percentage_and_is_empty_when_switched_off(monkeypatch):
+    _today_is(monkeypatch, AS_OF)
+    await _seed(through=AS_OF - timedelta(days=1))
+    await run_predictions(as_of=AS_OF)
+    async with SessionLocal() as s:
+        got = await outlook_route.get_predicted_issues(weeks=3, client=await s.get(Client, CID), session=s)
+    assert FALLING in {i["page"] for i in got["issues"]} and all(i["likelihoodPct"] is None for i in got["issues"])
+    monkeypatch.setattr(settings, "predictions_enabled", False)
+    assert await outlook_route.get_predicted_issues(weeks=3, client=None, session=None) == {"issues": []}

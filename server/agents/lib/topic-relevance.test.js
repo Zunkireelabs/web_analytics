@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { validateTopics, decide, anchorHits, contentStems, JUDGE_SYSTEM, acceptedOnly } from './topic-relevance.js';
+import { validateTopics, decide, anchorHits, contentStems, JUDGE_SYSTEM, acceptedOnly, gateIdeasByRelevance } from './topic-relevance.js';
 import { normalizeProfile } from '../../lib/business-profile.js';
 
 const ev = [{ source: 'page', ref: 'u', summary: 's', quote: 'q' }];
@@ -149,5 +149,18 @@ describe('the judge prompt', () => {
     assert.ok(stems.includes('stop') && stems.includes('book'));
     assert.ok(!stems.some((x) => ['how', 'the', 'to'].includes(x)));
     assert.equal(contentStems('Bookings and booking and booked').length, 1);
+  });
+});
+
+describe('bulk keyword ideas are gated without a model', () => {
+  const idea = (keyword) => ({ keyword, searchVolume: 100 });
+  test('Zennly: off-topic ideas are dropped, salon booking ideas kept', () => {
+    const { kept, dropped } = gateIdeasByRelevance([idea('salon online booking software'), idea('protein powder for gym'), idea('appointment scheduling for spas'), idea('login')], ctx(zennly));
+    assert.deepEqual(kept.map((i) => i.keyword), ['salon online booking software', 'appointment scheduling for spas']);
+    assert.equal(dropped.length, 2);
+  });
+  test('no usable profile: only noise is dropped (nothing can be judged)', () => {
+    const { kept } = gateIdeasByRelevance([idea('protein powder for gym'), idea('login')], { status: 'missing', profile: null });
+    assert.deepEqual(kept.map((i) => i.keyword), ['protein powder for gym']);
   });
 });

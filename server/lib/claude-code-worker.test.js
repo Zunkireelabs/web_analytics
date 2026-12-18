@@ -48,6 +48,7 @@ describe('what a failure means for the queue', () => {
   test('a network blip is retried soon; anything else is final', () => {
     assert.equal(classifyClaudeError('fetch failed').kind, 'transient');
     assert.equal(classifyClaudeError('ECONNRESET').retryable, true);
+    assert.equal(classifyClaudeError('API Error: The socket connection was closed unexpectedly.').retryable, true);
     assert.deepEqual(classifyClaudeError('the model refused'), { kind: 'other', retryable: false, cooldownMs: 0 });
   });
 });

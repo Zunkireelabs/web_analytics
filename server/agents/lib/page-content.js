@@ -1,6 +1,7 @@
 import * as cheerio from 'cheerio';
 import { describeFetchFailure, describeHttpFailure } from '../../lib/errors.js';
 import { parseRobotsGroups, evaluateAccess } from '../../free-audit/robotsAccess.js';
+import { ANSWER_CRAWLER_TOKENS } from '../../ai-crawlers/bots.js';
 
 // Live-fetches a landing page and checks what's actually on it, so the
 // Opportunity Agent's recommendations are grounded in the real page instead
@@ -259,6 +260,17 @@ export function isDuplicateSchemaType(entry) {
   if (!entry) return true; // no identity information at all: keep the conservative, original behaviour
   const repeatedId = [...entry.ids.values()].some((n) => n > 1);
   return repeatedId || entry.anonymous >= 2 || (entry.anonymous >= 1 && entry.ids.size >= 1);
+}
+
+// A client-rendered shell: a script bundle and next to no text in the served HTML. Plain fetch cannot see what such a page says,
+// so "missing X" about it would be a guess. shortcut: only catches near-empty shells; a half-rendered page still gets checked.
+const SHELL_MAX_WORDS = 30;
+function isRenderDependent($) {
+  if (!$('script[src]').length) return false;
+  const body = $('body').clone();
+  body.find('script, style, noscript, template').remove();
+  if ((body.text().match(/\S+/g) || []).length >= SHELL_MAX_WORDS) return false;
+  return $('#root, #app, #__next, #__nuxt, #___gatsby, app-root, script[type="module"][src]').length > 0;
 }
 
 export function analyzePage(html, pageUrl) {
@@ -542,6 +554,11 @@ export function analyzePage(html, pageUrl) {
   const hasFreshnessMeta = $('meta[property="article:published_time"]').length > 0
     || $('meta[property="article:modified_time"]').length > 0;
   const hasFreshnessTimeTag = $('time[datetime]').length > 0;
+  // The article's own stated publish date. A bare <time> is not used: it is as often an event date.
+  const publishedRaw = $('meta[property="article:published_time"]').attr('content')
+    || $('[itemprop="datePublished"]').attr('content') || $('[itemprop="datePublished"]').attr('datetime') || '';
+  const publishedDay = /^\d{4}-\d{2}-\d{2}/.exec(publishedRaw.trim())?.[0];
+  const publishedDate = publishedDay && !Number.isNaN(Date.parse(publishedDay)) ? publishedDay : null;
 
   let host = null;
   let isRootPage = false;
@@ -1014,6 +1031,7 @@ export function analyzePage(html, pageUrl) {
     internalLinks, // transient, like bodyText — real hrefs for the technical-seo crawler, not meant for persisted facts on other callers
     internalLinkAnchors, // transient, like internalLinks — {href, text} pairs so a dead link's own anchor text survives to dead-link-intent.js
     wordCount,
+    renderDependent: isRenderDependent($),
     bodyText, // transient — callers should not persist this into stored facts (used only for LLM context); nav/header/footer/script/style already stripped, and sourced from a real content container when one is found — see extractMainText
     mainContentSelector, // transient — which MAIN_CONTENT_SELECTORS entry bodyText came from, null if it fell back to the whole (stripped) body
     htmlLang, // accessibility.js: null means no <html lang> attribute
@@ -1029,6 +1047,7 @@ export function analyzePage(html, pageUrl) {
     // GEO signals — see contentGapChecks below for the gap types these feed.
     hasAuthorSignal: hasAuthorSchema || hasAuthorMarkup,
     hasFreshnessSignal: hasFreshnessSchema || hasFreshnessMeta || hasFreshnessTimeTag,
+    publishedDate,
     hasReviewSchema,
     externalCitationDomainCount: externalCitationDomains.size,
     hasExternalCitations: externalCitationDomains.size >= 2,
@@ -1139,7 +1158,7 @@ export function rebuildFaqContainerText(containerHtml, newItems) {
 // heuristic: every "topical" word is pulled straight from the title, and
 // "consistent" means the body text actually contains it.
 export function titleKeywordConsistency(title, bodyText) {
-  const titleWords = [...new Set((title || '').toLowerCase().match(/[a-z0-9']+/g) || [])]
+  const titleWords = [...new Set((title || '').toLowerCase().match(/[\p{L}\p{M}\p{N}']+/gu) || [])]
     .filter((w) => w.length > 2 && !TITLE_STOPWORDS.has(w));
   if (titleWords.length === 0) return { checked: false, ratio: null, missingWords: [] };
   const body = (bodyText || '').toLowerCase();
@@ -1147,33 +1166,13 @@ export function titleKeywordConsistency(title, bodyText) {
   return { checked: true, ratio: (titleWords.length - missingWords.length) / titleWords.length, missingWords };
 }
 
-// Real-time answer-engine crawlers — the ones that actually fetch/browse a
-// page to ground a live AI answer, or (Google-Extended/Applebot-Extended)
-// opt a site into that vendor's own AI-answer features. Blocking one of
-// these is a genuine citation-readiness problem. Matches EXACTLY the "must
-// be Allow" list generators/llms-txt.js's own prompt defines — these two
-// files must never drift on what counts as an answer-engine crawler.
-//
-// Deliberately EXCLUDES CCBot and Bytespider (both training-data-only
-// scrapers, no live-citation role) — generators/llms-txt.js's own prompt
-// calls Bytespider out by name as "training-data scraping with no citation
-// benefit," and disallowing it (or CCBot) is a normal, even recommended,
-// choice that has no bearing on whether this site's pages can actually be
-// cited in a live AI answer. Confirmed as a real false-positive on a real
-// site: a robots.txt that correctly Allow'd every answer-engine bot while
-// disallowing only Bytespider was still reported as
-// robotsAllowsAiCrawlers: false before this fix, because the old version
-// of this list (AI_CRAWLER_AGENTS) lumped every "AI-related" token
-// together regardless of whether it fetches pages for live citation.
-const ANSWER_ENGINE_CRAWLER_AGENTS = ['GPTBot', 'ChatGPT-User', 'ClaudeBot', 'anthropic-ai', 'PerplexityBot', 'Google-Extended', 'Applebot-Extended'];
-
 // RFC 9309 evaluation (free-audit/robotsAccess.js, shared with the free audit so the two never drift):
 // for each known answer-engine user-agent, is the site root closed to it? Allow rules count, the longest
 // matching rule wins, a tie goes to Allow, a bot with its own group ignores "*", and "*"/"$" work in paths.
 // Still only answers the site-wide question (root closed or not); partial-path blocks are not a "block" here.
 export function robotsAllowsAiCrawlers(robotsTxt) {
   const groups = parseRobotsGroups(robotsTxt);
-  return !ANSWER_ENGINE_CRAWLER_AGENTS.some((bot) => !evaluateAccess(groups, bot, '/').allowed);
+  return !ANSWER_CRAWLER_TOKENS.some((bot) => !evaluateAccess(groups, bot, '/').allowed);
 }
 
 // Response headers only — never reads the body — for security-headers.js.
@@ -1207,25 +1206,29 @@ export async function fetchResponseHeaders(url) {
 // honestly report if it doesn't exist" shape those need, rather than a
 // third copy of this fetch-with-timeout-and-guard boilerplate.
 export async function fetchTextIfExists(url) {
+  // `reason` tells a real absence apart from a failed look, so a timeout or a 5xx is never read as "the file does not exist":
+  //   'not-found'  the server answered 404 or 410 (the file is genuinely absent)
+  //   'wrong-type' a 200 that served HTML (a catch-all route), which counts as absent
+  //   'fetch-error' anything else: bad URL, blocked host, network error, timeout, 5xx, 403, 429
   let hostname;
-  try { hostname = new URL(url).hostname; } catch { return { ok: false }; }
-  if (isPrivateOrLocalHost(hostname)) return { ok: false };
+  try { hostname = new URL(url).hostname; } catch { return { ok: false, reason: 'fetch-error' }; }
+  if (isPrivateOrLocalHost(hostname)) return { ok: false, reason: 'fetch-error' };
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
     const res = await fetch(url, { signal: controller.signal, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ZunkireeAnalyticsBot/1.0)' } });
-    if (!res.ok) return { ok: false };
+    if (!res.ok) return { ok: false, status: res.status, reason: res.status === 404 || res.status === 410 ? 'not-found' : 'fetch-error' };
     // A 200 alone isn't proof the file exists — a client-side-routed site with
     // a catch-all fallback route returns its homepage (200, text/html) for any
     // unknown path, including llms.txt/robots.txt/sitemap.xml. None of those
     // are ever legitimately served as HTML, so that content-type is treated
     // the same as a real 404: file not found.
     const contentType = res.headers.get('content-type') || '';
-    if (contentType.toLowerCase().includes('text/html')) return { ok: false };
+    if (contentType.toLowerCase().includes('text/html')) return { ok: false, status: res.status, reason: 'wrong-type' };
     return { ok: true, text: await res.text() };
   } catch {
-    return { ok: false };
+    return { ok: false, reason: 'fetch-error' };
   } finally {
     clearTimeout(timeout);
   }
@@ -1527,7 +1530,7 @@ export function inferSchemaType(pageUrl, schemaTypes = [], analysis = null) {
 function contentGapChecks(analysis, queryTexts = []) {
   const queries = Array.isArray(queryTexts) ? queryTexts : [queryTexts];
   const gaps = [];
-  if (analysis.isDeclaredDuplicate) return gaps;
+  if (analysis.isDeclaredDuplicate || analysis.renderDependent) return gaps;
   if (analysis.h1Count === 0) gaps.push({ type: 'Missing H1', detail: 'No H1 heading found.' });
   else if (analysis.h1Count > 1) gaps.push({ type: 'Missing H1', detail: `${analysis.h1Count} H1 tags found — should be exactly one.` });
   if (analysis.h2Count === 0) gaps.push({ type: 'Missing H2', detail: 'No H2 subheadings — thin content structure.' });

@@ -35,7 +35,7 @@ describe('fetchInvestigationEvidence', () => {
     assert.equal(evidence[0].source, 'data-analyst-investigation');
     assert.equal(evidence[0].ref, 'investigation:5');
     assert.match(evidence[0].summary, /Clicks dropped 20%/);
-    assert.match(evidence[0].summary, /Root cause: A canonical change was detected/);
+    assert.match(evidence[0].summary, /Likely explanation \(attribution, not proven cause\): A canonical change was detected/);
     assert.equal(evidence[0].meta.investigationId, 5);
     assert.deepEqual(evidence[0].meta.missingEvidence, ['GA4 conversion data']);
     assert.deepEqual(lastCall.path, '/clients/7/investigations');

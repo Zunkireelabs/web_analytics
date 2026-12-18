@@ -73,3 +73,39 @@ export function classifyUserAgent(ua) {
   const hit = BOTS.find((b) => b.pattern.test(s));
   return hit ? { bot: hit } : null;
 }
+
+// robots.txt tokens, and whether a block on each one keeps the site out of live AI answers. The ONE list for that question:
+// the free audit, the site agents and their findings all read it.
+//
+// Known crawler tokens used by AI answer engines / LLM training and browsing bots.
+// Source: each vendor's published crawler documentation (robots.txt user-agent tokens).
+//
+// `citationRelevant: false` marks bots whose ONLY documented purpose is
+// training a model on a dataset — they never fetch a page to answer a live
+// user question, so blocking one has no bearing on whether THIS site's
+// pages can actually be cited in a real AI answer. Deliberately excluded
+// from the pass/fail determination below (still reported if blocked, just
+// not penalized) — confirmed as a real false-negative in practice: a site
+// whose robots.txt correctly Allow's every real answer-engine crawler
+// while disallowing only Bytespider (a common, even recommended, choice)
+// was still failing this check outright before this distinction existed.
+export const ROBOTS_AI_TOKENS = Object.freeze([
+  { token: 'GPTBot', vendor: 'OpenAI', purpose: 'trains OpenAI models (ChatGPT search uses OAI-SearchBot)', citationRelevant: false },
+  { token: 'ChatGPT-User', vendor: 'OpenAI', purpose: 'fetches pages a user asks ChatGPT to browse', citationRelevant: true },
+  { token: 'OAI-SearchBot', vendor: 'OpenAI', purpose: 'powers ChatGPT search results/citations', citationRelevant: true },
+  { token: 'ClaudeBot', vendor: 'Anthropic', purpose: 'trains Claude models (answers use Claude-User / Claude-SearchBot)', citationRelevant: false },
+  { token: 'Claude-User', vendor: 'Anthropic', purpose: 'fetches pages a user asks Claude to browse', citationRelevant: true },
+  { token: 'Claude-SearchBot', vendor: 'Anthropic', purpose: 'powers Claude search/citations', citationRelevant: true },
+  { token: 'anthropic-ai', vendor: 'Anthropic', purpose: 'legacy Anthropic training crawler token', citationRelevant: false },
+  { token: 'PerplexityBot', vendor: 'Perplexity', purpose: 'powers Perplexity answers/citations', citationRelevant: true },
+  { token: 'Perplexity-User', vendor: 'Perplexity', purpose: 'fetches pages a user asks Perplexity to browse', citationRelevant: true },
+  { token: 'Google-Extended', vendor: 'Google', purpose: 'Gemini training and grounding (does not affect Google Search or AI Overviews)', citationRelevant: true },
+  { token: 'CCBot', vendor: 'Common Crawl', purpose: 'dataset widely used to train LLMs', citationRelevant: false },
+  { token: 'Bytespider', vendor: 'ByteDance', purpose: 'trains ByteDance/TikTok LLMs', citationRelevant: false },
+  { token: 'Amazonbot', vendor: 'Amazon', purpose: 'trains Amazon/Alexa AI', citationRelevant: false },
+  { token: 'Applebot-Extended', vendor: 'Apple', purpose: 'trains Apple Intelligence (opt-out only; does not affect Siri/Spotlight answers)', citationRelevant: false },
+  { token: 'meta-externalagent', vendor: 'Meta', purpose: 'trains Meta AI models', citationRelevant: false },
+]);
+
+// The tokens whose site-wide block is a real citation problem. Training-only tokens are deliberately not in here.
+export const ANSWER_CRAWLER_TOKENS = Object.freeze(ROBOTS_AI_TOKENS.filter((b) => b.citationRelevant).map((b) => b.token));

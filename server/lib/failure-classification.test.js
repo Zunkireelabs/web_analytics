@@ -209,6 +209,15 @@ describe('shouldRetry', () => {
 // callers that abandon work on a non-recoverable failure read exactly that
 // flag: on 2026-09-01 an hour of exhausted quota permanently destroyed 113
 // Quality-Gate-passed drafts that a retry would have shipped.
+describe('browser capacity', () => {
+  test('BROWSER_CAPACITY is retryable EXTERNAL_SERVICE, at the capture stage', () => {
+    const r = classifyFailure({ stage: 'live_capture', err: Object.assign(new Error('busy'), { code: 'BROWSER_CAPACITY' }) });
+    assert.equal(r.failureClass, FAILURE_CLASS.EXTERNAL_SERVICE);
+    assert.equal(r.errorCode, 'BROWSER_CAPACITY');
+    assert.equal(r.recoverable, true);
+  });
+});
+
 describe('GitHub rate limits', () => {
   test('a rate-limited error is EXTERNAL_SERVICE and recoverable', () => {
     const result = classifyFailure({ stage: 'github_api', err: Object.assign(new Error('...'), { rateLimited: true }) });

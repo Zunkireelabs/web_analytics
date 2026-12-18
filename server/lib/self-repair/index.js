@@ -132,7 +132,7 @@ export async function runSelfRepairForSite(siteId, deps = {}) {
 /** Every project, each in its own try: one project's failure never stops another's check. */
 export async function runSelfRepairForAllSites({ sites, log = console, ...deps } = {}) {
   if (selfRepairMode() === 'off') return [];
-  const list = sites || (await (deps.query || defaultQuery)(`SELECT id FROM sites WHERE repo_owner IS NOT NULL AND repo_name IS NOT NULL ORDER BY id`)).rows;
+  const list = sites || (await (deps.query || defaultQuery)(`SELECT id FROM sites WHERE repo_owner IS NOT NULL AND repo_name IS NOT NULL AND status IS DISTINCT FROM 'soft_deleted' ORDER BY id`)).rows;
   const out = [];
   for (const s of list) {
     try { out.push(await runSelfRepairForSite(s.id, deps)); }

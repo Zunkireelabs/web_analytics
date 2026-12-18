@@ -20,8 +20,14 @@ const LIGHT = new Set(LIGHT_CONTENT_TYPES);
  * @param {{ defaultBranch: string, stageBranch?: string|null, actionTypes: string[] }} p
  * @returns {{ base: string, goesToStage: boolean, reason: string }}
  */
-export function routeBatch({ defaultBranch, stageBranch = null, actionTypes = [] }) {
+export function routeBatch({ defaultBranch, stageBranch = null, actionTypes = [], stagingOnly = false }) {
   const stage = String(stageBranch || '').trim();
+  // Owner rule (sitePolicy.ownerRules.stagingOnly, e.g. MOBILISE): nothing goes to the production branch, light edits included. With no stage branch to
+  // send it to, the batch is blocked rather than sent to main.
+  if (stagingOnly) {
+    if (!stage || stage === defaultBranch) return { base: null, goesToStage: false, blocked: true, reason: 'staging-only-no-stage-branch' };
+    return { base: stage, goesToStage: true, reason: 'staging-only' };
+  }
   if (!stage || stage === defaultBranch) return { base: defaultBranch, goesToStage: false, reason: 'no-stage-branch' };
   const types = [...new Set((actionTypes || []).filter(Boolean))];
   // Nothing known about the batch: take the careful route rather than assume it is light.

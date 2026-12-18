@@ -34,3 +34,49 @@ jobs:
         run: npm run check-error-leaks
         env:
           CI_BASE_REF: origin/${{ github.base_ref }}
+
+  test:
+    name: Server tests
+    runs-on: ubuntu-latest
+    # Becomes a merge blocker only when "Server tests" is marked required in branch protection (a repo setting); mark it once it is green.
+    # A real Postgres (the same user, password and database name `npm test` points at), migrated from scratch: the database tests need the schema, and
+    # without it ~400 of them fail for lack of a database, not because of a bug.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U test -d test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DB_SSL: 'off'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Apply migrations to the throwaway database
+        run: node server/migrations/run.js
+        env:
+          DATABASE_URL: postgres://test:test@localhost:5432/test
+          GSC_PROPERTY: sc-domain:ci.example.test
+          GA4_PROPERTY_ID: '1'
+
+      # The design-validation e2e drives a real headless browser (same install as the Dockerfile).
+      - name: Install Chromium for the browser-driven tests
+        run: node node_modules/playwright/cli.js install --with-deps chromium
+
+      # npm test sets its own throwaway DATABASE_URL and refuses any non-local one.
+      - run: npm test

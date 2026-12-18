@@ -30,6 +30,14 @@ export function isMeasurableFix(generatorId, pageUrl) {
   return !SITE_LEVEL_GENERATOR_IDS.has(generatorId) && !!pageUrl;
 }
 
+// Why a change cannot be measured, in words a person can read. Stored on the row (in `delta`, which an unmeasurable row otherwise leaves empty) so
+// "unmeasurable" is never an unexplained bucket. null when the change IS measurable.
+export function unmeasurableReason(generatorId, pageUrl) {
+  if (SITE_LEVEL_GENERATOR_IDS.has(generatorId)) return `${generatorId} changes the whole site, so there is no single page whose clicks could be attributed to it.`;
+  if (!pageUrl) return 'No page URL was recorded for this change, so there is no page to measure.';
+  return null;
+}
+
 // Idempotent on draft_id (unique index): a draft that somehow merges twice
 // updates its pending row rather than accumulating duplicate measurements of
 // the same window. Never overwrites an already-completed measurement.
@@ -50,8 +58,8 @@ export function isMeasurableFix(generatorId, pageUrl) {
 export async function scheduleImpactMeasurement(siteId, { draftId, pageUrl, generatorId, mergedAt, goalId = null, deploymentId = null }) {
   const measurable = isMeasurableFix(generatorId, pageUrl);
   const { rows } = await query(
-    `INSERT INTO fix_impact (site_id, draft_id, page_url, generator_id, merged_at, measure_after, status, goal_id, deployment_id)
-     VALUES ($1, $2, $3, $4, COALESCE($5, now()), COALESCE($5, now()) + ($6 * interval '1 day'), $7, $8, $9)
+    `INSERT INTO fix_impact (site_id, draft_id, page_url, generator_id, merged_at, measure_after, status, goal_id, deployment_id, delta)
+     VALUES ($1, $2, $3, $4, COALESCE($5, now()), COALESCE($5, now()) + ($6 * interval '1 day'), $7, $8, $9, $10::jsonb)
      ON CONFLICT (draft_id) DO UPDATE
        SET merged_at = EXCLUDED.merged_at,
            measure_after = EXCLUDED.measure_after,
@@ -61,7 +69,8 @@ export async function scheduleImpactMeasurement(siteId, { draftId, pageUrl, gene
      WHERE fix_impact.status = 'pending'
      RETURNING *`,
     [siteId, draftId, pageUrl || null, generatorId, mergedAt || null, IMPACT_DELAY_DAYS,
-      measurable ? 'pending' : 'unmeasurable', goalId || null, deploymentId || null]
+      measurable ? 'pending' : 'unmeasurable', goalId || null, deploymentId || null,
+      measurable ? null : JSON.stringify({ reason: unmeasurableReason(generatorId, pageUrl) })]
   );
   return rows[0] || null;
 }
@@ -148,6 +157,41 @@ export async function getSiteSearchTotals(siteId, start, end) {
   };
 }
 
+// Other merged drafts on the SAME page inside [start, end]. Any hit means the page's movement belongs to several
+// changes at once, so the measurement cannot be attributed to one generator.
+export async function getOverlappingDraftIds(siteId, pageUrl, draftId, start, end) {
+  const { rows } = await query(
+    `SELECT draft_id FROM fix_impact
+      WHERE site_id = $1 AND page_url = $2 AND draft_id IS DISTINCT FROM $3
+        AND merged_at::date BETWEEN $4 AND $5
+      ORDER BY draft_id`,
+    [siteId, pageUrl, draftId, start, end]
+  );
+  return rows.map((r) => r.draft_id);
+}
+
+// The per-page CONTROL: the site's other pages that had no merged change anywhere in [before.start, after.end], summed
+// over each window. null when either window has no data, so the caller can fall back to the whole-site series.
+export async function getControlSearchTotals(siteId, page, windows) {
+  const { rows } = await query(
+    `SELECT CASE WHEN date <= $4::date THEN 'before' ELSE 'after' END AS side,
+            SUM(clicks)::int AS clicks, SUM(impressions)::int AS impressions
+       FROM gsc_breakdown b
+      WHERE b.site_id = $1 AND b.dim_type = 'page' AND b.dim_value <> $2
+        AND (b.date BETWEEN $3 AND $4 OR b.date BETWEEN $5 AND $6)
+        AND NOT EXISTS (SELECT 1 FROM fix_impact f
+                         WHERE f.site_id = b.site_id AND f.page_url = b.dim_value
+                           AND f.merged_at::date BETWEEN $3 AND $6)
+      GROUP BY 1`,
+    [siteId, page, windows.before.start, windows.before.end, windows.after.start, windows.after.end]
+  );
+  const side = (k) => rows.find((r) => r.side === k);
+  const before = side('before'), after = side('after');
+  if (!before?.impressions || !after?.impressions) return null;
+  const pick = (r) => ({ clicks: r.clicks, impressions: r.impressions });
+  return { before: pick(before), after: pick(after) };
+}
+
 // Measured outcomes for reporting. Only rows that actually produced a
 // measurement — 'pending'/'unmeasurable' rows would pad a report with entries
 // carrying no information.
@@ -175,6 +219,7 @@ export async function impactByGenerator(siteId) {
             ROUND(AVG((delta->>'avgPosition')::numeric), 2) AS avg_position_delta
        FROM fix_impact
       WHERE site_id = $1 AND status = 'measured' AND delta IS NOT NULL
+        AND delta->'overlap' IS NULL
       GROUP BY generator_id
       ORDER BY measured DESC`,
     [siteId]

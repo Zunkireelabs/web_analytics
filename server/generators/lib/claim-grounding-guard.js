@@ -35,7 +35,17 @@ const SCALE_CLAIM_RE = /\b(\d[\d,]*)\+?\s*(years?|clients?|customers?|businesses
 
 // A dollar/currency amount — pricing is explicitly named in landing-page.js's
 // own prompt as a fabrication-risk category.
-const PRICE_CLAIM_RE = /\$\s?[\d,]+(?:\.\d+)?/g;
+// Dollar, pound, euro and Nepali-rupee amounts: "$49", "£1,200", "€30", "NPR 5,000", "Rs. 500", "5,000 NPR".
+const PRICE_CLAIM_RE = /(?:[$£€]|\b(?:NPR|NRs?|Rs|USD|GBP|EUR)\.?)\s?[\d,]+(?:\.\d+)?|\b[\d,]+(?:\.\d+)?\s?(?:NPR|USD|GBP|EUR)\b/gi;
+
+// True when `token` appears in `context` not glued to other digits, so "15" is not "backed" by "2015" or "150", nor "$49" by "$499".
+function groundedIn(context, token) {
+  const t = token.toLowerCase();
+  for (let i = context.indexOf(t); i !== -1; i = context.indexOf(t, i + 1)) {
+    if (!/\d/.test(context[i - 1] || '') && !/\d/.test(context[i + t.length] || '')) return true;
+  }
+  return false;
+}
 
 // A bare percentage claim ("40% faster", "99% satisfaction").
 const PERCENT_CLAIM_RE = /\b\d{1,3}%/g;
@@ -143,7 +153,7 @@ export function findUngroundedClaims(content) {
     const key = `${number}:${unit.toLowerCase()}`;
     if (seenNumbers.has(key)) continue;
     seenNumbers.add(key);
-    if (context.includes(number)) continue;
+    if (groundedIn(context, number)) continue;
     // Exempt only when it's BOTH not framed as this business's own claim
     // AND explicitly attributed as general knowledge (e.g. "according to
     // industry reports") — a general-sounding number with no attribution
@@ -162,7 +172,7 @@ export function findUngroundedClaims(content) {
   }
 
   for (const match of new Set((text.match(PRICE_CLAIM_RE) || []))) {
-    if (context.includes(match.toLowerCase())) continue;
+    if (groundedIn(context, match.replace(/(\d),(?=\d)/g, '$1'))) continue;   // context has its thousands separators stripped
     issues.push({
       path: 'content', patternId: 'ungrounded-claim',
       detail: `Pricing claim "${match}" is not present in the supporting data this draft was given`,
@@ -175,7 +185,7 @@ export function findUngroundedClaims(content) {
     const match = m[0];
     if (seenPercents.has(match)) continue;
     seenPercents.add(match);
-    if (context.includes(match)) continue;
+    if (groundedIn(context, match)) continue;
     if (isExemptGeneralStatistic(text, m.index)) continue;
     const isOwnClaim = isFramedAsOwnBusinessClaim(text, m.index);
     issues.push({
@@ -199,4 +209,38 @@ export function findUngroundedClaims(content) {
   }
 
   return issues;
+}
+
+// The same check for generators whose output is not shaped as sections (FAQ and Q&A items, title options, a translation). Text and grounding are
+// put in one spelling first ("40 per cent" and "40 %" are "40%", "1.200" and "1,200" are "1200", Devanagari and Arabic-Indic digits are ASCII), so a
+// number that IS on the source page is never refused for how it is written.
+export const canonNumbers = (text) => String(text || '')
+  .replace(/[٠-٩۰-۹०-९]/g, (d) => String(d.charCodeAt(0) - (d >= '०' ? 0x966 : d >= '۰' ? 0x6f0 : 0x660)))
+  .replace(/(\d)[,.  ](?=\d{3}(?!\d))/g, '$1')
+  .replace(/(\d)\s?(?:per\s?cent\b|percent\b|%)/gi, '$1%')
+  .replace(/([$£€])\s+(?=\d)/g, '$1');
+
+const itemText = (c) => (c.items || []).flatMap((i) => [i?.question, i?.answer]);
+const GENERATED_TEXT = {
+  faq: itemText,
+  'qa-content': itemText,
+  'expand-content': (c) => (c.sections || []).flatMap((s) => [s?.heading, s?.body, ...(s?.table || []).flatMap((row) => Object.values(row || {}))]),
+  'meta-title': (c) => [...(c.titles || []), c.metaDescription],
+  translation: (c) => [c.translatedTitle, c.translatedMetaDescription, c.translatedContent],
+};
+// shortcut: the stored grounding is capped, so a figure only stated beyond the cap would be refused; raise the cap if long pages hit it.
+export const GROUNDING_CAP = 30000;
+export const groundingTextOf = (...parts) => parts.filter(Boolean).join('\n\n').slice(0, GROUNDING_CAP);
+
+export function findGeneratedClaims(generatorId, content) {
+  const textOf = GENERATED_TEXT[generatorId];
+  if (!textOf || !content || typeof content !== 'object') return [];
+  let grounding = content.groundingContext;
+  if (grounding == null && generatorId === 'translation' && !content.wholePost) grounding = groundingTextOf(content.sourceTitle, content.sourceMetaDescription, content.sourceContent);
+  // No grounding recorded (FAQ read from the site's own data, a restored title, a draft made before this check): nothing to check against.
+  if (typeof grounding !== 'string') return [];
+  return findUngroundedClaims({
+    sections: [{ body: canonNumbers(textOf(content).filter(Boolean).join('\n')) }],
+    groundingContext: canonNumbers(grounding),
+  });
 }

@@ -183,3 +183,17 @@ describe('collapseForInApp', () => {
     assert.equal(emailDeliverCalls[0].events.length, 5, 'email has its own one-per-day guard already');
   });
 });
+
+describe('a suppressed project (MOBILISE, 8874)', () => {
+  test('no channel runs and the gate is never consulted; another project still delivers', async () => {
+    site = { id: 8874, timezone: 'UTC' };
+    await deliverToAllChannels(8874, [{ type: 'x', severity: 'high', title: 't', body: 'b', findingIds: [] }]);
+    assert.equal(inAppDeliverCalls.length, 0);
+    assert.equal(emailDeliverCalls.length, 0);
+    assert.equal(gateCalls.length, 0);
+    site = { id: 8862, timezone: 'UTC' };
+    await deliverToAllChannels(8862, [{ type: 'x', severity: 'high', title: 't', body: 'b', findingIds: [] }]);
+    assert.equal(inAppDeliverCalls.length, 1);
+    assert.equal(emailDeliverCalls.length, 1);
+  });
+});

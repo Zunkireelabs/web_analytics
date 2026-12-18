@@ -521,14 +521,21 @@ const DAY_MS = 86400000;
 // The four plain checks shown for each project. Pure, so the wording and the
 // thresholds can be tested without a database.
 //   state: 'ok' (all good) | 'warn' (needs attention) | 'pending' (nothing to judge yet)
-export function summarizeProjectHealth({ site, dataAsOf, agentFailures24h = 0, now = Date.now() }) {
+export function summarizeProjectHealth({ site, dataAsOf, agentFailures24h = 0, now = Date.now(), dataError = false, ga4AsOf = undefined, gapDays = 0 }) {
   const gsc = Boolean(site.gsc_property);
   const ga4 = Boolean(site.ga4_property_id);
   const asOfMs = dataAsOf ? new Date(`${String(dataAsOf).slice(0, 10)}T00:00:00Z`).getTime() : null;
   const ageDays = asOfMs == null ? null : Math.floor((now - asOfMs) / DAY_MS);
 
-  const freshness = asOfMs == null
+  // `dataError`: the freshness lookup itself failed. That is "unknown", never "No data yet". `ga4AsOf` (when given) is judged too: GA4 is
+  // near-live, so past 3 days is stale. `gapDays`: days inside the expected window with no stored row at all.
+  const ga4AgeDays = ga4AsOf ? Math.floor((now - new Date(`${String(ga4AsOf).slice(0, 10)}T00:00:00Z`).getTime()) / DAY_MS) : null;
+  const freshness = dataError
+    ? { state: 'warn', text: 'Could not check data freshness' }
+    : asOfMs == null
     ? { state: 'warn', text: 'No data yet' }
+    : gapDays > 0 && ageDays <= 5 ? { state: 'warn', text: `${gapDays} ${gapDays === 1 ? 'day' : 'days'} missing in the last 2 weeks` }
+    : ga4AgeDays != null && ga4AgeDays > 3 && ageDays <= 5 ? { state: 'warn', text: `Analytics data ${ga4AgeDays} days old` }
     // Search Console data trails by a couple of days, so only flag it as stale past 5.
     : ageDays <= 5 ? { state: 'ok', text: ageDays <= 1 ? 'Up to date' : `Updated ${ageDays} days ago` }
       : { state: 'warn', text: `Last data ${ageDays} days ago` };

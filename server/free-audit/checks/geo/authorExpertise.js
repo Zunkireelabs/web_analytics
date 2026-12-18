@@ -12,7 +12,6 @@ export default function authorExpertise({ $ }) {
   const hasBylineMarkup =
     $('[rel="author"]').length > 0 ||
     $('[itemprop="author"]').length > 0 ||
-    $('meta[name="author"]').length > 0 ||
     $('.author, .byline, [class*="author-"], [class*="writer"], [class*="contributor"]').length > 0;
 
   const hasVisibleByline = hasBylineMarkup && !hasSchemaAuthor;

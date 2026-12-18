@@ -58,7 +58,7 @@ async def world(monkeypatch):
         import app.alerts.deliver as deliver
         import app.briefings.generator as gen
         monkeypatch.setattr(deliver, "push_predictive_alert", fake_push)
-        monkeypatch.setattr(deliver, "McpClient", lambda *_a, **_k: object())
+        monkeypatch.setattr(deliver, "require_mcp", lambda *_a, **_k: object())
         monkeypatch.setattr(gen, "call_llm", no_llm)
         yield pushed
     finally:

@@ -72,6 +72,11 @@ pull numbers, write a summary, email it, log it to a doc.
 
 ## 3. The weekly cycle — where the AI agents come in
 
+> **Out of date (2026-12-17).** This section describes the original Thursday-weekly model. Keyword and blog shipping now runs on one calendar for every client:
+> the worker gathers on Saturday and ships on Sunday, every second Sunday (a 15-day cycle), and blogs are booked on their own blog days
+> (`server/agents/lib/keyword-schedule.js`). The remaining steps below were not re-checked against `server/cron.js` when this note was added, so treat the
+> times and the 30-day rule as history and read `cron.js` for what actually runs.
+
 **Thursday, 08:00, site-local time** — a bigger clock fires and runs a chain
 of steps, in this order, per site:
 

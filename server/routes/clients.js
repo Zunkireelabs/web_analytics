@@ -10,9 +10,11 @@ import {
 } from '../implementers/lib/design-drift.js';
 import { projectAllComponentTemplates } from '../design-agent/lib/design-profile.js';
 
+import { parseRecipients } from '../lib/recipients.js';
 import { getSiteById, listSites, getHealthScoreOnOrBefore } from '../store/read.js';
 import { ga4Readiness } from '../lib/ga4-readiness.js';
-import { query as dbQuery } from '../db.js';
+import { query as dbQuery, pool } from '../db.js';
+import { applyReplan, rollbackReplan } from '../agents/lib/verification-replan.js';
 import { isRepoSwitch, applyRepoSwitchReset } from '../lib/repo-switch.js';
 import { resolveFile } from '../implementers/lib/url-file-map.js';
 import { getFileContent } from '../github/client.js';
@@ -124,7 +126,8 @@ router.get('/internal/clients', async (req, res, next) => {
 router.get('/internal/clients/growth-summary', async (req, res, next) => {
   try {
     const sites = await listSites();
-    const onboarded = sites.filter((s) => s.onboarded_at);
+    // A removed (soft-deleted) project keeps its rows but is no longer a client; only that status is excluded.
+    const onboarded = sites.filter((s) => s.onboarded_at && s.status !== 'soft_deleted');
     const summaries = await Promise.all(onboarded.map(buildGrowthSummary));
     res.json(summaries);
   } catch (e) { next(e); }
@@ -526,12 +529,15 @@ router.post('/internal/clients/:id/connect', async (req, res, next) => {
       return res.status(400).json({ error: 'ga4PropertyId must be the numeric GA4 property ID (GA4 Admin → Property Settings).' });
     }
 
+    const recipients = parseRecipients(reportEmailTo);
+    if (!recipients.ok) return res.status(400).json({ error: `reportEmailTo: ${recipients.error}` });
+
     const existing = await getSiteById(siteId);
     if (!existing) return res.status(404).json({ error: `No site found with id ${siteId}.` });
 
     let site;
     try {
-      site = await updateSiteConnection({ siteId, gscProperty, ga4PropertyId, reportEmailTo });
+      site = await updateSiteConnection({ siteId, gscProperty, ga4PropertyId, reportEmailTo: reportEmailTo === undefined ? undefined : recipients.value });
     } catch (err) {
       if (err.code === '23505') {
         return res.status(409).json({ error: 'Another site is already connected to this exact GSC + GA4 property pair.' });
@@ -806,6 +812,51 @@ router.post('/internal/clients/:id/visible-faq-cap', async (req, res, next) => {
     });
 
     res.json({ id: site.id, visibleFaqCap: site.visible_faq_cap });
+  } catch (e) { next(e); }
+});
+
+// Re-plans merged blog posts that were recorded 'unverifiable' because the site had no urlPattern when they merged (agents/lib/verification-replan.js).
+// DRY RUN unless the body says {"apply": true}; platform_admin only (router-level gate) and every call is written to the audit log. The worker, not this route, does the checking.
+router.post('/internal/clients/:id/verification-replan', async (req, res, next) => {
+  const siteId = Number(req.params.id);
+  const apply = req.body?.apply === true;
+  try {
+    if (!Number.isInteger(siteId) || siteId < 1) return res.status(400).json({ error: 'The site id in the URL must be a whole number.' });
+    const existing = await getSiteById(siteId);
+    if (!existing) return res.status(404).json({ error: `No site found with id ${siteId}.` });
+    const excludeIds = Array.isArray(req.body?.excludeIds) ? req.body.excludeIds.filter(Number.isInteger) : [];
+    const maxRows = Number.isInteger(req.body?.maxRows) && req.body.maxRows > 0 ? Math.min(req.body.maxRows, 50) : undefined;
+    const by = req.userId ? `user:${req.userId}` : 'platform_admin';
+    const report = await applyReplan(siteId, { db: pool, getSite: getSiteById, excludeIds, maxRows, dryRun: !apply, by });
+    await recordAuditEvent(req, {
+      action: apply ? 'verification.replan_applied' : 'verification.replan_dry_run',
+      targetType: 'site', targetId: String(siteId), tenantSiteId: siteId, tenantName: existing.name,
+      metadata: { runId: report.runId, written: report.written, wouldWrite: report.wouldWrite ?? null, rowIds: report.eligible.map((e) => e.id), held: report.held.length, excludeIds },
+      success: true,
+    });
+    res.json(report);
+  } catch (e) {
+    await recordAuditEvent(req, { action: apply ? 'verification.replan_applied' : 'verification.replan_dry_run', targetType: 'site', targetId: String(siteId), tenantSiteId: siteId, success: false, errorMessage: e.message });
+    if (/urlPattern|website domain|drift|not updated exactly once|in flight/.test(e.message)) return res.status(409).json({ error: e.message });
+    next(e);
+  }
+});
+
+router.post('/internal/clients/:id/verification-replan/:runId/rollback', async (req, res, next) => {
+  const siteId = Number(req.params.id);
+  const apply = req.body?.apply === true;
+  try {
+    if (!Number.isInteger(siteId) || siteId < 1) return res.status(400).json({ error: 'The site id in the URL must be a whole number.' });
+    const existing = await getSiteById(siteId);
+    if (!existing) return res.status(404).json({ error: `No site found with id ${siteId}.` });
+    const report = await rollbackReplan(siteId, String(req.params.runId), { db: pool, dryRun: !apply });
+    await recordAuditEvent(req, {
+      action: apply ? 'verification.replan_rolled_back' : 'verification.replan_rollback_dry_run',
+      targetType: 'site', targetId: String(siteId), tenantSiteId: siteId, tenantName: existing.name,
+      metadata: { runId: report.runId, restored: report.restored, notRestored: report.notRestored.map((n) => n.id) },
+      success: true,
+    });
+    res.json(report);
   } catch (e) { next(e); }
 });
 

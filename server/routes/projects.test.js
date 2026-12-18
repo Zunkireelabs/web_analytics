@@ -87,6 +87,7 @@ mock.module(resolve('../store/api-tokens.js'), {
     listApiTokensForWorkspace: async () => [], revokeApiTokenInWorkspace: async () => null,
   }),
 });
+mock.module(resolve('../store/ingest-runs.js'), { namedExports: await strictExports(resolve('../store/ingest-runs.js'), { healthExtras: async () => ({ ga4AsOf: undefined, gapDays: 0, error: false }) }) });
 mock.module(resolve('../store/data-freshness.js'), { namedExports: await strictExports(resolve('../store/data-freshness.js'), { gscDailyDataAsOf: async () => ({ as_of: new Date().toISOString().slice(0, 10) }) }) });
 mock.module(resolve('../store/admin/system-health.js'), { namedExports: await strictExports(resolve('../store/admin/system-health.js'), { getRecentAgentRunFailureCounts: async () => [] }) });
 

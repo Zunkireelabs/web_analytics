@@ -1,3 +1,4 @@
+import { routeRateLimit } from '../lib/route-rate-limit.js';
 import { Router } from 'express';
 import { requireAuth } from './login.js';
 import { getUserById } from '../store/users.js';
@@ -7,6 +8,7 @@ import { runStreamingChat, FRIENDLY_ERROR } from '../assistant/chat-stream.js';
 import { invokeCapability, capabilitiesFor } from '../assistant/capabilities.js';
 
 const router = Router();
+const aiLimit = routeRateLimit({ max: Number(process.env.AI_ROUTE_RATE_MAX) || 20 });
 router.use(requireAuth);
 
 // Resolves { siteId, userId, role } from the SESSION only (§19/§20) — never
@@ -33,7 +35,7 @@ async function resolveContext(req) {
   return { siteId, userId: req.userId, role };
 }
 
-router.post('/assistant/message', async (req, res, next) => {
+router.post('/assistant/message', aiLimit, async (req, res, next) => {
   try {
     const { message, conversationId } = req.body || {};
     if (!message?.trim()) return res.status(400).json({ error: 'message is required' });
@@ -45,7 +47,7 @@ router.post('/assistant/message', async (req, res, next) => {
 
 // The same chat as /assistant/message, but streamed as server-sent events so the answer appears word by word (see
 // assistant/chat-stream.js for the events). Same session-bound context; nothing about the site comes from the request.
-router.post('/assistant/message/stream', async (req, res, next) => {
+router.post('/assistant/message/stream', aiLimit, async (req, res, next) => {
   try {
     const { message, conversationId } = req.body || {};
     if (!message?.trim()) return res.status(400).json({ error: 'message is required' });

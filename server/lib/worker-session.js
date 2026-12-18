@@ -129,9 +129,48 @@ export function describeSession({ timezone, now = new Date(), workerOnline, last
   return { mode: 'worker', state: 'idle', message: 'The laptop worker is not connected. It is next needed from 10:30.' };
 }
 
-const state = { running: false, lastFinishedAt: 0, lastShipped: 0, lastAttempted: 0, lastStartedAt: 0, lastTick: null, skippedTicks: [] };
+const state = { running: false, stage: null, lastFinishedAt: 0, lastShipped: 0, lastAttempted: 0, lastStartedAt: 0, lastTick: null, skippedTicks: [] };
 export const sessionState = () => ({ ...state, skippedTicks: [...state.skippedTicks] });
-export function resetSessionStateForTests() { Object.assign(state, { running: false, lastFinishedAt: 0, lastShipped: 0, lastAttempted: 0, lastStartedAt: 0, lastTick: null, skippedTicks: [] }); }
+export function resetSessionStateForTests() { Object.assign(state, { running: false, stage: null, lastFinishedAt: 0, lastShipped: 0, lastAttempted: 0, lastStartedAt: 0, lastTick: null, skippedTicks: [] }); }
+
+// WATCHDOG (2026-12-18). On 2026-12-17 one step of the day's pass never returned (no error, no timeout), the pass kept the job lock (its heartbeat renews the lease for as long as the
+// pass is pending), and every later tick, today's included, was skipped: no client got a fix pass or a PR. Nothing may wait forever any more:
+//   - every stage in front of the fix pass has its own cap (withStageCap): a stage that overruns is abandoned, logged by name, and the pass moves on to the next stage;
+//   - the whole pass has a cap of the window end plus PASS_GRACE_MS (runTick): it is abandoned, the lock is released by the caller, and the next window starts clean.
+// Overlap is impossible by construction: the whole-pass cap ends AFTER the window closes, so no tick of the same window can start a second pass while the first is still counted as running,
+// and an abandoned stage is a once-a-day stage (oncePerDay marks the day taken before it runs), so it is never started a second time.
+export const PASS_GRACE_MS = 10 * 60_000;
+export const STAGE_CAPS_MS = Object.freeze({
+  'keyword-schedule': 25 * 60_000,
+  'nightly-recheck': ((Number(process.env.NIGHTLY_RECHECK_BUDGET_MIN) || 45) + 10) * 60_000, // its own budget plus the grace its per-site limit already allows
+  'failure-triage': 10 * 60_000,
+});
+
+/** Races `fn` against `capMs`. Resolves { value } or { timedOut: true } (and the abandoned call's later rejection is swallowed). Records the stage name in state while it runs. */
+export async function withCap(label, capMs, fn, { log = console.log, onTimeout = null } = {}) {
+  let timer;
+  const previous = state.stage;
+  state.stage = label;
+  const cap = new Promise((resolve) => { timer = setTimeout(() => resolve({ timedOut: true }), capMs); });
+  const work = Promise.resolve().then(fn).then((value) => ({ value }), (error) => ({ error }));
+  const out = await Promise.race([work, cap]);
+  clearTimeout(timer);
+  if (out.timedOut) {
+    log(`[worker-session] "${label}" did not finish within ${Math.round(capMs / 60_000)} min and was abandoned; the pass moves on (its lock/lease is not held for it).`);
+    work.catch(() => {});
+    try { onTimeout?.(); } catch { /* the cap itself must never throw */ }
+  }
+  // The whole-pass cap keeps the innermost stage name (that is where it was stuck); a stage cap gives the name back so a later hang is not blamed on it.
+  if (!out.timedOut || label !== 'pass') state.stage = previous;
+  if (out.error) throw out.error;
+  return out;
+}
+
+/** A stage in front of the fix pass: capped, and a stage that errors or overruns never stops the stages after it. */
+export async function withStageCap(label, fn, { log = console.log, capMs = STAGE_CAPS_MS[label] } = {}) {
+  try { return await withCap(label, capMs, fn, { log }); }
+  catch (err) { log(`[worker-session] stage "${label}" failed: ${err?.message || err}; the pass moves on.`); return { error: err }; }
+}
 
 // Every tick that did NOT start a pass is recorded with its reason. Before this a skipped tick left no trace at all, so "the worker did
 // nothing today" and "the worker was never asked" looked the same. The log line is written when the REASON CHANGES (a tick every five
@@ -166,7 +205,7 @@ export async function workerSessionTick(opts = {}) {
   return recordTick(await runTick(opts), now, log);
 }
 
-async function runTick({ timezone, now = new Date(), env = process.env, isOnline, runPass, log = console.log } = {}) {
+async function runTick({ timezone, now = new Date(), env = process.env, isOnline, runPass, log = console.log, capMs: capOverride = null } = {}) {
   if (!deferToWorker(env)) return { ran: false, why: 'worker-off' };
   if (state.running) return { ran: false, why: 'already-running' };
   const w = sessionWindow(timezone, now);
@@ -183,7 +222,15 @@ async function runTick({ timezone, now = new Date(), env = process.env, isOnline
   state.lastStartedAt = now.getTime();
   log(`[worker-session] pass started, closes in ${w.minutesLeft} min`);
   try {
-    const results = await runPass({ windowEndsAt: w.endsAt });
+    // The whole pass is capped at the window's end plus a grace (see WATCHDOG above): a pass that hangs is abandoned, named by the stage it was in, and the lock is released by the caller.
+    const capMs = capOverride ?? (Math.max(0, w.endsAt - now.getTime()) + PASS_GRACE_MS);
+    const done = await withCap('pass', capMs, () => runPass({ windowEndsAt: w.endsAt }), { log, onTimeout: () => { state.lastAttempted = 0; } });
+    if (done.timedOut) {
+      const where = state.stage === 'pass' ? 'fix pass' : state.stage;
+      log(`[worker-session] pass abandoned: still running ${Math.round(capMs / 60_000)} min after it started (stuck in: ${where}). The lock is released so the next window starts clean.`);
+      return { ran: true, error: `pass exceeded its cap (stuck in: ${where})` };
+    }
+    const results = done.value;
     const sum = (k) => results.reduce((n, r) => n + (r[k] || 0), 0);
     state.lastShipped = sum('shipped'); state.lastAttempted = sum('attempted');
     log(`[worker-session] pass finished: ${state.lastAttempted} attempted, ${state.lastShipped} shipped across ${results.length} site(s)`);
@@ -192,6 +239,6 @@ async function runTick({ timezone, now = new Date(), env = process.env, isOnline
     log('[worker-session] pass error:', err.message);
     return { ran: true, error: err.message };
   } finally {
-    state.running = false; state.lastFinishedAt = now.getTime();
+    state.running = false; state.stage = null; state.lastFinishedAt = now.getTime();
   }
 }

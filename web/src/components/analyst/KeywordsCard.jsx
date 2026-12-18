@@ -35,8 +35,8 @@ export default function KeywordsCard({ keywords, loading }) {
               <div className="text-fg truncate">{k.keyword}</div>
               <div className="text-xs text-faint">
                 {k.position != null && `now position ${Math.round(k.position * 10) / 10}`}
-                {k.position != null && k.likelihoodPct != null && ' · '}
-                {k.likelihoodPct != null && `${Math.round(k.likelihoodPct)}% likely to reach page 1`}
+                {k.position != null && ' · '}
+                {k.likelihoodPct != null ? `${Math.round(k.likelihoodPct)}% likely to reach page 1` : 'Estimate, not yet checked against outcomes'}
               </div>
               {st.error && <div className="text-xs mt-0.5" style={{ color: STATUS.critical.text }}>{st.error}</div>}
             </div>

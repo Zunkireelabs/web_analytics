@@ -1,3 +1,4 @@
+import { publicFetch } from '../lib/public-fetch.js';
 import { pool } from '../db.js';
 import { getBaselineReport } from '../store/baseline-reports.js';
 import { buildWorkItems, tallyWork } from './work-catalogue.js';
@@ -18,7 +19,7 @@ const isoDay = (d) => new Date(d).toISOString().slice(0, 10);
 
 // ---- the database loader (read-only) ---------------------------------------
 
-export async function buildProgressReportData(siteId, { now = new Date(), fetchImpl = fetch, manualItems = [] } = {}) {
+export async function buildProgressReportData(siteId, { now = new Date(), fetchImpl = publicFetch, manualItems = [] } = {}) {
   const { rows: [site] } = await pool.query('SELECT * FROM sites WHERE id = $1', [siteId]);
   if (!site) throw new Error(`site ${siteId} not found`);
   const baseline = await getBaselineReport(siteId);

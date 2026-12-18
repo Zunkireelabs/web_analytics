@@ -11,8 +11,13 @@ import { effortForGenerator } from './lib/page-content.js';
 import { feedsForTenant, fetchAllFeeds, recentItems, FEED_CATALOG_KEYS } from './lib/trend-feeds.js';
 import { getProductGrowthConfig } from '../store/product-growth-config.js';
 import { tenantContextTextFor, loadBusinessContext, businessContextPrompt } from '../lib/tenant-context.js';
-import { feedsForProfile } from './lib/profile-feeds.js';
-import { validateTopics as validateTopicRelevance } from './lib/topic-relevance.js';
+import { feedsForProfile, withMarketFeeds } from './lib/profile-feeds.js';
+import { validateTopics as validateTopicRelevance, anchorHits, newsHookReason } from './lib/topic-relevance.js';
+
+// Only a project that switched news on (site_news_config.enabled, the news-posts switch) may publish a topic that is merely news; a failed read means off.
+async function newsEnabledFor(siteId) {
+  try { return !!(await (await import('../store/site-news-config.js')).getNewsConfig(siteId))?.enabled; } catch { return false; }
+}
 import { ownIndustryLabel, valueOf } from '../lib/business-profile.js';
 import { isTopicScorerEnabled } from './lib/topic-scorer.js';
 import { buildTopicQueue } from './lib/topic-queue.js';
@@ -301,6 +306,8 @@ export async function run({ siteId, params = {}, deps = {} }) {
       ? policy.target_industries.map((x) => String(x).trim()).filter(Boolean)
       : [];
     feeds = feedsForTenant({ industries, topics: [...mainTopics, ...secondaryIndustries], override: params.feeds });
+    // A partly confirmed profile still knows which countries the company serves.
+    if (!params.feeds && feeds.length) feeds = withMarketFeeds(feeds, bc?.profile);
   }
   if (!feeds.length) {
     // Distinct from "no industry": the industry IS recorded, it just is not
@@ -361,16 +368,23 @@ export async function run({ siteId, params = {}, deps = {} }) {
   // Without a verified profile there is nothing to judge against, so topics are produced as before and flagged unverified (and, by the
   // risk tier, held for review rather than published).
   let relevance = { checked: false, reason: bc?.status || 'no-profile' };
-  if (canonical && topics.length) {
-    const verdicts = await (deps.validateRelevance || validateTopicRelevance)(topics.map((t) => t.topic), canonical, { siteId });
+  // A profile that exists but is not yet canonical ('partial') is still judged: skipping it let a partially confirmed profile bypass every
+  // relevance check (Chayce, 2026-12). Only a project with NO profile at all keeps the old "produced, flagged unverified" behaviour.
+  const judgeable = !!bc?.profile && ['canonical', 'partial'].includes(bc.status);
+  if (judgeable && topics.length) {
+    const verdicts = await (deps.validateRelevance || validateTopicRelevance)(topics.map((t) => t.topic), bc, { siteId });
+    const newsOn = await (deps.newsEnabled || newsEnabledFor)(siteId);
+    // News off: a topic must also share a word with what the company sells or the problem it solves, not just pass the judge.
+    const anchored = (t) => newsOn || (!newsHookReason(t.topic) && anchorHits(t.topic, bc.profile).strong.length > 0);
     relevance = {
-      checked: true,
-      accepted: verdicts.filter((v) => v.verdict === 'accept').length,
+      checked: true, newsEnabled: newsOn,
+      accepted: verdicts.filter((v, i) => v.verdict === 'accept' && anchored(topics[i])).length,
       rejected: verdicts.filter((v) => v.verdict === 'reject').map((v) => ({ topic: v.topic, reasons: v.reasons })),
-      held: verdicts.filter((v) => v.verdict === 'unknown').map((v) => ({ topic: v.topic, reasons: v.reasons })),
-      profileVersion: canonical.version,
+      held: verdicts.map((v, i) => ({ v, t: topics[i] })).filter(({ v, t }) => v.verdict === 'unknown' || (v.verdict === 'accept' && !anchored(t)))
+        .map(({ v, t }) => ({ topic: v.topic, reasons: v.verdict === 'accept' ? ['news is off for this project and the topic does not connect to what it sells'] : v.reasons })),
+      profileVersion: bc.version,
     };
-    topics = topics.filter((_, i) => verdicts[i]?.verdict === 'accept');
+    topics = topics.filter((t, i) => verdicts[i]?.verdict === 'accept' && anchored(t));
   }
 
   // Demand is asked of the provider layer so a future real provider lights up

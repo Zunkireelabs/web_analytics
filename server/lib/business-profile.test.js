@@ -345,3 +345,9 @@ describe('partly quoted evidence (found by the real-model run)', () => {
     assert.equal(quoteSupport('Completely unrelated claim about something else entirely.', h).score, 0);
   });
 });
+
+import { describeCompany as _describeCompany } from './business-profile.js';
+test('describeCompany includes the owner description, so a description-only profile is not "empty" to the relevance judge', () => {
+  const text = _describeCompany({ fields: { description: { value: 'Acme is an elderly removals company in Northampton.', status: 'confirmed', evidence: [{ ref: 'r', source: 'human', summary: 's' }], confidence: 'high' } } });
+  assert.match(text, /elderly removals company in Northampton/);
+});

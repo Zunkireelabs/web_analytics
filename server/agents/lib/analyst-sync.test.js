@@ -213,7 +213,7 @@ describe('syncAnalystInsightsToActionCenter', () => {
   });
 
   test('an empty night is a no-op, not an error', async () => {
-    const empty = { created: 0, skipped: 0, ineligible: 0, dropped: 0, droppedByReason: {}, blocked: 0, corroborated: 0 };
+    const empty = { created: 0, skipped: 0, ineligible: 0, dropped: 0, droppedByReason: {}, blocked: 0, corroborated: 0, needsPerson: 0 };
     assert.deepEqual(await syncAnalystInsightsToActionCenter(7, [], { site: SITE }), empty);
     assert.deepEqual(await syncAnalystInsightsToActionCenter(7, null, { site: SITE }), empty);
   });

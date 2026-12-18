@@ -15,3 +15,11 @@ test('any other failure is still an error: nothing else is downgraded', () => {
   assert.equal(isBrowserBusyError(Object.assign(new Error('429 enforced spend limit'), { status: 429 })), false);
   assert.equal(isBrowserBusyError(null), false);
 });
+
+import { insufficientDataReason } from './runner.js';
+
+test('an insufficient-data run keeps its reason; an ok run stores none', () => {
+  assert.equal(insufficientDataReason({ status: 'insufficient-data', message: 'DataForSEO returned no backlink summary: 402 payment required.' }), 'DataForSEO returned no backlink summary: 402 payment required.');
+  assert.match(insufficientDataReason({ status: 'insufficient-data' }), /no reason given/);
+  assert.equal(insufficientDataReason({ status: 'ok', message: 'fine' }), null);
+});

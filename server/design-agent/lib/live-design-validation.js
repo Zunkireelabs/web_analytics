@@ -34,6 +34,7 @@
 // optional UPDATE describing how the saved profile should change; persisting is
 // the caller's decision. applyDesignUpdate is the pure function that shows what
 // the profile would look like afterwards.
+import { publicFetch } from '../../lib/public-fetch.js';
 import { createHash } from 'node:crypto';
 import * as cheerio from 'cheerio';
 import { layoutGroupFor } from './layout-groups.js';
@@ -240,7 +241,7 @@ const captureLimiter = createLimiter(CAPTURE_CONCURRENCY);
 
 export async function defaultFetchHtml(url, { signal } = {}) {
   const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
-  const res = await fetch(url, {
+  const res = await publicFetch(url, {
     headers: { 'user-agent': 'Mozilla/5.0 (compatible; ZunkireeDesignValidation/1.0)' },
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'follow',
   });

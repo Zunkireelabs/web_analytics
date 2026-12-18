@@ -1,3 +1,4 @@
+import { publicFetch } from '../../lib/public-fetch.js';
 import { extractRelatedGuidesCard, RELATED_GUIDES_MEASURE } from './related-guides-card.js';
 import { listAreas, areaOf } from './site-areas.js';
 import { usesStandardSectionOrder } from './section-order.js';
@@ -9,7 +10,7 @@ import { usesStandardSectionOrder } from './section-order.js';
 // Held-back sites (siteRoot.sectionOrder "off") are skipped, a site that already has one saved is never overwritten, and a failure leaves the site exactly
 // as it was: it simply keeps the plain list. Kill switch: RELATED_GUIDES_AUTODERIVE=off.
 
-const defaultGet = async (u) => { try { const r = await fetch(u, { headers: { 'User-Agent': 'Mozilla/5.0 superrank-design-capture' }, signal: AbortSignal.timeout(25000) }); return r.ok ? await r.text() : ''; } catch { return ''; } };
+const defaultGet = async (u) => { try { const r = await publicFetch(u, { headers: { 'User-Agent': 'Mozilla/5.0 superrank-design-capture' }, signal: AbortSignal.timeout(25000) }); return r.ok ? await r.text() : ''; } catch { return ''; } };
 
 export function samplePages(locs, origin, limit = 30) {
   const blogLike = locs.filter((l) => /\/(blog|blogs|guides?|articles?|news|insights|posts?)\//i.test(l));

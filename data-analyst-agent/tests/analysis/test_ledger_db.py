@@ -117,3 +117,27 @@ async def test_a_resumed_attempt_runs_only_unfinished_stages_and_numbers_itself(
     results = await run_stages(stages, ledger=ledger, pass_id=PID, owner="scheduler", freshness={}, resume=True)
     assert ran == ["b"] and results["run_stats"].carried_over is True
     assert max(int((r.detail or {}).get("attempt") or 0) for r in await _rows(PID)) == 2
+
+
+async def test_stale_running_rows_of_any_age_are_closed_and_a_mixed_batch_completes():
+    """Production's crash: closing a row left "running" for months overflowed took_ms (INTEGER) and aborted the whole pass."""
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    ages = {"stale_100d": timedelta(days=100), "normal_1h": timedelta(hours=1), "stale_25d": timedelta(days=25), "fresh_5m": timedelta(minutes=5)}
+    ids = {}
+    async with SessionLocal() as s:
+        for name, age in ages.items():
+            row = AiActivityLog(client_id=None, task_type="investigating", status="running", started_at=now - age, detail={"owner": "scheduler", "stages": {}})
+            s.add(row)
+            await s.flush()
+            ids[name] = row.id
+        await s.commit()
+
+    closed = await recover_interrupted_runs(scheduler_owned_only=False)          # no age filter: all four, in one batch
+    assert closed == 4
+    by_name = {n: r for r in await _rows() for n, i in ids.items() if r.id == i}
+    assert {r.status for r in by_name.values()} == {"failed"}
+    assert by_name["stale_100d"].took_ms is None and by_name["stale_25d"].took_ms is None     # over 24.8 days: unknown, not a fake number
+    assert abs(by_name["normal_1h"].took_ms - 3_600_000) < 10_000
+    assert abs(by_name["fresh_5m"].took_ms - 300_000) < 10_000
+    assert all(r.finished_at is not None and "interrupted" in r.error for r in by_name.values())

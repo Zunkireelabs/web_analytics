@@ -70,8 +70,19 @@ export async function reviewProfile(siteId, { edits = [], decisions = [] } = {},
 
   // A field that was rejected (cleared) is no longer pending either.
   for (const a of applied) if (a.action === 'rejected') pending.delete(a.field);
+  // Remember what was turned down so the weekly read does not bring it back: the dismissed finding's value, and the value of a field that was cleared.
+  const dismissed = [...(current.changeSummary?.dismissed || [])];
+  for (const d of Array.isArray(decisions) ? decisions : []) {
+    const p = (current.pending || []).find((x) => x.field === d?.field);
+    if (d?.decision === 'dismiss' && p) dismissed.push({ field: p.field, value: p.proposed });
+  }
+  for (const a of applied) {
+    if (a.action !== 'rejected') continue;
+    const before = normalizeProfile(current.profile).fields[a.field];
+    if (before?.value != null) dismissed.push({ field: a.field, value: before.value });
+  }
   const saved = await deps.save(siteId, {
-    profile, pending: [...pending.values()], changed: diffProfiles(current.profile, profile).map((c) => c.field),
+    profile, pending: [...pending.values()], dismissed, changed: diffProfiles(current.profile, profile).map((c) => c.field),
     applied: [...applied, ...resolved.map((d) => ({ field: d.field, action: d.decision === 'accept' ? 'accepted-detected-change' : 'dismissed-detected-change' }))],
     source: 'human', actor: userId, reason: 'review',
   });

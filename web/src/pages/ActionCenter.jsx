@@ -1017,6 +1017,7 @@ export default function ActionCenter({ scope, isInternal = false }) {
                         </Fact>
                       )}
                       <Fact label="Found by">{sel.agentName || activeMeta?.label || 'Website Check'}</Fact>
+                      {sel.lastSeenAt && <Fact label="Last seen">{timeAgo(sel.lastSeenAt)}</Fact>}
                       <Fact label="Reason">{sel.reason}</Fact>
                       {sel.params.page && <Fact label="Page"><span className="font-mono text-[13px] break-all">{sel.params.page}</span></Fact>}
                       {/* blog-image (agents/blog-image.js) keys on the post's real repo

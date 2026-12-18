@@ -2,7 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   assessForecastSkill, skillForMetric, loadForecastSkill, annotateForecastSkill, applyForecastSkillGate,
-  forecastCountsAsEvidence, SKILL, MIN_SCORED_FOR_SKILL,
+  forecastCountsAsEvidence, assessPageDeclineSkill, SKILL, MIN_SCORED_FOR_SKILL,
 } from './analyst-forecast-skill.js';
 
 // Three horizon buckets for one metric, in the shape the Python scorecard returns them.
@@ -108,5 +108,30 @@ describe('forecastCountsAsEvidence', () => {
     assert.equal(forecastCountsAsEvidence({ insight_type: 'forecast_risk', forecastSkill: SKILL.PROVEN }), true);
     for (const s of [SKILL.UNPROVEN, SKILL.WORSE, undefined]) assert.equal(forecastCountsAsEvidence({ insight_type: 'forecast_risk', forecastSkill: s }), false);
     assert.equal(forecastCountsAsEvidence({ insight_type: 'anomaly' }), true);
+  });
+});
+
+describe('page-decline predictions have their own verdict', () => {
+  test('too few resolved outcomes is UNPROVEN, however good the hit rate looks', () => {
+    assert.equal(assessPageDeclineSkill({ n: 9, hit_rate: 1 }).verdict, SKILL.UNPROVEN);
+    assert.equal(assessPageDeclineSkill(null).verdict, SKILL.UNPROVEN);
+  });
+  test('enough outcomes: a hit rate of 50% or more is PROVEN, below it is WORSE', () => {
+    assert.equal(assessPageDeclineSkill({ n: 20, hit_rate: 0.6 }).verdict, SKILL.PROVEN);
+    assert.equal(assessPageDeclineSkill({ n: 20, hit_rate: 0.3 }).verdict, SKILL.WORSE);
+  });
+  test('a bad page model is withheld even when the daily forecast of the same metric is proven', () => {
+    const skill = { byMetric: { gsc_clicks: { verdict: SKILL.PROVEN, reason: 'daily forecast is good' } }, pageDecline: assessPageDeclineSkill({ n: 30, hit_rate: 0.2 }) };
+    const daily = { insight_type: 'forecast_risk', metric_key: 'gsc_clicks', evidence: { model: 'ets' } };
+    const page = { insight_type: 'forecast_risk', metric_key: 'gsc_clicks', evidence: { source: 'predict' } };
+    const { insights, withheld } = applyForecastSkillGate([daily, page], skill);
+    assert.deepEqual(insights, [{ ...daily, forecastSkill: SKILL.PROVEN, forecastSkillReason: 'daily forecast is good' }]);
+    assert.equal(withheld.length, 1);
+    assert.equal(withheld[0].evidence.source, 'predict');
+  });
+  test('a page prediction with no page verdict loaded is UNPROVEN, not borrowed from the daily forecast', () => {
+    const skill = { byMetric: { gsc_clicks: { verdict: SKILL.PROVEN, reason: 'r' } } };
+    const [page] = annotateForecastSkill([{ insight_type: 'forecast_risk', metric_key: 'gsc_clicks', evidence: { source: 'predict' } }], skill);
+    assert.equal(page.forecastSkill, SKILL.UNPROVEN);
   });
 });

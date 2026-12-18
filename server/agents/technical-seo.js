@@ -140,6 +140,18 @@ export function compressionFinding(pageResults, nginxConfigPath) {
   return finding;
 }
 
+export function renderDependentFinding(pageResults) {
+  return aggregateSystemicFinding({
+    id: 'technical-seo:site:render-dependent',
+    affected: pageResults.filter((r) => r.renderDependent),
+    checkedCount: pageResults.length,
+    getPage: (r) => r.page,
+    getImpressions: (r) => r.impressions,
+    whyItMatters: (n, c) => `${n} of ${c} checked pages serve almost no text until JavaScript runs. This audit reads the raw HTML, so it did not check their content, title, canonical or schema. Most AI crawlers do not run JavaScript either.`,
+    recommendedAction: null,
+  });
+}
+
 export function missingSchemaFinding(pageResults) {
   const schemaTypeFor = (r) => inferSchemaType(r.page, r.analysis?.schemaTypes || [], r.analysis);
   return aggregateSystemicFinding({
@@ -482,7 +494,7 @@ export async function run({ siteId, start, end, pageCache, params, dryRun = fals
   ].filter(Boolean);
 
   const schemaFinding = missingSchemaFinding(pageResults);
-  const schemaFindings = schemaFinding ? [schemaFinding] : [];
+  const schemaFindings = [schemaFinding, renderDependentFinding(pageResults)].filter(Boolean);
 
   const sourceImpressions = (sourcePages) => Math.max(0, ...sourcePages.map((p) => impressionsByPage.get(p) || 0));
 
@@ -741,7 +753,8 @@ export async function run({ siteId, start, end, pageCache, params, dryRun = fals
   // robots-fix.js, which needs an existing file to splice into) drafts a
   // brand-new baseline file, folding in any real spam patterns found above
   // so this is one draft, not two competing full-file-overwrite drafts.
-  const robotsMissingFindings = (!robotsFetch.ok) ? [makeFinding({
+  // Only a real absence (404/410, or an HTML catch-all) drafts a new file. A timeout, 5xx, 403 or blocked fetch says nothing about whether it exists.
+  const robotsMissingFindings = (!robotsFetch.ok && robotsFetch.reason !== 'fetch-error') ? [makeFinding({
     id: 'technical-seo:site:robots-txt-missing',
     evidence: { hostname: siteHostname, disallowPatterns },
     whyItMatters: `${siteHostname || 'This site'} has no robots.txt — search engines default to crawling everything, with no way to steer them away from paths that shouldn't be indexed.`,
@@ -802,7 +815,7 @@ export async function run({ siteId, start, end, pageCache, params, dryRun = fals
     orphanedPageCount: orphanedPages.length,
     sitemapUrlCount: sitemapUrls.length,
     crossDomainSitemapUrlCount: crossDomainUrls.length,
-    robotsTxtFound: robotsFetch.ok,
+    robotsTxtFound: robotsFetch.ok, robotsTxtFetchFailed: !robotsFetch.ok && robotsFetch.reason === 'fetch-error',
     robotsBlockedTopPageCount: robotsBlockedCandidates.length,
     legacyIndexSpamPatternCount: spamPatterns.length,
     foreignScriptQueryCount: foreignQueries.length,

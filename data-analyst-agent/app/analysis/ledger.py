@@ -23,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, update
 
+from app.activity.duration import elapsed_ms
 from app.activity.log import FINDINGS_COMPLETE_TASK, RUN_IN_PROGRESS_HOURS
 from app.analysis.pass_runner import COMPLETED, INTERRUPTED, RUNNING, StageResult
 from app.db.models import AiActivityLog
@@ -66,7 +67,7 @@ class DbLedger:
             row.error = error
             row.finished_at = datetime.now(timezone.utc)
             if row.started_at is not None:
-                row.took_ms = int((row.finished_at - row.started_at).total_seconds() * 1000)
+                row.took_ms = elapsed_ms((row.finished_at - row.started_at).total_seconds())
             await session.commit()
 
     async def completed_stages(self, pass_id: str) -> set[str]:
@@ -124,7 +125,7 @@ async def recover_interrupted_runs(*, scheduler_owned_only: bool, older_than_hou
             row.error = f"interrupted: {INTERRUPTED_REASON}"
             row.finished_at = now
             if row.started_at is not None:
-                row.took_ms = int((now - row.started_at).total_seconds() * 1000)
+                row.took_ms = elapsed_ms((now - row.started_at).total_seconds())
             closed += 1
         await session.commit()
     if closed:

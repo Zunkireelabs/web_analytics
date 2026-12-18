@@ -8,7 +8,7 @@ import { runTopicResearchForAllSites } from './lib/topic-research/index.js';
 import { runDeliveryDayClose, runDeliveryConsolidation, runDeliveryAlerts, runCompetitorGrowthCycleForAllSites, runCompetitorOutcomeLearningForAllSites, runRankTrackingForAllSites, runPosthogIngestForAllSites, runGscScreenRefreshForAllSites } from './job.js';
 import { listConnectedSites, runDailyJobForAllSites, runWeeklyIfDueForAllSites, runExecutiveIfDueForAllSites, runMonthlyIfDueForAllSites, runCompetitorCheckIfDueForAllSites, runCompetitorIntelligenceIfDueForAllSites, runAuthorityIfDueForAllSites, runAiRecommendationIfDueForAllSites, runProspectDiscoveryIfDueForAllSites, runKeywordDemandCheckIfDueForAllSites, runHourlyCatchupForAllSites, runSiteDiscoveryIfDueForAllSites, runSitemapSyncForAllSites, runFixVerificationsForAllSites, runNightlyIssueRecheckForAllSites, runPrStatusPollForAllSites, runGeoAuditIfDueForAllSites, runGrowthQueryDiscoveryIfDueForAllSites, runAnalystFusionForAllSites, runAnalystSyncForAllSites, runGrowthOpportunitiesSyncForAllSites, runKeywordGapDiscoveryRefreshForAllSites, runKeywordGapShipCycleForAllSites, runKeywordScheduleForAllSites, runFixImpactMeasurementsForAllSites, runAnalystOutcomeSweepForAllSites, runFaqOnboardingCoverageForAllSites, runAutoRemediationForAllSites, runAutoRemediationCatchupForAllSites, runAiVisibilityShipForAllSites, queueDesignAgentDerivationsForAllSites, queueDesignProfileRescanForAllSites, checkDesignChangesForAllSites, queueConsistencyScanForAllSites, runTemplateCapabilityRepairForAllSites, refreshBlockedRecommendationsForAllSites, refreshContentGapRecommendationsForAllSites, runDesignProfileRoleCorrectionForAllSites, runContentRepairForAllSites, runTrendRadarIfDueForAllSites, runNewsPostsIfDueForAllSites } from './job.js';
 import { SHIP_HOUR_LOCAL } from './lib/ship-window.js';
-import { deferToWorker, oncePerDay, workerSessionTick, workerSessionTimezone, msUntilWindowOpens, workerSessionCron, deliveryCloseCron, deliveryConsolidationCron, minuteOfDay, SESSION_CUTOFF_MINUTE, CUTOFF_LABEL, stagePromotionCron } from './lib/worker-session.js';
+import { deferToWorker, oncePerDay, withStageCap, workerSessionTick, workerSessionTimezone, msUntilWindowOpens, workerSessionCron, deliveryCloseCron, deliveryConsolidationCron, minuteOfDay, SESSION_CUTOFF_MINUTE, CUTOFF_LABEL, stagePromotionCron } from './lib/worker-session.js';
 import { workerOnline } from './store/llm-requests.js';
 import { runKeywordNarrativeForAllSites } from './agents/keyword-narrative.js';
 import { snapshotCapabilityVisibilityForAllSites } from './agents/lib/analyst-seo-mapping.js';
@@ -634,7 +634,7 @@ export function startCron() {
       await runKeywordDemandCheckIfDueForAllSites();
     });
     cron.schedule(workerSessionCron(), () => locked('worker-session', async () => {
-      await workerSessionTick({ timezone: workerSessionTimezone(), isOnline: workerOnline, runPass: async ({ windowEndsAt }) => { await scheduleFirst(); await recheckFirst(); await learnFailuresFirst(); return runAutoRemediationForAllSites({ windowEndsAt }); } });
+      await workerSessionTick({ timezone: workerSessionTimezone(), isOnline: workerOnline, runPass: async ({ windowEndsAt }) => { await withStageCap('keyword-schedule', scheduleFirst); await withStageCap('nightly-recheck', recheckFirst); await withStageCap('failure-triage', learnFailuresFirst); return runAutoRemediationForAllSites({ windowEndsAt }); } });
       try { if (await workerOnline()) await gatherKeywords(); } catch (err) { cronStepFailed('Saturday keyword gathering error', err); }
       // Discovery that waited for the worker (it needs the laptop open) is retried here, inside the window, for the projects it was blocked for.
       try { if (await workerOnline()) { const r = await (await import('./lib/keyword-discovery-retry.js')).retryBlockedKeywordDiscovery({ run: runKeywordDemandCheckIfDueForAllSites, listSites: listConnectedSites }); if (r.retried?.length) console.log(`[cron] keyword discovery retried for project(s) ${r.retried.join(', ')}`); } } catch (err) { cronStepFailed('keyword discovery retry error', err); }
@@ -986,12 +986,15 @@ export function startCron() {
   // of costing a fortnight, and a site onboarded mid-cycle is picked up
   // without waiting for a particular date. A not-due site costs one indexed
   // query. Override with TREND_RADAR_CRON_SCHEDULE.
-  const trendRadarSchedule = process.env.TREND_RADAR_CRON_SCHEDULE || '30 6 * * *';
+  // The radar's judgement is AI work. With the laptop worker doing the AI it runs INSIDE the worker's window (10:50 server time), exactly like topic research: at 06:30 the worker is not on, so
+  // every site answered "AI provider unavailable" and logged insufficient-data every morning (12-14..18: 100 runs, last real one 11-23).
+  const trendRadarSchedule = process.env.TREND_RADAR_CRON_SCHEDULE || (deferToWorker() ? '50 10 * * *' : '30 6 * * *');
   if (!cron.validate(trendRadarSchedule)) {
     console.error(`[cron] invalid TREND_RADAR_CRON_SCHEDULE "${trendRadarSchedule}" — trend radar NOT scheduled.`);
   } else {
     cron.schedule(trendRadarSchedule, () => locked('trend-radar', async () => {
       try {
+        if (deferToWorker() && !(await workerOnline())) { console.log('[cron] trend radar skipped: the Claude worker is not connected (it is retried tomorrow; nothing is recorded)'); return; }
         const results = (await runTrendRadarIfDueForAllSites()).filter(Boolean);
         console.log(`[cron] trend radar finished — ${results.length} site(s) analyzed`);
       } catch (err) {
@@ -1003,12 +1006,14 @@ export function startCron() {
 
   // News-based posts (agents/news-posts.js): every morning at 06:45 each project with a news config switched on is asked
   // whether its interval (weekly by default) has passed. Projects with no config cost one indexed query. NEWS_POSTS_CRON_SCHEDULE overrides.
-  const newsPostsSchedule = process.env.NEWS_POSTS_CRON_SCHEDULE || '45 6 * * *';
+  // AI work as well: inside the worker's window when the worker does the AI (see the trend radar above).
+  const newsPostsSchedule = process.env.NEWS_POSTS_CRON_SCHEDULE || (deferToWorker() ? '5 11 * * *' : '45 6 * * *');
   if (!cron.validate(newsPostsSchedule)) {
     console.error(`[cron] invalid NEWS_POSTS_CRON_SCHEDULE "${newsPostsSchedule}" — news posts NOT scheduled.`);
   } else {
     cron.schedule(newsPostsSchedule, () => locked('news-posts', async () => {
       try {
+        if (deferToWorker() && !(await workerOnline())) { console.log('[cron] news posts skipped: the Claude worker is not connected (retried tomorrow)'); return; }
         const results = (await runNewsPostsIfDueForAllSites()).filter(Boolean);
         console.log(`[cron] news posts finished — ${results.length} site(s) checked`);
       } catch (err) {
@@ -1084,6 +1089,27 @@ export function startCron() {
       }
     }), { timezone: tz });
     console.log(`[cron] approval reminders scheduled "${approvalReminderSchedule}" (${tz})`);
+  }
+
+  // Housekeeping: delete the action-center/* branches whose PR is already merged (lib/merged-branch-cleanup.js). 05:00 on days 1, 11, 21 and 31
+  // of the month (shortcut: "every 10 days" is day-of-month, so the gap after the 31st is 1 day). OFF unless MERGED_BRANCH_CLEANUP_CRON_SCHEDULE is set
+  // (e.g. '0 5 */10 * *'): it deletes branches in client repositories, a production write that needs an explicit OK before it runs on a schedule.
+  const branchCleanupSchedule = process.env.MERGED_BRANCH_CLEANUP_CRON_SCHEDULE || 'off';
+  if (branchCleanupSchedule === 'off') {
+    console.log('[cron] merged-branch cleanup: off');
+  } else if (!cron.validate(branchCleanupSchedule)) {
+    console.error(`[cron] invalid MERGED_BRANCH_CLEANUP_CRON_SCHEDULE "${branchCleanupSchedule}" — merged-branch cleanup NOT scheduled.`);
+  } else {
+    cron.schedule(branchCleanupSchedule, () => locked('merged-branch-cleanup', async () => {
+      try {
+        const { runMergedBranchCleanupForAllSites } = await import('./lib/merged-branch-cleanup.js');
+        const t = await runMergedBranchCleanupForAllSites();
+        console.log(`[cron] merged-branch cleanup — ${t.deleted} branch(es) deleted, ${t.failed} site(s) failed, of ${t.sites}`);
+      } catch (err) {
+        cronStepFailed('merged-branch cleanup error', err);
+      }
+    }), { timezone: tz });
+    console.log(`[cron] merged-branch cleanup scheduled "${branchCleanupSchedule}" (${tz})`);
   }
 
   // Nightly setup check: every client's url_file_map against its real repository tree (lib/config-audit.js). Read-only; a finding goes to the
@@ -1242,6 +1268,32 @@ export function startCron() {
       }
     }), { timezone: tz });
     console.log(`[cron] design-change check scheduled "${designChangeCheck}" (${tz})`);
+  }
+
+  // Weekly read of each project's business profile (lib/business-intelligence.js). OFF unless BUSINESS_PROFILE_WEEKLY_ENABLED=true: it spends a model
+  // call per project, so it is switched on deliberately. Confirmed fields are never touched; differing findings wait for a person's review.
+  if (process.env.BUSINESS_PROFILE_WEEKLY_ENABLED === 'true') {
+    const profileWeekly = process.env.BUSINESS_PROFILE_WEEKLY_CRON_SCHEDULE || '0 5 * * 3'; // Wednesday 05:00
+    if (!cron.validate(profileWeekly)) {
+      console.error(`[cron] invalid BUSINESS_PROFILE_WEEKLY_CRON_SCHEDULE "${profileWeekly}" — weekly business-profile read NOT scheduled.`);
+    } else {
+      cron.schedule(profileWeekly, () => locked('business-profile-weekly', async () => {
+        try {
+          const [{ refreshAllBusinessProfiles }, { listSites }, { getCurrentBusinessProfile }, { saveNotification }] = await Promise.all([
+            import('./lib/business-intelligence.js'), import('./store/read.js'), import('./store/business-profile.js'), import('./store/notifications.js'),
+          ]);
+          const r = await refreshAllBusinessProfiles({
+            listSites,
+            getPendingCount: async (id) => (await getCurrentBusinessProfile(id))?.pending?.length || 0,
+            notify: (site, n) => saveNotification(site.id, { type: 'business-profile-review', severity: 'medium', title: 'Business profile: changes to review', body: `${n} detected change${n === 1 ? '' : 's'} to the business profile ${n === 1 ? 'is' : 'are'} waiting for your review.`, findingIds: [] }),
+          });
+          console.log(`[cron] weekly business-profile read finished — ${r.checked} checked, ${r.changed} changed, ${r.failed} failed, ${r.skipped} skipped, ${r.notified} notified`);
+        } catch (err) {
+          cronStepFailed('weekly business-profile read error', err);
+        }
+      }), { timezone: tz });
+      console.log(`[cron] weekly business-profile read scheduled "${profileWeekly}" (${tz})`);
+    }
   }
 
   // Weekly whole-site design-consistency scan — one day AFTER the profile

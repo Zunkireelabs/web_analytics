@@ -22,25 +22,24 @@ export default function llmsTxt({ llmsTxt }) {
       id: 'llms-txt',
       title: 'llms.txt',
       category: 'aeo',
-      passed: false,
+      passed: null,
       score: 0,
-      maxScore: 4,
+      maxScore: 0,
       message: 'No llms.txt file found.',
-      recommendation: 'Add a llms.txt file to help LLM crawlers understand your site more efficiently.',
+      recommendation: 'Optional, not scored: no major AI engine documents reading llms.txt. You can add one as a site guide for tools that do.',
     };
   }
 
-  const { hasH1, longEnough, hasLink, missing, pass } = assessLlmsTxtQuality(content);
-  // 1 point for existing, plus one point each for the three format signals below.
-  const score = 1 + (hasH1 ? 1 : 0) + (longEnough ? 1 : 0) + (hasLink ? 1 : 0);
+  // Informational only (maxScore 0): no major AI engine documents reading llms.txt.
+  const { missing, pass } = assessLlmsTxtQuality(content);
 
   return {
     id: 'llms-txt',
     title: 'llms.txt',
     category: 'aeo',
     passed: pass,
-    score,
-    maxScore: 4,
+    score: 0,
+    maxScore: 0,
     message: pass
       ? 'llms.txt file found and follows the recommended format (H1 title, sufficient content, includes links).'
       : `llms.txt file found, but is missing: ${missing.join(', ')}.`,

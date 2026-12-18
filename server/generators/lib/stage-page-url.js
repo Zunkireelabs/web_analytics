@@ -1,3 +1,4 @@
+import { publicFetch } from '../../lib/public-fetch.js';
 // WHERE a visible fix is judged. The platform renders a draft into a real page of the client's site before it ships (style-fidelity-gate.js). That has always been the
 // LIVE page. But a client with a stage branch gets visible fixes on the stage site first (lib/pr-routing.js), and the stage site can carry design the live site does not
 // have yet: MOBILISE's FAQ band, the new blog layout and their CSS exist only on dev-web.mobilise.agency until stage is promoted. Judged on the live page, a block that
@@ -16,7 +17,7 @@ const originOf = (u) => { try { return new URL(u).origin; } catch { return null;
 /**
  * @returns {Promise<{ url: string, source: 'stage'|'live', reason?: string }>}
  */
-export async function resolveStylePageUrl(site, pageUrl, { fetchFn = fetch, timeoutMs = 8000 } = {}) {
+export async function resolveStylePageUrl(site, pageUrl, { fetchFn = publicFetch, timeoutMs = 8000 } = {}) {
   const live = { url: pageUrl, source: 'live' };
   const stageUrl = site?.url_file_map?.siteRoot?.stageUrl;
   if (!stageUrl || !stageBranchOf(site)) return { ...live, reason: 'no-stage-site' };

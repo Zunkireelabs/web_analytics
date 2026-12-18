@@ -1,3 +1,4 @@
+import { publicFetch } from './public-fetch.js';
 import { query as dbQuery } from '../db.js';
 import { classifyIndustry, INDUSTRY_KEYS } from './industry-intelligence.js';
 import { classifyIndustryFromText } from './industry-capture.js';
@@ -151,7 +152,7 @@ export async function confirmedIndustry(siteId, { query = dbQuery } = {}) {
 // ── wiring ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** Homepage text for the classifier: the project's own domain, https only, short timeout, scripts and tags stripped. */
-export async function fetchHomepageText(domain, { fetchImpl = fetch, timeoutMs = 8000 } = {}) {
+export async function fetchHomepageText(domain, { fetchImpl = publicFetch, timeoutMs = 8000 } = {}) {
   const host = String(domain || '').replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim();
   if (!host || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host)) return null;
   const res = await fetchImpl(`https://${host}/`, { signal: AbortSignal.timeout(timeoutMs), redirect: 'follow', headers: { 'user-agent': 'SuperRankBot/1.0' } });

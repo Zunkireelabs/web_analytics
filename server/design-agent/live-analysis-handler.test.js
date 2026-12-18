@@ -153,6 +153,16 @@ describe('createLiveDesignAnalysisHandler', () => {
     );
   });
 
+  test('a busy browser slot stays classifiable as retryable capacity, not a broken page', async () => {
+    const handler = createLiveDesignAnalysisHandler({
+      captureSiteFn: async () => { throw Object.assign(new Error('All 3 browser slots are busy'), { code: 'BROWSER_CAPACITY' }); },
+    });
+    await assert.rejects(
+      () => handler({ id: 6, site_id: 42, params: { mode: 'design-profile', pageUrl: 'https://x.com/' } }),
+      (err) => { assert.equal(err.stage, 'live_capture'); assert.equal(err.code, 'BROWSER_CAPACITY'); return true; },
+    );
+  });
+
   test('zero pages captured is a live_capture failure, not a silent empty profile', async () => {
     const handler = createLiveDesignAnalysisHandler({
       captureSiteFn: async () => ({ homepageUrl: 'https://x.com/', pages: [] }),

@@ -38,7 +38,7 @@ export function buildCompetitorView({ competitors = [], backlinkComparison = nul
     if (cmp.ownScore != null && cmp.competitorScore != null) {
       const diff = cmp.competitorScore - cmp.ownScore;
       measures.push({
-        key: 'content', label: 'Helpful content', hint: 'How easy their pages are to read and quote',
+        key: 'content', label: 'Content readiness', hint: 'How easy their pages are to read and quote',
         you: cmp.ownScore, them: cmp.competitorScore, unit: 'percent', ahead: diff > 0,
         detail: diff > 0 ? `${diff} point${diff === 1 ? '' : 's'} better` : diff < 0 ? `you are ${-diff} point${diff === -1 ? '' : 's'} better` : 'level',
       });

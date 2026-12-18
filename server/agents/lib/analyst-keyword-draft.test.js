@@ -24,3 +24,15 @@ describe('draftForPredictedKeyword', () => {
     assert.equal(generated, false);
   });
 });
+
+describe('draftForPredictedKeyword relevance', () => {
+  const verdict = (v, reasons = []) => async (_s, ts) => new Map(ts.map((t) => [t, { topic: t, verdict: v, reasons }]));
+  test('a keyword the judge rejects is refused and never generated', async () => {
+    let generated = false;
+    await assert.rejects(draftForPredictedKeyword(1, 'seo report template', deps({ judge: verdict('reject', ['not what this business does']), generate: async () => { generated = true; return { id: 1 }; } })), (e) => e.status === 422 && /not what this business does/.test(e.message));
+    assert.equal(generated, false);
+  });
+  test('accepted, and held-for-lack-of-profile (unknown), keywords still draft', async () => {
+    for (const v of ['accept', 'unknown']) assert.deepEqual(await draftForPredictedKeyword(1, 'seo report template', deps({ judge: verdict(v) })), { draftId: 42, reused: false });
+  });
+});

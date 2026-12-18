@@ -98,7 +98,7 @@ export function emitFrontMatter(data, { order, markers = {}, bareKeys = new Set(
 // Escaped text. `{{`, `{%` and `{#` would be executed by Nunjucks, so the opening brace becomes an entity.
 const esc = (t) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/\{(?=[{%#])/g, '&#123;');
 const safeHref = (h) => (/^(https?:\/\/|\/|#|mailto:)/i.test(h) ? h : null);
-const stripMd = (t) => String(t || '').replace(/\*\*|__/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\s+/g, ' ').trim();
+export const stripMd = (t) => String(t || '').replace(/\*\*|__/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\s+/g, ' ').trim();
 
 function inline(tokens, bad) {
   let out = '';
@@ -161,6 +161,7 @@ export function renderHtmlBody(content) {
 
 // ───────────────────────────── the site's own posts ─────────────────────────────
 const CACHE = new Map(); const TTL_MS = 5 * 60_000; const MAX_POSTS = 120;
+// `deps.parse(raw)` reads a post file into { data, order?, markers? }; default is the front-matter reader (.njk/.html posts). A .json target passes its own.
 export async function readSiblingPosts(site, cfg, deps = {}) {
   const tree = deps.getRepoTree || getRepoTree; const read = deps.getFileContent || getFileContent;
   const branch = deps.ref || defaultBranchName(site);
@@ -174,7 +175,7 @@ export async function readSiblingPosts(site, cfg, deps = {}) {
   for (const p of paths) {
     const f = await read(site, p, branch).catch(() => null);
     const raw = typeof f === 'string' ? f : f?.content;
-    const fm = raw ? parseFrontMatter(raw) : null;
+    const fm = raw ? (deps.parse || parseFrontMatter)(raw) : null;
     if (fm) posts.push({ slug: p.slice(prefix.length).replace(new RegExp(`${cfg.extension.replace('.', '\\.')}$`), ''), ...fm });
   }
   if (!deps.noCache) CACHE.set(key, { at: now, posts });
@@ -184,24 +185,12 @@ export async function readSiblingPosts(site, cfg, deps = {}) {
 // ───────────────────────────── the post ─────────────────────────────
 const stem = (w) => w.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/(ies)$/, 'y').replace(/s$/, '');
 const words = (t) => new Set(String(t || '').split(/[^A-Za-z0-9]+/).map(stem).filter((w) => w.length > 2));
-const firstSentences = (t, max = 200) => { const s = stripMd(t); const m = s.match(/^(.{20,}?[.!?])(\s|$)/); const one = m ? m[1] : s; const two = s.slice(0, max); return one.length >= 40 || s.length <= max ? one : two; };
+export const firstSentences = (t, max = 200) => { const s = stripMd(t); const m = s.match(/^(.{20,}?[.!?])(\s|$)/); const one = m ? m[1] : s; const two = s.slice(0, max); return one.length >= 40 || s.length <= max ? one : two; };
 const mostRecent = (posts) => [...posts].sort((a, b) => String(b.data.datePublished || '').localeCompare(String(a.data.datePublished || '')))[0];
-const isoDay = (d) => new Date(d).toISOString().slice(0, 10);
+export const isoDay = (d) => new Date(d).toISOString().slice(0, 10);
 
-/**
- * @returns {{ok:true, body:string, slug?:string} | {ok:false, reason:string, error:string}}
- */
-export function renderNjkPost(content, site, { posts = [], contract = null, today = new Date() } = {}) {
-  if (!posts.length) return notReady('No existing post of this site could be read, so there is no format to follow. Nothing was written.');
-  const html = renderHtmlBody(content); if (!html.ok) return html;
-
-  // The keys every real post declares, and the values they all share, come from the posts themselves.
-  const keySets = posts.map((p) => new Set(Object.keys(p.data)));
-  const required = [...keySets[0]].filter((k) => keySets.every((s) => s.has(k)));
-  const shared = (k) => { const vals = new Set(posts.map((p) => JSON.stringify(p.data[k]))); return vals.size === 1 ? posts[0].data[k] : undefined; };
-  const reference = posts.find((p) => required.every((k) => p.order?.includes(k))) || posts[0];
-  const order = reference.order;
-
+/** The post's category: the human's choice if known, else a unique match against the site's own categories. Never creates one. */
+export function chooseCategory(posts, content) {
   // Category: the human's choice if given, else a UNIQUE match against the site's own categories; otherwise a person decides.
   const cats = new Map(); for (const p of posts) { const c = p.data.category; if (c) cats.set(c, [...(cats.get(c) || []), p]); }
   const wanted = typeof content?.category === 'string' ? content.category.trim() : null;
@@ -221,6 +210,25 @@ export function renderNjkPost(content, site, { posts = [], contract = null, toda
     if (!scored.length || (scored[1] && scored[1].n === scored[0].n)) return notReady(`This draft does not point to exactly one of this site's blog categories (${[...cats.keys()].join(', ')}). A person must choose one; nothing was guessed.`);
     category = scored[0].c;
   }
+  return { ok: true, category, cats };
+}
+
+/**
+ * @returns {{ok:true, body:string, slug?:string} | {ok:false, reason:string, error:string}}
+ */
+export function renderNjkPost(content, site, { posts = [], contract = null, today = new Date() } = {}) {
+  if (!posts.length) return notReady('No existing post of this site could be read, so there is no format to follow. Nothing was written.');
+  const html = renderHtmlBody(content); if (!html.ok) return html;
+
+  // The keys every real post declares, and the values they all share, come from the posts themselves.
+  const keySets = posts.map((p) => new Set(Object.keys(p.data)));
+  const required = [...keySets[0]].filter((k) => keySets.every((s) => s.has(k)));
+  const shared = (k) => { const vals = new Set(posts.map((p) => JSON.stringify(p.data[k]))); return vals.size === 1 ? posts[0].data[k] : undefined; };
+  const reference = posts.find((p) => required.every((k) => p.order?.includes(k))) || posts[0];
+  const order = reference.order;
+
+  const chosen = chooseCategory(posts, content); if (!chosen.ok) return chosen;
+  const { category, cats } = chosen;
   const exemplar = mostRecent(cats.get(category));
 
   const d = { ...Object.fromEntries(required.map((k) => [k, shared(k)]).filter(([, v]) => v !== undefined)) };

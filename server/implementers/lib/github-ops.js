@@ -6,6 +6,7 @@ import {
 } from '../../github/client.js';
 import { safeMessage } from '../../lib/errors.js';
 import { routeBatch } from '../../lib/pr-routing.js';
+import { ownerRulesFor } from '../../lib/site-policy.js';
 import { listBatchActionTypes, setBatchPrBase, listBatchDraftsForGate } from '../../store/drafts.js';
 import { visualGateMode, runVisualGateSerial, describeVerdict } from './visual-gate.js';
 import { todayInTz } from '../../util/dates.js';
@@ -478,7 +479,7 @@ export async function pushDraftBranch(site, draft, files, target) {
   // about to be committed against what the base branch actually has today,
   // and refuses an edit that would take away structure the client already
   // has. See section-preservation-gate.js for why only DISAPPEARANCE fails.
-  const sectionGate = await validateSectionPreservation(site, draft, files, { ref: baseBranch(site) });
+  const sectionGate = await validateSectionPreservation(site, draft, files, { ref: baseBranch(site), batchRef: target?.exists ? target.branchName : null });
   if (!sectionGate.ok) return sectionGate;
 
   // Page Design-Integrity Gate — what the edit ADDS must come from the design the page and
@@ -491,6 +492,9 @@ export async function pushDraftBranch(site, draft, files, target) {
   if (!integrityGate.ok) return integrityGate;
 
   const { branchName, exists } = target;
+  // What a later revert restores (revert-snapshot.js), read before anything is written. On a batch branch the read goes through the
+  // file overlay, so `before` already includes earlier drafts of the same run. Every implementer funnels through here.
+  const snapshotFiles = await readSnapshotFiles(site, draft, files, exists ? branchName : baseBranch(site));
   try {
     let freshBranchSha = null;
     if (!exists) {
@@ -522,9 +526,35 @@ export async function pushDraftBranch(site, draft, files, target) {
       await commitFilesAtomic(site, branchName, files, message);
     }
 
+    await saveSnapshot(site, draft, snapshotFiles);
     return { ok: true, branchName };
   } catch (err) {
     return persistedFailure('github-ops.pushDraftBranch', err, 'This change could not be pushed to a branch right now — our team has been notified.');
+  }
+}
+
+// Best-effort on both halves: a draft that cannot be snapshotted still ships (it just has no Rollback), and it is logged.
+async function readSnapshotFiles(site, draft, files, ref) {
+  if (!/^\d+$/.test(String(draft?.id))) return null; // rollback/one-off pushes have no draft row to record on
+  try {
+    return await Promise.all(files.map(async (f) => ({
+      path: f.path,
+      before: (await getFileContent(site, f.path, ref))?.content ?? null,
+      after: f.delete ? null : f.content,
+    })));
+  } catch (err) {
+    console.error(`[github-ops] no rollback snapshot for draft ${draft.id}: ${err.message}`);
+    return null;
+  }
+}
+
+async function saveSnapshot(site, draft, snapshotFiles) {
+  if (!snapshotFiles?.length) return;
+  try {
+    const { recordDraftFileSnapshot } = await import('../../store/drafts.js');
+    await recordDraftFileSnapshot(site.id, draft.id, snapshotFiles);
+  } catch (err) {
+    console.error(`[github-ops] rollback snapshot not saved for draft ${draft.id}: ${err.message}`);
   }
 }
 
@@ -534,7 +564,7 @@ export async function pushDraftBranch(site, draft, files, target) {
 // needs a human to review and merge it on GitHub, not this app merging
 // straight to production unattended. Reuses the same existing-PR-reuse
 // check as openPrForBranch since a retried rollback shouldn't 422.
-export async function openRollbackPr(site, draft, branchName) {
+export async function openRollbackPr(site, draft, branchName, targetBase = null) {
   try {
     const existing = await listOpenPullRequestsForBranch(site, branchName);
     if (existing.length > 0) {
@@ -542,12 +572,12 @@ export async function openRollbackPr(site, draft, branchName) {
       return { ok: true, prNumber: pr.number, prUrl: pr.html_url, reused: true };
     }
 
-    const base = prTargetBranchName(site);
+    const base = targetBase || prTargetBranchName(site);
     const { number, url } = await openPullRequest(site, {
       branch: branchName,
+      base,
       title: `Action Center: rollback ${draft.action_type} draft #${draft.id}`,
-      body: `Restores \`${draft.action_type}\` draft #${draft.id}'s file to exactly what it was right before `
-          + `that draft's own PR was merged.\n\nReview the diff and merge into \`${base}\` to complete the rollback.`,
+      body: `Undoes what \`${draft.action_type}\` draft #${draft.id} changed, and nothing else: each file goes back to what it was before that draft.\n\nReview the diff and merge into \`${base}\` to complete the rollback.`,
     });
     return { ok: true, prNumber: number, prUrl: url, reused: false };
   } catch (err) {
@@ -585,14 +615,30 @@ function stageDeletionError(site, base, branchName, removed) {
   };
 }
 
-export async function openPrForBranch(site, draft, branchName) {
+// One run at a time per (site, branch). openPrForBranchUnlocked is "list the open PRs for this branch, and open one if there is none": two steps,
+// so three callers arriving together (the 16:00 consolidation, the day-close and its retries) all saw "none" and each opened a PR. That happened on
+// zunkireelabs-web on 2026-12-01 (#164, #165, #166: same branch, same 25 files, opened in the same second). Queued callers run after the first one
+// has opened its PR, so they take the reuse path below. In-process, which is where every caller runs (the app's cron); the key is the branch, so
+// different clients and different days never wait for each other.
+const branchPrQueues = new Map();
+export function openPrForBranch(site, draft, branchName) {
+  const key = `${site?.id ?? ''}:${branchName}`;
+  const run = (branchPrQueues.get(key) || Promise.resolve()).then(() => openPrForBranchUnlocked(site, draft, branchName));
+  const tail = run.catch(() => {});
+  branchPrQueues.set(key, tail);
+  tail.then(() => { if (branchPrQueues.get(key) === tail) branchPrQueues.delete(key); });
+  return run;
+}
+
+async function openPrForBranchUnlocked(site, draft, branchName) {
   try {
     // WHERE this batch's PR goes is decided from everything on the branch, not only this draft (lib/pr-routing.js): a client with a
     // stage branch gets tag-only edits straight into main, and anything else (visible content, landing page, blog post, template fix, or a
     // mix) as one PR into stage. A client with no stage branch is unchanged: always main.
     const types = new Set(await listBatchActionTypes(site.id, branchName).catch(() => []));
     if (draft?.action_type) types.add(draft.action_type);
-    const route = routeBatch({ defaultBranch: defaultBranchName(site), stageBranch: site.pr_target_branch, actionTypes: [...types] });
+    const route = routeBatch({ defaultBranch: defaultBranchName(site), stageBranch: site.pr_target_branch, actionTypes: [...types], stagingOnly: ownerRulesFor(site).stagingOnly });
+    if (route.blocked) return { ok: false, reason: 'staging-only-no-stage-branch', error: 'This site only merges to its stage branch (owner rule) and has none set, so no pull request was opened.' };
 
     const existing = await listOpenPullRequestsForBranch(site, branchName);
     if (existing.length > 0) {

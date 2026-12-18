@@ -242,15 +242,21 @@ export function contentHash(profile) {
 // ── merging machine detection into the current profile ──────────────────────────────────────────────────────────────────
 // The protection rule. A field a person confirmed is NEVER changed by detection: a differing detected value is returned as a pending
 // change (with its evidence) for a person to review. A thin re-check (nothing detected) never erases what is already known.
-export function mergeDetected(current, detected, { now = new Date() } = {}) {
+// A finding a person already turned down (dismissed a pending change, or cleared a detected field). Remembered per field + value, so the next
+// weekly read does not bring the same thing back; a DIFFERENT value for the same field is a new finding and is shown.
+export const dismissalKey = (field, value) => `${field}|${JSON.stringify(canon(value))}`;
+const dismissedSet = (dismissed) => new Set((Array.isArray(dismissed) ? dismissed : []).map((d) => dismissalKey(d.field, d.value)));
+
+export function mergeDetected(current, detected, { now = new Date(), dismissed = [], previousPending = [] } = {}) {
   const cur = normalizeProfile(current);
   const det = normalizeProfile(detected);
+  const turnedDown = dismissedSet(dismissed);
   const merged = emptyProfile();
   const pending = [];
   const changed = [];
   for (const k of FIELD_KEYS) {
     const c = cur.fields[k]; const d = det.fields[k];
-    const detectedHasValue = d.status !== 'insufficient' && d.value != null;
+    const detectedHasValue = d.status !== 'insufficient' && d.value != null && !turnedDown.has(dismissalKey(k, d.value));
     if (c.status === 'confirmed') {
       merged.fields[k] = c;
       if (detectedHasValue && !sameValue(c.value, d.value)) pending.push({ field: k, proposed: d.value, confidence: d.confidence, evidence: d.evidence, current: c.value, detectedAt: new Date(now).toISOString() });
@@ -259,6 +265,15 @@ export function mergeDetected(current, detected, { now = new Date() } = {}) {
     if (!detectedHasValue) { merged.fields[k] = c; continue; }
     merged.fields[k] = d;
     if (!sameValue(c.value, d.value) || c.status !== d.status) changed.push(k);
+  }
+  // Sticky: a finding nobody has reviewed yet stays until a person decides, even if this read did not repeat it. It goes only when its field is
+  // no longer confirmed, the confirmed value now matches it, or it was dismissed.
+  const have = new Set(pending.map((p) => p.field));
+  for (const p of Array.isArray(previousPending) ? previousPending : []) {
+    if (!p || have.has(p.field) || !FIELD_KEYS.includes(p.field)) continue;
+    const f = merged.fields[p.field];
+    if (f.status !== 'confirmed' || sameValue(f.value, p.proposed) || turnedDown.has(dismissalKey(p.field, p.proposed))) continue;
+    pending.push(p); have.add(p.field);
   }
   return { profile: merged, pending, changed };
 }
@@ -356,6 +371,8 @@ export function marketplaceLine(m) {
 export function describeCompany(profile) {
   const f = normalizeProfile(profile).fields;
   const parts = [];
+  // The owner's own description leads: for a project whose profile holds nothing else (Chayce, 2026-12) it is the only thing the relevance judge can read.
+  if (f.description.value) parts.push(String(f.description.value).trim());
   const own = ownIndustryLabel(profile);
   const model = f.businessModel.value?.model;
   if (own) parts.push(`The company's own industry: ${own}${f.subIndustry.value ? ` (${f.subIndustry.value})` : ''}${model ? `; business model: ${model}` : ''}.`);

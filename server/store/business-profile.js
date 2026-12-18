@@ -83,16 +83,17 @@ export async function listBusinessProfileVersions(siteId, { limit = 50, run = qu
 // re-check that finds nothing new does not fill the history. The version number is computed inside the INSERT so two writers racing
 // cannot produce the same number.
 export async function insertBusinessProfileVersion(siteId, {
-  profile, pending = [], changed = [], applied = [], usage = null, source = 'system', actor = null, reason = 'refresh',
+  profile, pending = [], changed = [], applied = [], dismissed = [], usage = null, source = 'system', actor = null, reason = 'refresh',
 }, { run = query } = {}) {
   const id = requireSiteId(siteId);
   const clean = normalizeProfile(profile || emptyProfile());
   const hash = contentHash(clean);
   const latest = await getCurrentBusinessProfile(id, { run });
-  if (latest && latest.contentHash === hash && JSON.stringify(latest.pending) === JSON.stringify(pending)) {
+  if (latest && latest.contentHash === hash && JSON.stringify(latest.pending) === JSON.stringify(pending)
+      && JSON.stringify(latest.changeSummary?.dismissed || []) === JSON.stringify(dismissed)) {
     return { unchanged: true, version: latest.version };
   }
-  const summary = { changed, pending, applied, ...(usage ? { usage } : {}) };
+  const summary = { changed, pending, applied, ...(dismissed.length ? { dismissed } : {}), ...(usage ? { usage } : {}) };
   try {
     const { rows } = await run(
       `INSERT INTO business_profile_versions (site_id, version, status, profile, content_hash, change_summary, source, actor, reason)

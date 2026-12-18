@@ -50,13 +50,28 @@ export function clearTenantContextCache(siteId = null) {
 // must still get a usable context rather than an exception — the caller's
 // job is to generate something, and missing context degrades the prompt, it
 // does not invalidate the request.
-async function soft(promise, fallback) {
+//
+// But "optional" means ABSENT, not BROKEN. Only a missing table or column (42P01, 42703: a migration not applied yet) degrades to the
+// fallback. A lost connection, timeout or permission error is rethrown: swallowing it made an outage read as "this tenant has no site / no
+// verified product knowledge", and the degraded answer was then cached. `state.degraded` records that a fallback was used, so the
+// result is never cached.
+const SCHEMA_ABSENT = new Set(['42P01', '42703']);
+export async function soft(promise, fallback, state = null) {
   try {
     return await promise;
-  } catch {
+  } catch (err) {
+    if (!SCHEMA_ABSENT.has(err?.code)) throw err;
+    if (state) state.degraded = true;
     return fallback;
   }
 }
+
+// For a caller that proceeds without the context when it cannot be loaded (the old prompt, no business slice). It still SAYS so: a
+// swallowed outage looked identical to "this project has no profile".
+export const degradedContext = (label) => (err) => {
+  console.warn(`[tenant-context] ${label}: context unavailable, continuing without it: ${err?.message || err}`);
+  return null;
+};
 
 export async function loadTenantContext(siteId, { site: siteArg = null, refresh = false } = {}) {
   if (!refresh) {
@@ -84,20 +99,21 @@ export async function loadTenantContext(siteId, { site: siteArg = null, refresh 
     import('../generators/lib/product-facts.js'),
   ]);
 
-  const site = siteArg || await soft(getSiteById(siteId), null);
+  const state = { degraded: false };
+  const site = siteArg || await soft(getSiteById(siteId), null, state);
   if (!site) return null;
 
   const isProduct = site.property_type === 'product';
 
   const [goals, seoPolicy, siteProfile, growthConfig, productKnowledge] = await Promise.all([
-    soft(listActiveGoals(siteId), []),
-    soft(getSeoPolicy(siteId), null),
-    soft(getSiteProfile(siteId), null),
-    isProduct ? soft(getProductGrowthConfig(siteId), null) : Promise.resolve(null),
+    soft(listActiveGoals(siteId), [], state),
+    soft(getSeoPolicy(siteId), null, state),
+    soft(getSiteProfile(siteId), null, state),
+    isProduct ? soft(getProductGrowthConfig(siteId), null, state) : Promise.resolve(null),
     // 'verified' only, matching loadProductFactsFor: a proposed row is a
     // suggestion awaiting human confirmation and must never be stated to a
     // model as fact.
-    isProduct ? soft(getProductKnowledge(siteId, 'verified'), []) : Promise.resolve([]),
+    isProduct ? soft(getProductKnowledge(siteId, 'verified'), [], state) : Promise.resolve([]),
   ]);
 
   // Industry resolution, most specific first. tenantIndustries already
@@ -111,7 +127,7 @@ export async function loadTenantContext(siteId, { site: siteArg = null, refresh 
   // The canonical business profile (migration 258). Soft: while the table does not exist, or a project has no profile, this is null and
   // the context is exactly what it was before the profile existed.
   const businessProfile = await soft(
-    import('../store/business-profile.js').then((m) => m.getCurrentBusinessProfile(siteId)), null);
+    import('../store/business-profile.js').then((m) => m.getCurrentBusinessProfile(siteId)), null, state);
 
   const value = {
     site,
@@ -136,7 +152,7 @@ export async function loadTenantContext(siteId, { site: siteArg = null, refresh 
     conversionEvent: growthConfig?.conversion_event ?? null,
   };
 
-  cache.set(siteId, { at: Date.now(), value });
+  if (!state.degraded) cache.set(siteId, { at: Date.now(), value });
   return value;
 }
 
@@ -251,6 +267,7 @@ export async function loadBusinessContext(siteId, { agent = 'all', refresh = fal
   return {
     siblingNote,
     documentsText,
+    audienceNote: (await import('./site-policy.js')).audienceNoteFor(ctx.site),
     status: resolved.status,
     siteId,
     agent,
@@ -290,6 +307,10 @@ async function siblingNoteFor(site) {
 // Prompt text for a resolved business context. '' unless a profile is canonical: until one exists every agent keeps the prompt it had,
 // and once one exists it replaces the bare industry label with the five separated concepts.
 export function businessContextPrompt(bc) {
+  // A site with two audiences (sitePolicy.audiences) tells every agent both, on every path below.
+  return businessContextBase(bc) + (bc?.audienceNote ? `${bc.audienceNote} ` : '');
+}
+function businessContextBase(bc) {
   // The company's own documents apply whether or not a profile is usable: a person wrote them for this project.
   const docs = bc?.documentsText ? ` ${bc.documentsText} ` : '';
   if (bc && bc.status !== 'canonical' && bc.siblingNote) return bc.siblingNote + docs; // a scoped site is told about its sibling even before its profile is usable

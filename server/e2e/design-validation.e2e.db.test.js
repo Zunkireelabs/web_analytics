@@ -1,3 +1,4 @@
+process.env.PUBLIC_FETCH_ALLOW_LOCAL = '1'; // the fixture site is on 127.0.0.1 (public-fetch.js refuses that otherwise)
 // END-TO-END (Phase 2 H): the real draft path for an existing page, from generateDraft to "eligible for a
 // PR", against a REAL local Postgres, a REAL local website (HTTP server) and a REAL headless browser.
 //

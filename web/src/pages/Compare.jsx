@@ -66,6 +66,7 @@ export default function Compare({ siteId }) {
   const [data, setData] = useState(null);
   const [series, setSeries] = useState([]);
   const [error, setError] = useState(false);
+  const [seriesError, setSeriesError] = useState(false);
 
   // Fetch comparison totals
   useEffect(() => {
@@ -73,9 +74,9 @@ export default function Compare({ siteId }) {
     setData(null);
     setError(false);
     if (mode === 'month') {
-      api.compare(siteId, a, b).then(setData).catch(() => { setData(null); setError(true); });
+      api.compare(siteId, a, b).then(setData).catch((e) => { setData(null); setError(e.message || true); });
     } else {
-      api.compareRange(siteId, wA, addDays(wA, 6), wB, addDays(wB, 6)).then(setData).catch(() => { setData(null); setError(true); });
+      api.compareRange(siteId, wA, addDays(wA, 6), wB, addDays(wB, 6)).then(setData).catch((e) => { setData(null); setError(e.message || true); });
     }
   }, [siteId, mode, a, b, wA, wB]);
 
@@ -83,10 +84,13 @@ export default function Compare({ siteId }) {
   useEffect(() => {
     if (!siteId) return;
     const { start, end } = mode === 'month' ? monthRange(b) : { start: wB, end: addDays(wB, 6) };
-    api.series(siteId, start, end).then(setSeries).catch(() => setSeries([]));
+    setSeriesError(false);
+    api.series(siteId, start, end).then(setSeries).catch(() => { setSeries([]); setSeriesError(true); });
   }, [siteId, mode, b, wB]);
 
   const da = data?.a || {}, db = data?.b || {};
+  // A period with no data yet, or a month the data has not finished, is not a fair comparison: the server says why, and no drop/gain is claimed.
+  const empty = !!(data?.empty || data?.partial);
   const sv = (k) => series.map((r) => Number(r[k] ?? 0));
   const changes = METRICS.map((m) => ({ ...m, va: Number(da[m.key] || 0), vb: Number(db[m.key] || 0), pct: pctChange(da[m.key], db[m.key]), spark: sv(m.key) }));
   const byDrop = [...changes].sort((x, y) => x.pct - y.pct);
@@ -114,7 +118,7 @@ export default function Compare({ siteId }) {
   const kpis = METRICS.map((m) => {
     const prev = da[m.key];
     const cur = Number(db[m.key]);
-    const d = prev != null && Number(prev) !== 0 ? Math.round(((cur - Number(prev)) / Number(prev)) * 1000) / 10 : null;
+    const d = !empty && prev != null && Number(prev) !== 0 ? Math.round(((cur - Number(prev)) / Number(prev)) * 1000) / 10 : null;
     return {
       label: m.label,
       value: db[m.key] == null ? '—' : fmtInt(cur),
@@ -126,6 +130,8 @@ export default function Compare({ siteId }) {
 
   const summary = !data ? (
     <span className="block h-4 w-2/3 bg-muted rounded-control animate-pulse" />
+  ) : empty ? (
+    <>These two periods can't be compared fairly yet, so no change is shown.</>
   ) : (
     <>
       {biggestDrop && biggestDrop.pct < 0 && (
@@ -167,13 +173,21 @@ export default function Compare({ siteId }) {
             </>
           )}
         </div>
-        <span className="ml-auto hidden md:inline-flex"><Badge tone={overall.tone} dot>{overall.t}</Badge></span>
+        {!empty && <span className="ml-auto hidden md:inline-flex"><Badge tone={overall.tone} dot>{overall.t}</Badge></span>}
       </PageToolbar>
 
       {error && (
         <div className="rounded-card bg-[#fdecec] text-[#b42318] text-sm px-4 py-3 mb-6">
-          Unable to load this comparison right now. Try refreshing.
+          Unable to load this comparison{typeof error === 'string' ? `: ${error}` : ' right now'}. Try refreshing.
         </div>
+      )}
+
+      {seriesError && !error && (
+        <div role="alert" className="rounded-card bg-[#fff6e5] text-[#8a5a00] text-sm px-4 py-3 mb-6">The daily trend lines could not be loaded, so the small charts are blank. The totals are unaffected.</div>
+      )}
+
+      {data?.note && (
+        <div className="rounded-card bg-[#fff6e5] text-[#8a5a00] text-sm px-4 py-3 mb-6">{data.note}</div>
       )}
 
       <PageIntro title={`${fmtLabel(labelB)} compared with ${fmtLabel(labelA)}`} subtitle={summary} />
@@ -212,7 +226,7 @@ export default function Compare({ siteId }) {
                       <td className="num">{c.va.toLocaleString()}</td>
                       <td className="num">{c.vb.toLocaleString()}</td>
                       <td className="num whitespace-nowrap">
-                        {c.pct === 0 ? <span className="text-faint">0%</span>
+                        {empty ? <span className="text-faint">—</span> : c.pct === 0 ? <span className="text-faint">0%</span>
                           : <span style={{ color: c.pct > 0 ? STATUS.good.text : STATUS.critical.text }}>{fmtSignedPct(c.pct)}</span>}
                       </td>
                       <td className="num hidden sm:table-cell">

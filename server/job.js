@@ -4,14 +4,20 @@ import { callDataAnalystAgent } from './lib/data-analyst-client.js';
 import { findingsGateEnabled, gateForSite, loadFindingsGate } from './agents/lib/analyst-findings-gate.js';
 import { ensureAnalystRegistered } from './lib/tenant-provisioning.js';
 import { fetchGscForDate } from './ingest/gsc.js';
+import { ingestDates, summarizeIngest } from './ingest/isolate.js';
+import { recordIngestRun } from './store/ingest-runs.js';
+import { recordPipelineOutcome } from './store/pipeline-health.js';
 import { fetchGa4ForDate } from './ingest/ga4.js';
 import { backfillGa4Pages } from './lib/ga4-pages-backfill.js';
 import { fetchCompetitorRankings } from './ingest/competitors.js';
 import { competitorProviderConfigured } from './ingest/competitor-providers/index.js';
 import { upsertGsc, upsertGa4, saveNarrative, saveCompetitorRankings, saveHealthScoreSnapshot, recordIntegrationCheck } from './store/upsert.js';
-import { getDay, getNarrative, listSites, getCompetitorRankingDates, getHealthScoreOnOrBefore } from './store/read.js';
+import { getDay, getNarrative, getSiteById, listSites, getCompetitorRankingDates, getHealthScoreOnOrBefore } from './store/read.js';
 import { generateNarrative } from './report/narrative.js';
-import { sendDailyEmail, sendStaffShipStallEmail, sendStaffDeliveryAlertEmail } from './report/email.js';
+import { trackedSend } from './store/email-deliveries.js';
+import { retryDueEmails } from './report/email-retry.js';
+import { isNotificationSuppressed } from './lib/notification-suppression.js';
+import { sendDailyEmail, sendNotificationEmail, sendStaffShipStallEmail, sendStaffDeliveryAlertEmail } from './report/email.js';
 import { runWeeklyDocReport } from './report/weekly-doc.js';
 import { runExecutiveDocReport } from './report/executive-doc.js';
 import { runMonthlyDocReport } from './report/monthly-doc.js';
@@ -138,13 +144,11 @@ async function noteGoogleAuthOutcome(ok, err, site) {
 // run surfaces through the existing Integration Health card instead of only
 // living in server logs. The platform's whole pitch is "we notice things
 // and tell you" — this is that same promise applied to itself.
-async function notePipelineOutcome(ok, err) {
-  await recordIntegrationCheck('daily-pipeline', null, {
-    ok, authStatus: null,
-    errorMessage: ok ? null : (err?.message || String(err)),
-    recoveryAction: ok ? null : 'Check server logs for the failing step (ingest, narrative, agents, or notifications) for this site, fix it, then re-run the daily job manually.',
-  }).catch(() => {});
-}
+//
+// One row PER SITE (site_id = the project) holds that project's own outcome, so a later site succeeding can no longer erase an earlier
+// site's failure. The global row (site_id null) is only the aggregate System Health and the Ops Center read: it is 'error' while ANY
+// project's own row is in error, and 'ok' only when none is.
+const notePipelineOutcome = (ok, err, siteId = null) => recordPipelineOutcome(ok, err, siteId);
 
 // GSC finalizes with a lag; GA4 is near real-time.
 const GSC_LAG_DAYS = 3;   // freshest fully-final GSC date = today - 3
@@ -168,32 +172,52 @@ export async function ingestDate(site, date) {
 // pull real GSC/GA4 data for a brand-new client's day-0 baseline without
 // also triggering that function's narrative/email/doc side effects, which
 // aren't appropriate before a client relationship is even fully set up.
-export async function runDailyIngestForSite(site) {
+export async function runDailyIngestForSite(site, { throwOnError = true } = {}) {
   const tz = site.timezone;
 
   const gscEnd = daysAgoInTz(tz, GSC_LAG_DAYS);                 // report date
   const gscStart = daysAgoInTz(tz, GSC_LAG_DAYS + GSC_BACKFILL);
   const ga4End = daysAgoInTz(tz, GA4_FRESH_DAYS);              // yesterday
 
-  // GSC: backfill window up to today-3 (final data only).
-  for (const date of dateRange(gscStart, gscEnd)) {
-    const gsc = await fetchGscForDate(site, date);
-    await upsertGsc(site.id, gsc);
-    console.log(`[GSC] site ${site.id} ${date}: ${gsc.totals.clicks} clicks, ${gsc.totals.impressions} impressions`);
-  }
+  // Each date of each source is isolated (server/ingest/isolate.js): one failed day does not stop the other dates, and a GSC failure does
+  // not stop GA4. GSC: backfill window up to today-3 (final data only).
+  const gscRun = await ingestDates({
+    source: 'gsc', siteId: site.id, dates: dateRange(gscStart, gscEnd),
+    fetchDay: (date) => fetchGscForDate(site, date),
+    writeDay: async (gsc) => {
+      const out = await upsertGsc(site.id, gsc);
+      console.log(`[GSC] site ${site.id} ${gsc.date}: ${gsc.totals.clicks} clicks, ${gsc.totals.impressions} impressions${out?.skipped ? ` (empty API answer, stored day kept)` : ''}${gsc.meta?.truncated?.length ? ` (row cap reached: ${gsc.meta.truncated.join(', ')})` : ''}`);
+      return out;
+    },
+    record: recordIngestRun,
+  });
 
   // GA4: same start, but extend through yesterday for freshness.
-  for (const date of dateRange(gscStart, ga4End)) {
-    const ga4 = await fetchGa4ForDate(site, date);
-    await upsertGa4(site.id, ga4);
-    console.log(`[GA4] site ${site.id} ${date}: ${ga4.totals.users} users, ${ga4.totals.sessions} sessions`);
+  const ga4Run = await ingestDates({
+    source: 'ga4', siteId: site.id, dates: dateRange(gscStart, ga4End),
+    fetchDay: (date) => fetchGa4ForDate(site, date),
+    writeDay: async (ga4) => {
+      await upsertGa4(site.id, ga4);
+      console.log(`[GA4] site ${site.id} ${ga4.date ?? ''}: ${ga4.totals.users} users, ${ga4.totals.sessions} sessions`);
+    },
+    record: recordIngestRun,
+  });
+
+  const runs = [gscRun, ga4Run];
+  const ingestErrors = runs.flatMap((r) => r.errors);
+  const ingestNote = summarizeIngest(runs);
+  // Callers that want the honest "could not fetch" (a brand-new client's day-0 baseline) still get a throw, but only once EVERYTHING failed.
+  // The daily job passes throwOnError:false and carries the errors into its step list instead.
+  if (throwOnError && runs.some((r) => r.days.length && r.failed === r.days.length)) {
+    const first = ingestErrors[0];
+    throw new Error(`${first.source} ${first.date}: ${first.error}`);
   }
 
   // Top pages history for days that predate the page list (migration 245). Returns, never throws, and does one indexed
   // query once everything is filled, so it cannot hold up or fail the ingest above.
   await backfillGa4Pages(site);
 
-  return { site, reportDate: gscEnd };
+  return { site, reportDate: gscEnd, ingestErrors, ingestNote };
 }
 
 // Search Console's own screen totals for every connected project (migration 253), refreshed every few hours by cron so the
@@ -317,12 +341,22 @@ export async function runDailyAgentAnalysisForSite(site) {
   };
 }
 
+// The daily email, recorded in email_deliveries (kind 'daily', one per report date) so a failed send is retried and a sent one never repeats.
+// True when the day's email is now sent (or already was), so the caller stamps daily_reports.emailed_at.
+async function sendDailyEmailTracked(site, reportDate, day, narrative) {
+  const r = await trackedSend({ siteId: site.id, kind: 'daily', key: `daily:${reportDate}`, send: () => sendDailyEmail(site, reportDate, day, narrative) });
+  return r.status === 'sent' || r.status === 'already-sent' || (r.status === 'untracked' && r.sent === true);
+}
+const NARRATIVE_RETRY_CAP = 3;
+const narrativeAttempts = new Map(); // `${siteId}:${reportDate}` -> failed summary attempts, per process
+
 // Full daily pipeline for one already-resolved site: ingest → AI narrative →
 // email → daily doc → agent analysis → notifications. Idempotent and safe
 // to re-run — identical logic to the original single-site runDailyJob(),
 // just parameterized by `site`.
 export async function runDailyJobForSite(site, { isAborted = () => false } = {}) {
-  const { reportDate } = await runDailyIngestForSite(site);
+  // The ingest isolates its own dates and sources and does not throw for a partial failure; what broke is carried into stepErrors below.
+  const { reportDate, ingestErrors = [], ingestNote = null } = await runDailyIngestForSite(site, { throwOnError: false });
   // The all-sites pass gives each site a time limit; when it stops waiting for a site, the abandoned run is
   // told here and stops at the next step boundary instead of carrying on beside the next site.
   const abandoned = (before) => {
@@ -338,6 +372,7 @@ export async function runDailyJobForSite(site, { isAborted = () => false } = {})
   // broke so notePipelineOutcome below can report the real outcome instead
   // of a false "ok" just because nothing threw all the way out.
   const stepErrors = [];
+  if (ingestErrors.length) stepErrors.push(new Error(`ingest: ${ingestNote}`));
 
   if (abandoned('the narrative')) return { site, reportDate, narrative: '', abandoned: true };
   let narrative = '';
@@ -364,10 +399,13 @@ export async function runDailyJobForSite(site, { isAborted = () => false } = {})
     // Email idempotency: only send once per report date, even across restarts/catch-ups.
     if (existing?.emailed_at) {
       console.log(`[report] site ${site.id} email already sent for ${reportDate} — skipping.`);
-    } else if (narrativeWaitsForWorker) {
-      console.log(`[report] site ${site.id} email held until the narrative is written by the worker (${reportDate}).`);
+    } else if (narrativeWaitsForWorker || !String(narrative || '').trim()) {
+      // No written summary (worker offline, or the summary failed): hold the email. It used to go out with a placeholder and be stamped sent, so
+      // the corrected email never followed. The hourly guard writes the summary and sends then; after NARRATIVE_RETRY_CAP tries it sends once
+      // with the visible "summary could not be generated" notice instead of never sending.
+      console.log(`[report] site ${site.id} email held until the summary is written (${reportDate}).`);
     } else {
-      const sent = await sendDailyEmail(site, reportDate, day, narrative);
+      const sent = await sendDailyEmailTracked(site, reportDate, day, narrative); // false for a suppressed project: nothing sent, nothing stamped
       if (sent) await saveNarrative(site.id, reportDate, narrative, new Date().toISOString());
     }
   } catch (err) {
@@ -387,7 +425,7 @@ export async function runDailyJobForSite(site, { isAborted = () => false } = {})
     stepErrors.push(new Error(message));
   }
 
-  await notePipelineOutcome(stepErrors.length === 0, stepErrors[0]);
+  await notePipelineOutcome(stepErrors.length === 0, stepErrors[0], site.id);
 
   return { site, reportDate, narrative };
 }
@@ -409,6 +447,9 @@ export function docsAllowed(site) {
   return Boolean(site?.gsc_property && site?.ga4_property_id && site?.repo_owner && site?.repo_name);
 }
 
+const SUMMARY_RETRY_CAP = 3;
+const summaryAttempts = new Map(); // `${kind}:${siteId}:${periodStart}` -> tries, per process (a restart allows a fresh try, which is fine)
+
 export async function runWeeklyIfDue(site) {
   if (!docsAllowed(site)) {
     console.log(`[weekly] site ${site.id} is not fully connected yet (Search Console, Analytics and GitHub) — no weekly doc.`);
@@ -426,7 +467,16 @@ export async function runWeeklyIfDue(site) {
     console.log(`[weekly] site ${site.id} week of ${start} already written — skipping.`);
     return null;
   }
-  const r = await runWeeklyDocReport(site); // no anchor → previous full week
+  // The period is marked done only once its written summary exists. Without it the next trigger tries again, up to SUMMARY_RETRY_CAP times; the last
+  // attempt writes the report with a visible "summary could not be generated" line and is then marked done (re-running replaces the same section).
+  const attemptKey = `weekly:${site.id}:${start}`;
+  const attempt = (summaryAttempts.get(attemptKey) || 0) + 1;
+  summaryAttempts.set(attemptKey, attempt);
+  const r = await runWeeklyDocReport(site, undefined, { finalAttempt: attempt >= SUMMARY_RETRY_CAP }); // no anchor → previous full week
+  if (r?.summaryMissing && attempt < SUMMARY_RETRY_CAP) {
+    console.warn(`[weekly] site ${site.id} week of ${start}: summary not written (try ${attempt}/${SUMMARY_RETRY_CAP}) — marker NOT set, retrying at the next run.`);
+    return r;
+  }
   await query('UPDATE sites SET weekly_last_done = $1 WHERE id = $2', [start, site.id]);
   console.log(`[weekly] site ${site.id} week of ${start} written; marker updated.`);
   return r;
@@ -496,11 +546,11 @@ export async function runDailyJobForAllSites({ windowEndsAt = null } = {}) {
       results.push(run.value);
       await noteGoogleAuthOutcome(true, undefined, site);
     } else if (run.timedOut) {
-      await notePipelineOutcome(false, new Error(`daily job for site ${site.id} timed out`));
+      await notePipelineOutcome(false, new Error(`daily job for site ${site.id} timed out`), site.id);
     } else {
       console.error(`[job] daily job failed for site ${site.id} "${site.name}":`, run.error.message);
       await noteGoogleAuthOutcome(false, run.error, site);
-      await notePipelineOutcome(false, run.error);
+      await notePipelineOutcome(false, run.error, site.id);
     }
   }
   return results;
@@ -993,7 +1043,14 @@ export async function runMonthlyIfDue(site) {
     console.log(`[monthly] site ${site.id} month of ${start} already written — skipping.`);
     return null;
   }
-  const r = await runMonthlyDocReport(site); // no anchor → previous full month
+  const attemptKey = `monthly:${site.id}:${start}`;
+  const attempt = (summaryAttempts.get(attemptKey) || 0) + 1;
+  summaryAttempts.set(attemptKey, attempt);
+  const r = await runMonthlyDocReport(site, undefined, { finalAttempt: attempt >= SUMMARY_RETRY_CAP }); // no anchor → previous full month
+  if (r?.summaryMissing && attempt < SUMMARY_RETRY_CAP) {
+    console.warn(`[monthly] site ${site.id} month of ${start}: summary not written (try ${attempt}/${SUMMARY_RETRY_CAP}) — marker NOT set, retrying at the next run.`);
+    return r;
+  }
   await query('UPDATE sites SET monthly_last_done = $1 WHERE id = $2', [start, site.id]);
   console.log(`[monthly] site ${site.id} month of ${start} written; marker updated.`);
   return r;
@@ -1055,6 +1112,14 @@ export function catchupAction({ hasNarrative, analysisDoneToday, fullAttemptsTod
 const fullCatchupAttempts = new Map(); // `${siteId}:${day}` -> count, per process (a restart allows a fresh attempt, which is fine)
 
 export async function runHourlyCatchupForAllSites(tz) {
+  // Emails whose earlier send failed are retried first, whatever state the day's analysis is in.
+  await retryDueEmails({
+    getSite: getSiteById,
+    resend: {
+      daily: async (site, date) => { const day = await getDay(site.id, date); const n = await getNarrative(site.id, date); const ok = await sendDailyEmail(site, date, day, n?.narrative || ''); if (ok && n?.narrative) await saveNarrative(site.id, date, n.narrative, new Date().toISOString()); return ok; },
+      alert: (site, events) => sendNotificationEmail(site, events),
+    },
+  }).catch((err) => console.error('[job] email retry pass failed:', err.message));
   const sites = await listConnectedSites();
   for (const site of sites) {
     try {
@@ -1080,7 +1145,17 @@ export async function runHourlyCatchupForAllSites(tz) {
             // The 07:00 run held this day's email until the narrative existed (the worker was offline): send it now, once.
             if (!existing?.emailed_at) {
               const day = await getDay(site.id, reportDate);
-              if (await sendDailyEmail(site, reportDate, day, narrative)) await saveNarrative(site.id, reportDate, narrative, new Date().toISOString());
+              if (await sendDailyEmailTracked(site, reportDate, day, narrative)) await saveNarrative(site.id, reportDate, narrative, new Date().toISOString());
+            }
+          } else if (!existing?.emailed_at) {
+            // Still no summary. After the cap the email goes out once with the visible notice (dailySummaryHtml), so the client is not left with nothing.
+            const k = `${site.id}:${reportDate}`;
+            const n = (narrativeAttempts.get(k) || 0) + 1;
+            narrativeAttempts.set(k, n);
+            if (n >= NARRATIVE_RETRY_CAP) {
+              const day = await getDay(site.id, reportDate);
+              console.warn(`[job] hourly guard: site ${site.id} summary still missing after ${n} tries — sending the ${reportDate} email with the "summary unavailable" notice.`);
+              if (await sendDailyEmailTracked(site, reportDate, day, '')) await saveNarrative(site.id, reportDate, '', new Date().toISOString());
             }
           }
         } catch (err) {
@@ -1731,6 +1806,8 @@ async function shipWithDeadline(site, globalRemaining, { drainOnly = false, wind
 // 60 minutes per project per pass (was 30). An item takes about 8 minutes end to end (2026-11-27: the design preview alone is about 6), so 30 minutes ended a pass after 4 of a
 // project's 60 queued items. Projects now run up to SHIP_SITE_CONCURRENCY at a time, so a longer slice no longer makes the others wait for it.
 const SHIP_SITE_TIMEOUT_MS = Number(process.env.SHIP_SITE_TIMEOUT_MS) || 60 * 60 * 1000;
+// A shipping run still pending this long after its own time limit is hung: its credential and site leases stop being renewed (lib/job-lock.js maxHoldMs) so other projects are not blocked by it.
+const SHIP_LOCK_MAX_HOLD_MS = SHIP_SITE_TIMEOUT_MS + 15 * 60 * 1000;
 async function shipSiteWithLocks(site, globalRemaining, { deadlineAt = null, drainOnly = false } = {}) {
   const { ran: credRan, result } = await withJobLock(
     jobKeyFor(GITHUB_CREDENTIAL_LOCK_JOB_NAME, rateLimitKey(site)),
@@ -1759,7 +1836,9 @@ async function shipSiteWithLocks(site, globalRemaining, { deadlineAt = null, dra
           .catch((err) => console.warn(`[approved] site ${site.id}: ${err.message}`));
         return autoRemediateSafeRecommendations(site.id, { globalRemaining, deadlineAt, drainOnly });
       },
+      { maxHoldMs: SHIP_LOCK_MAX_HOLD_MS },
     ),
+    { maxHoldMs: SHIP_LOCK_MAX_HOLD_MS },
   );
   if (!credRan) return { ran: false, reason: 'credential-locked' };
   const { ran: siteRan, result: siteResult } = result;
@@ -1801,7 +1880,7 @@ async function alertIfShipStalled(site, shipped) {
   if (alreadyNotified) return;
   await deliverToAllChannels(site.id, [stallEvent])
     .catch((err) => console.error(`[job] ship-stall alert delivery failed for site ${site.id}:`, err.message));
-  if (shouldNotifyStaffOfStall({ stallEvent, alreadyNotifiedToday: alreadyNotified, stalledEarlier })) {
+  if (!isNotificationSuppressed(site) && shouldNotifyStaffOfStall({ stallEvent, alreadyNotifiedToday: alreadyNotified, stalledEarlier })) {
     try {
       const causes = await recentFailureCauses(site.id);
       await sendStaffShipStallEmail({ siteName: site.name, days: 2, causes: causes.map((c) => ({ reason: c.reason, n: c.n })) });
@@ -2293,7 +2372,7 @@ export async function runDeliveryAlerts({ now = new Date(), mail = sendStaffDeli
   const { alertsMode } = await import('./lib/delivery-modes.js');
   const mode = alertsMode();
   if (mode === 'off') return { evaluated: 0, fresh: 0, mailed: 0, mode };
-  const { evaluateAlerts } = await import('./lib/delivery-alerts.js');
+  const { evaluateAlerts, evaluateVerificationAlerts } = await import('./lib/delivery-alerts.js');
   const { cycleDateIn, getOrOpenCycle } = await import('./lib/delivery-cycle.js');
   const { listLifecycleDrafts, summarizeLifecycle } = await import('./lib/delivery-lifecycle.js');
   const { workerSessionTimezone, sessionState } = await import('./lib/worker-session.js');
@@ -2306,20 +2385,41 @@ export async function runDeliveryAlerts({ now = new Date(), mail = sendStaffDeli
   for (const s of sites) { const lc = summarizeLifecycle(await listLifecycleDrafts(s.id).catch(() => []), { now }); mergedByBot.push(...lc.mergedBot); mergedUnverified.push(...lc.mergedUnverified); }
   let capabilityFindings = [];
   try { capabilityFindings = await (await import('./lib/self-repair/index.js')).listOpenFindings(); } catch { /* the findings table may not exist yet: no findings */ }
-  const alerts = evaluateAlerts({ now, timezone, sites, cycles, locks, mergedByBot, mergedUnverified, skippedTicks: sessionState().skippedTicks, capabilityFindings });
+  // Fixes whose re-check found a problem. Runs LOG-ONLY (warning severity: logged, never emailed) until VERIFICATION_ALERTS_ENFORCE=true, and the
+  // "nothing checkable" rule stays off until VERIFICATION_UNVERIFIABLE_ALERTS=true (after Phase 1's re-plan has settled).
+  let verificationRows = [];
+  try {
+    ({ rows: verificationRows } = await query(
+      `SELECT id, site_id, outcome, attempts, page_url, checked_at, (evidence ? 'replan') AS replanned FROM fix_verifications
+        WHERE outcome IN ('still-present', 'unreachable', 'unverifiable') AND checked_at >= now() - interval '7 days'`));
+  } catch (err) { console.warn('[delivery-alert] verification rows unavailable:', err.message); }
+  const alerts = [
+    ...evaluateAlerts({ now, timezone, sites, cycles, locks, mergedByBot, mergedUnverified, skippedTicks: sessionState().skippedTicks, capabilityFindings }),
+    ...evaluateVerificationAlerts({ rows: verificationRows, sites, now, enforce: process.env.VERIFICATION_ALERTS_ENFORCE === 'true', includeUnverifiable: process.env.VERIFICATION_UNVERIFIABLE_ALERTS === 'true' }),
+  ];
   const homeSite = (a) => a.siteId ?? Number(process.env.COMPANY_SITE_ID) ?? sites[0]?.id;
   const fresh = [];
+  const isMailable = (a) => mode === 'on' && (a.severity === 'critical' || a.severity === 'high') && !isNotificationSuppressed(a.siteId);
+  const stamp = async (a) => {
+    const home = homeSite(a); if (!home) return;
+    const cycle = await getOrOpenCycle(home, { timezone, now });
+    await query(`UPDATE delivery_cycles SET stages = jsonb_set(stages, '{alertsSent}', COALESCE(stages->'alertsSent', '[]'::jsonb) || to_jsonb($2::text), true) WHERE id = $1`, [cycle.id, a.key]);
+  };
   for (const a of alerts) {
     const home = homeSite(a); if (!home) continue;
     const cycle = await getOrOpenCycle(home, { timezone, now });
     const sent = new Set(cycle.stages?.alertsSent || []);
     if (sent.has(a.key)) continue;
     fresh.push(a);
-    await query(`UPDATE delivery_cycles SET stages = jsonb_set(stages, '{alertsSent}', COALESCE(stages->'alertsSent', '[]'::jsonb) || to_jsonb($2::text), true) WHERE id = $1`, [cycle.id, a.key]);
+    // An alert that WILL be emailed is marked sent only after the email went out: marking it first meant a failed mail was never retried.
+    if (!isMailable(a)) await stamp(a);
   }
   for (const a of fresh) console.warn(`[delivery-alert] ${a.severity}: ${a.message}`);
-  const mailable = mode === 'on' ? fresh.filter((a) => a.severity === 'critical' || a.severity === 'high') : [];
-  if (mailable.length) await mail({ alerts: mailable }).catch((err) => console.error('[delivery-alert] could not email staff:', err.message));
+  const mailable = fresh.filter(isMailable);
+  if (mailable.length) {
+    try { await mail({ alerts: mailable }); for (const a of mailable) await stamp(a); }
+    catch (err) { console.error('[delivery-alert] could not email staff (will retry on the next evaluation):', err.message); }
+  }
   return { evaluated: alerts.length, fresh: fresh.length, mailed: mailable.length, mode };
 }
 
@@ -2349,27 +2449,75 @@ export async function runDeliveryConsolidation({ now = new Date(), sites = null 
   return results;
 }
 
-export async function runNightlyIssueRecheckForAllSites({ deadlineAt = null } = {}) {
-  const { recheckOpenIssuesForSite } = await import('./agents/lib/nightly-recheck.js');
-  const sites = (await listConnectedSites()).filter(isActiveSite);
+// The whole re-check pass gets NIGHTLY_RECHECK_BUDGET_MIN (default 45) and each project NIGHTLY_RECHECK_SITE_TIMEOUT_MIN (default 10). `deadlineAt` was
+// only ever checked BETWEEN steps, so one hung page fetch or model call never returned: the pass, the worker-session lock (its heartbeat renews it while
+// the work runs) and the shipping stage behind it all waited forever (Zennly, 2026-12). Now a project that is still running past its limit (+ a short
+// grace for the step in hand) is abandoned and marked timed out; it is made harmless (isAborted: no further close or stamp), so the pass can move on and
+// the lock can be released without an unsafe write following. What it did not reach keeps its old last_rechecked_at and is first in line tomorrow.
+export const RECHECK_SITE_TIMEOUT_MS = (Number(process.env.NIGHTLY_RECHECK_SITE_TIMEOUT_MIN) || 10) * 60_000;
+export const RECHECK_PASS_BUDGET_MS = (Number(process.env.NIGHTLY_RECHECK_BUDGET_MIN) || 45) * 60_000;
+export const RECHECK_GRACE_MS = Number(process.env.NIGHTLY_RECHECK_GRACE_SEC ?? 120) * 1000;
+
+export async function runNightlyIssueRecheckForAllSites({ deadlineAt = null, siteTimeoutMs = RECHECK_SITE_TIMEOUT_MS, graceMs = RECHECK_GRACE_MS, deps = {} } = {}) {
+  const { recheckOpenIssuesForSite, closeSatisfiedIdeasForSite } = await import('./agents/lib/nightly-recheck.js');
+  const sites = deps.sites || (await listConnectedSites()).filter(isActiveSite);
+  const recheck = deps.recheck || recheckOpenIssuesForSite;
+  const closeIdeas = deps.closeIdeas || closeSatisfiedIdeasForSite;
+  const alert = deps.alert || recordRecheckOverdue;
+  const now = deps.now || Date.now;
+  // A pass with no deadline (the fixed-clock cron) is still capped.
+  const passEnd = deadlineAt ?? now() + RECHECK_PASS_BUDGET_MS;
   const results = [];
   for (const site of sites) {
-    if (deadlineAt != null && Date.now() >= deadlineAt) {
+    if (now() >= passEnd) {
       console.log(`[nightly-recheck] deadline reached before site ${site.id}: it and the sites after it are checked first tomorrow night.`);
       results.push({ siteId: site.id, skipped: 'deadline' });
       continue;
     }
-    try {
-      const r = await recheckOpenIssuesForSite(site.id, { deadlineAt });
-      const ideas = await (await import('./agents/lib/nightly-recheck.js')).closeSatisfiedIdeasForSite(site.id).catch(() => ({ closed: 0 }));
+    const progress = { step: 'starting' };
+    const startedAt = now();
+    // Hard limit = min(site limit, time left in the pass) + grace, so the pass can never run past its budget by more than the grace.
+    const timeoutMs = Math.max(1, Math.min(siteTimeoutMs, passEnd - startedAt));
+    const run = await runSiteWithDeadline(site, async ({ deadlineAt: siteSoft, isAborted }) => {
+      const r = await recheck(site.id, { deadlineAt: Math.min(siteSoft, passEnd), isAborted, progress });
+      progress.step = 'idea coverage';
+      const ideas = await closeIdeas(site.id, { isAborted, progress }).catch(() => ({ closed: 0 }));
       r.ideasClosed = ideas.closed;
+      return r;
+    }, {
+      label: 'nightly re-check', timeoutMs, graceMs, now,
+      onTimeout: async () => {
+        const elapsedMs = now() - startedAt;
+        const why = timeoutMs < siteTimeoutMs ? 'pass budget used up' : 'site time limit';
+        const reason = `${why}: still running after ${Math.round(elapsedMs / 1000)}s at step "${progress.step}"`;
+        console.error(`[nightly-recheck] OVERDUE site ${site.id} "${site.name}": ${reason}. Abandoned; its issues keep their old check date and go first tomorrow. The run was told to stop writing.`);
+        results.push({ siteId: site.id, timedOut: true, step: progress.step, elapsedMs, reason });
+        await alert(site, { step: progress.step, elapsedMs, reason });
+      },
+    });
+    if (run.ok) {
+      const r = run.value;
       console.log(`[nightly-recheck] site ${site.id}: ${r.fixed} fixed, ${r.stillOpen} still open, ${r.unverified} not verified, ${r.notCheckable ?? 0} with no page re-check (${r.degraded ?? 0} held because the AI provider failed during the check), ${r.ideasClosed} idea(s) already covered, ${r.errors} error(s)`);
       results.push(r);
-    } catch (err) {
-      console.error(`[nightly-recheck] site ${site.id} failed:`, err.message);
+    } else if (!run.timedOut) {
+      console.error(`[nightly-recheck] site ${site.id} failed:`, run.error?.message);
+      results.push({ siteId: site.id, failed: true, error: operatorDetail(run.error, 200) });
     }
   }
+  const overdue = results.filter((r) => r.timedOut);
+  if (overdue.length) console.error(`[nightly-recheck] pass finished with ${overdue.length} overdue site(s): ${overdue.map((r) => `${r.siteId} (${r.step})`).join(', ')}`);
   return results;
+}
+
+// Shown against the site in Integration Health, and counted as a failed step so the self-repair step raises it.
+async function recordRecheckOverdue(site, { step, elapsedMs, reason }) {
+  const message = `Nightly re-check overdue for site ${site.id}: ${reason}`;
+  await recordIntegrationCheck('site-run', site.id, {
+    ok: false, authStatus: 'unknown',
+    errorMessage: `The nightly re-check ran past its time limit (${Math.round(elapsedMs / 60000)} min, stuck at: ${step}) and was left behind so other projects and the fixes could run.`,
+    recoveryAction: 'It is tried again on the next run, oldest-checked issues first. If this repeats, check that the live site responds and that the AI worker is healthy.',
+  }).catch(() => {});
+  try { (await import('./store/cron-step-errors.js')).recordStepFailure('nightly issue re-check overdue', new Error(message)); } catch { /* best effort */ }
 }
 
 export async function runFixVerificationsForAllSites() {

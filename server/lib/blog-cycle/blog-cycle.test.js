@@ -119,8 +119,20 @@ describe('article validation: fabrication, duplicates, SEO, AEO, links', () => {
     const c = good({ sources: undefined, sections: [body('About 73% of applicants are refused because of documents. According to a recent study, interviews matter.')] });
     const r = validateBlogContent(c); const i = r.issues.find((x) => x.patternId === 'blog-unsupported-statistics');
     assert.ok(i && i.blocking === true); assert.match(i.correction, /Remove every statistic/); assert.ok(r.stats.hardClaims >= 1);
-    assert.equal(validateBlogContent({ ...c, sources: [{ label: 'GOV.UK', url: 'https://www.gov.uk/x' }] }).issues.some((x) => x.patternId === 'blog-unsupported-statistics'), false);
+    const linked = { ...c, sources: [{ label: 'GOV.UK', url: 'https://www.gov.uk/x' }], sections: [body('[GOV.UK](https://www.gov.uk/x) reports that 73% of applicants are refused because of documents.')] };
+    assert.equal(validateBlogContent(linked).issues.some((x) => x.patternId === 'blog-unsupported-statistics'), false);
     assert.equal(validateBlogContent(good({ sources: undefined, sections: [body('Many applicants struggle with documents.')] })).issues.some((x) => x.patternId === 'blog-unsupported-statistics'), false, 'no number, no claim');
+  });
+  test('one source + a second unsourced statistic is blocked; an unrelated source covers nothing', () => {
+    const src = [{ label: 'Student visa: Overview - GOV.UK', url: 'https://www.gov.uk/student-visa', figures: ['96%'] }];
+    const check = (text, over = {}) => validateBlogContent(good({ sources: src, sections: [body(text)], ...over })).issues.find((x) => x.patternId === 'blog-unsupported-statistics');
+    const i = check('96% of applications are decided within three weeks. Separately, 71% of students are refused at interview.');
+    assert.ok(i?.blocking); assert.match(i.detail, /states 1 statistic/); assert.match(i.snippet, /71%/);
+    assert.equal(check('96 per cent of applications are decided within three weeks.'), undefined, 'the figure verified on the source page');
+    assert.equal(check('According to GOV.UK, 71% of students travel in September.'), undefined, 'the sentence names its source');
+    assert.equal(check('We keep 10% of the fee as a deposit.', { groundingContext: 'A 10% deposit is held.' }), undefined, 'the client own figure');
+    assert.ok(check('Studies show interviews decide most cases.'));
+    assert.ok(check('About 6% of applicants withdraw.'), '6% is not backed by 96%');
   });
   test('a finished title that matches existing content is blocking', () => {
     const entries = buildIndexEntries({ inventory: [{ page: 'https://s.com/how-to-prepare-a-strong-uk-student-visa-application' }], snapshots: [{ url: 'https://s.com/how-to-prepare-a-strong-uk-student-visa-application', title: 'How to prepare a strong UK student visa application', schema_types: ['Article'] }] });
@@ -241,10 +253,11 @@ describe('the batch gate in the shipping loop (stand-in data sources)', () => {
     assert.ok(m.recorded.every((d) => d.enforced === true));
     assert.equal(r.kept.filter((x) => x.recommendation_type === 'blog-outline')[0].id, 13, 'the better-fitting topic (more anchors) goes first');
   });
-  test('log mode (the default) records every decision but changes nothing about what ships', async () => {
+  test('log mode (the default) records every decision and removes only the clear service-fit rejection (content-fit.test.js has the rest)', async () => {
     const m = mkDeps(); const list = eligible();
     const r = await applyBlogEvidenceGate(site, list, { deps: m.deps });
-    assert.equal(r.kept, list); assert.equal(m.recorded.length, 5); assert.ok(m.recorded.every((d) => d.enforced === false));
+    assert.deepEqual(r.kept, list.filter((x) => x.id !== 10)); assert.equal(m.recorded.length, 5);
+    assert.deepEqual(m.recorded.filter((d) => d.enforced).map((d) => d.recommendationId), [10]);
     assert.match(r.notes[0], /\(log\): 2 of 5 topic\(s\) accepted/);
   });
   test('off does nothing at all; no blogs means nothing is loaded', async () => {

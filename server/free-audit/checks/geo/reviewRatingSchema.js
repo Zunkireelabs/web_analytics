@@ -12,7 +12,7 @@ export default function reviewRatingSchema({ $ }) {
   const hasNested = blocks.some(hasNestedAggregateRating);
   const hasSchemaRating = hasReviewType || hasNested;
 
-  const hasVisibleStars = $('.star-rating, .rating, [class*="stars"], [class*="rating"]').length > 0;
+  const hasVisibleStars = $('.star-rating, .rating, .stars').length > 0; // exact classes: [class*="rating"] also matched "operating" and "integrating"
   const hasRatingMeta = $('meta[itemprop="ratingValue"]').length > 0;
 
   let score;

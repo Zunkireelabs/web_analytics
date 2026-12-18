@@ -97,3 +97,19 @@ def test_site_dimension_forecast_run_still_backtests_site(monkeypatch):
     call = confidence_mod.compute_prediction_error.call_args
     assert call.kwargs["dimension_type"] == "site"
     assert call.kwargs["dimension_value"] == "__site__"
+
+
+def test_missing_factor_lowers_the_score_and_an_omitted_one_does_not():
+    from unittest.mock import MagicMock
+
+    from app.scoring.confidence import compute_confidence
+
+    def score(components):
+        session = MagicMock()
+        session.flush = AsyncMock()
+        _, result = asyncio.run(compute_confidence(session, client_id=1, subject_type="t", subject_id=1, components=components))
+        return result.score
+
+    assert score({"a": 1.0, "b": None, "c": None, "d": None, "e": None}) == 0.2
+    assert score({"a": 1.0}) == 1.0
+    assert score({"a": None}) is None

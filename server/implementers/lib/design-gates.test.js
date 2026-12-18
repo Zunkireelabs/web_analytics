@@ -201,3 +201,38 @@ describe('runDesignGates — learning from the result', () => {
     assert.equal(h.records[0].detail.repairable, true);
   });
 });
+
+describe('runDesignGates — landing page cloned from a real sibling', () => {
+  const noSpacing = () => ({ ...goodProfile(), spacing: { section: null } });
+  const lpSite = (cloned) => ({ id: 8, url_file_map: { siteRoot: { designProfile: noSpacing() }, newContentTargets: cloned ? { 'landing-page': { mode: 'clone-sibling', dir: 'src/solutions', extension: '.njk', filename: 'index.njk' } } : {} } });
+  const lpDraft = { id: 5, action_type: 'landing-page' };
+  const lpBody = { body: '---\npermalink: /solutions/x/\n---\n<section>hi</section>', contentFormat: 'html' };
+
+  test('a profile with no section spacing does not hold a cloned landing page', async () => {
+    setEnv({ DESIGN_GATE_MODE: 'enforce' });
+    const r = await runDesignGates(lpSite(true), lpDraft, lpBody, harness().deps);
+    assert.equal(r.ok, true);
+  });
+  test('the same profile still holds a landing page that is not cloned', async () => {
+    setEnv({ DESIGN_GATE_MODE: 'enforce' });
+    const r = await runDesignGates(lpSite(false), lpDraft, lpBody, harness().deps);
+    assert.equal(r.ok, false);
+    assert.equal(r.reason, 'design-incomplete');
+  });
+});
+
+describe('template-driven (Eleventy) sites', () => {
+  const thin = () => ({ ...goodProfile(), typography: { body: null, heading: {} } });
+  const njkSite = (ext, extra = {}) => ({ id: 9, url_file_map: { siteRoot: { designProfile: thin() }, newContentTargets: { 'blog-outline': { dir: 'src/blog', extension: ext, ...extra } } } });
+  const post = { id: 6, action_type: 'blog-outline' };
+  const body = { body: '---\npermalink: /blog/x/\n---\n<p>hi</p>', contentFormat: 'html' };
+  test('an Eleventy .njk post is not held for a thin captured design: its design is the site template', async () => {
+    setEnv({ DESIGN_GATE_MODE: 'enforce' });
+    assert.equal((await runDesignGates(njkSite('.njk'), post, body, harness().deps)).ok, true);
+  });
+  test('a markdown target with the same thin profile is still held', async () => {
+    setEnv({ DESIGN_GATE_MODE: 'enforce' });
+    const r = await runDesignGates(njkSite('.md'), post, body, harness().deps);
+    assert.equal(r.ok, false); assert.equal(r.reason, 'design-incomplete');
+  });
+});

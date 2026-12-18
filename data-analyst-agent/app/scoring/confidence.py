@@ -51,9 +51,9 @@ async def compute_confidence(
     and return (confidence_scores.id, result) for the caller to denormalize
     onto its own row.
 
-    Weight is redistributed only across the PRESENT (non-None) factors — a
-    factor an engine has no signal for is never silently treated as 0, which
-    would fabricate a penalty the engine didn't actually compute. When every
+    The average is over every factor the caller passed: one passed as None
+    (asked for, no data) lowers the score, so one good signal out of five can't
+    read as very confident. A factor that doesn't apply is omitted. When every
     factor is None, status is 'insufficient-data' rather than a fabricated
     0.0 — a real 0.0 means "confidently no confidence", which is a different
     claim than "this engine had no signal to judge confidence from"."""
@@ -61,7 +61,7 @@ async def compute_confidence(
     if not present:
         result = ConfidenceResult(status="insufficient-data", score=None, components=components)
     else:
-        raw_score = sum(present.values()) / len(present)
+        raw_score = sum(present.values()) / len(components)
         result = ConfidenceResult(status="ok", score=max(0.0, min(1.0, raw_score)), components=components)
 
     row = ConfidenceScore(

@@ -41,6 +41,7 @@ import { learnHtmlFaqTemplate } from '../generators/lib/html-faq-learn.js';
 import { learnSectionSignals } from './lib/section-signals.js';
 import { COMPONENT_TEMPLATE_KEY, siteHasUsableDesignProfile, checkDesignIntegrityGate, resolvePageComponentTemplate, lacksDesignBaseline } from './lib/design-drift.js';
 import { designGateMode } from '../design-agent/lib/design-completeness.js';
+import { gateModeFor } from '../lib/site-policy.js';
 import { checkResponsivePreview, describeResponsiveRegressions } from '../generators/lib/responsive-preview-gate.js';
 import { checkStyleFidelity, styleFidelityMode, describeStyleIssues, repairStyleIssues } from '../generators/lib/style-fidelity-gate.js';
 import { resolveStylePageUrl } from '../generators/lib/stage-page-url.js';
@@ -1561,7 +1562,7 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   if (siblingFaqTemplate && mode === 'visible') {
     componentTemplatesForMerge = { ...site.url_file_map?.siteRoot?.componentTemplates, faq: siblingFaqTemplate, qaContent: siblingFaqTemplate };
   }
-  if (!markdownNative && !siblingFaqTemplate && lacksDesignBaseline(site, { componentKey, mode, gateMode: designGateMode() })) {
+  if (!markdownNative && !siblingFaqTemplate && lacksDesignBaseline(site, { componentKey, mode, gateMode: gateModeFor(site, 'designGate', designGateMode()) })) {
     // Same self-heal as before (the profile repair) plus a capture of this specific component.
     await (await import('../design-agent/lib/design-block-repair.js')).requeueProfileForRepeatedBlocks(site).catch(() => {});
     return holdForComponentCapture({ resolution: 'no-captured-template' });
@@ -1588,7 +1589,7 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
     }
     // Resolution can succeed with NO template (e.g. no page URL: the empty site tier). buildMergeValues would then
     // project one from the design profile or use its built-in default — never the site's own component.
-    if (designGateMode() === 'enforce' && !componentTemplatesForMerge?.[componentKey]?.wrapper) {
+    if (gateModeFor(site, 'designGate', designGateMode()) === 'enforce' && !componentTemplatesForMerge?.[componentKey]?.wrapper) {
       return holdForComponentCapture({ resolution: resolved.reason || resolved.source || 'no-template' });
     }
   }

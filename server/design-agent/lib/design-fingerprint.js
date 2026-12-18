@@ -1,3 +1,4 @@
+import { publicFetch } from '../../lib/public-fetch.js';
 import { createHash } from 'node:crypto';
 
 // A cheap stand-in for "has this site's design changed?": a hash of the
@@ -36,7 +37,7 @@ async function getText(fetchFn, url) {
 
 // Returns a hex fingerprint, or null when the site could not be read — callers
 // must treat null as "no information", never as "changed".
-export async function computeDesignFingerprint(pageUrl, { fetchFn = fetch } = {}) {
+export async function computeDesignFingerprint(pageUrl, { fetchFn = publicFetch } = {}) {
   try {
     const html = await getText(fetchFn, pageUrl);
     const sheets = extractStylesheetUrls(html, pageUrl);

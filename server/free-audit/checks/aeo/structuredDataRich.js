@@ -1,7 +1,9 @@
 import { parseJsonLdBlocks, typesOf } from '../jsonLd.js';
 import { validateBlock } from '../../schemaRules.js';
 
-const RICH_TYPES = ['FAQPage', 'HowTo', 'Article', 'NewsArticle', 'BlogPosting', 'Product', 'Recipe', 'Event'];
+// FAQPage and HowTo are reported but not scored: Google retired HowTo rich results and limits FAQ ones to a few authoritative sites.
+const UNSCORED_TYPES = ['FAQPage', 'HowTo'];
+const RICH_TYPES = ['Article', 'NewsArticle', 'BlogPosting', 'Product', 'Recipe', 'Event'];
 
 export default function structuredDataRich({ $ }) {
   const blocks = parseJsonLdBlocks($);
@@ -16,9 +18,11 @@ export default function structuredDataRich({ $ }) {
       passed: null,
       score: 0,
       maxScore: 0,
-      message: 'No FAQPage/HowTo/Article/Product schema found (not required for all pages).',
+      message: blocks.some((b) => typesOf(b).some((t) => UNSCORED_TYPES.includes(t)))
+        ? 'FAQPage/HowTo schema found. Not scored: Google no longer shows these rich results for most sites.'
+        : 'No Article/Product/Event schema found (not required for all pages).',
       recommendation:
-        'Consider adding FAQPage, HowTo, or Article schema where relevant — these are commonly extracted for direct answers by AI systems.',
+        'Consider adding Article or Product schema where it describes the page.',
     };
   }
 

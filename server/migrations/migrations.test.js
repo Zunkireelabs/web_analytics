@@ -152,3 +152,18 @@ describe('migrations lint — trigger and upsert syntax are not data statements'
     assert.deepEqual(found, ['UPDATE sites']);
   });
 });
+
+// Two branches once took the same number (eight collisions, plus 077/077b). The runner keys on the whole filename so those are harmless, but a NEW
+// duplicate means two branches claimed one number: claim it in Plane and renumber. Never rename an applied file.
+describe('migration numbers', () => {
+  const KNOWN_DUPLICATES = new Set(['037', '075', '076', '077', '089', '090', '099', '114', '167']);
+
+  test('no new duplicate migration number', () => {
+    const byNumber = {};
+    for (const f of readdirSync(MIGRATIONS_DIR).filter((n) => n.endsWith('.sql'))) {
+      (byNumber[f.match(/^\d+/)[0]] ||= []).push(f);
+    }
+    const fresh = Object.entries(byNumber).filter(([n, files]) => files.length > 1 && !KNOWN_DUPLICATES.has(n));
+    assert.deepEqual(fresh, [], 'a migration number is used twice');
+  });
+});

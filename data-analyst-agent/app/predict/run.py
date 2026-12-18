@@ -19,6 +19,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.db.models import (
     Client, Insight, KeywordPrediction, MetricObservation, PageQueryObservation, PredictedIssue, PredictionLog, PredictionModel,
 )
@@ -252,6 +253,9 @@ async def _predict_keywords(session: AsyncSession, client_id: int, as_of: date) 
 
 
 async def run_predictions(as_of: date | None = None) -> None:
+    if not settings.predictions_enabled:
+        logger.warning("predict: switched off (PREDICTIONS_ENABLED is not true); nothing predicted or written")
+        return  # the stage still counts as completed: skipping on purpose must not hold back findings_complete
     as_of = as_of or date.today()
     async with SessionLocal() as session:
         clients = await active_clients(session)
@@ -274,17 +278,17 @@ async def run_pooled_training(as_of: date | None = None) -> dict:
     """One model for every project, trained on anonymous feature rows only. The registry row records
     which of baseline / gradient boosting / neural network won on a time-ordered holdout."""
     as_of = as_of or date.today()
-    rows, labels, order, projects = [], [], [], 0
+    rows, labels, order, pages, projects = [], [], [], [], 0
     async with SessionLocal() as session:
         clients = await active_clients(session)
         for client in clients:
             frames = await weekly_frames(session, client.id, "page", as_of)
             used = False
-            for f in frames.values():
+            for key, f in frames.items():
                 for wk, feats, y in training_rows(f):
-                    rows.append(feats); labels.append(y); order.append(wk); used = True
+                    rows.append(feats); labels.append(y); order.append(wk); pages.append(f"{client.id}:{key}"); used = True
             projects += int(used)
-    result = issue_model.train_and_select(rows, labels, order)
+    result = issue_model.train_and_select(rows, labels, order, pages)
     async with SessionLocal() as session:
         await session.execute(update(PredictionModel).where(PredictionModel.task == TASK, PredictionModel.scope == "pooled").values(active=False))
         metrics = dict(result.get("metrics") or {})

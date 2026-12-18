@@ -10,9 +10,9 @@ import {
 import { PRODUCT_KNOWLEDGE_KINDS } from '../lib/product-knowledge-kinds.js';
 import { createActionCenterRecommendationForGap, buildProductTopicMap, opportunityDraftEligibility, recommendedActionForGap, classifyGapRelevance } from '../agents/lib/analyst-seo-mapping.js';
 import {
-  PLANS, normalizeKeyword, recommendPlanForGap, buildHaveKeywords, buildKeywordsOverview, buildPagesOverview,
+  PLANS, normalizeKeyword, recommendPlanForGap, buildHaveKeywords, buildKeywordsOverview, buildPagesOverview, queryCoverage,
 } from '../agents/lib/keyword-plan.js';
-import { gscDailyDataAsOf } from '../store/data-freshness.js';
+import { gscDailyDataAsOf, gscDailyClicks } from '../store/data-freshness.js';
 import { getQueryPageMetrics } from '../store/read.js';
 import { listPageInventory } from '../store/page-inventory.js';
 import { buildGrowthOpportunities } from '../agents/lib/growth-opportunities.js';
@@ -155,7 +155,8 @@ router.get('/internal/keywords/:siteId/overview', async (req, res, next) => {
       getProductCapabilities(siteId, 'verified').catch(() => []),
     ]);
     const isProduct = site?.property_type === 'product';
-    res.json({ ...buildKeywordsOverview({ metrics, gaps, capabilities, isProduct }), isProduct, window: win });
+    const coverage = win ? queryCoverage(metrics, await gscDailyClicks(siteId, win.start, win.end)) : null;
+    res.json({ ...buildKeywordsOverview({ metrics, gaps, capabilities, isProduct }), isProduct, window: win, coverage });
   } catch (e) { next(e); }
 });
 

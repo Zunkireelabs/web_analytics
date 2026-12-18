@@ -1,3 +1,4 @@
+import { publicFetch } from '../lib/public-fetch.js';
 import { query } from '../db.js';
 
 // The canonical "every real page we know about" for a site (migration 027).
@@ -176,7 +177,7 @@ export function shouldPruneInventoryRow({ page, inSitemap, status }) {
 
 async function defaultProbe(url) {
   try {
-    const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(8000) });
+    const res = await publicFetch(url, { redirect: 'manual', signal: AbortSignal.timeout(8000) });
     return res.status;
   } catch {
     return null;

@@ -13,9 +13,35 @@ describe('hit', () => {
     const third = await hit('k', 2, 60, { run });
     assert.deepEqual([third.allowed, third.retryAfter], [false, 120]);
   });
-  test('a broken store fails open', async () => {
+  test('a broken store still lets people in, but the limit holds (it no longer fails open)', async () => {
     const run = async () => { throw new Error('db down'); };
-    assert.equal((await hit('k', 1, 60, { run })).allowed, true);
+    assert.equal((await hit('mem-a', 2, 60, { run })).allowed, true);
+    assert.equal((await hit('mem-a', 2, 60, { run })).allowed, true);
+    const third = await hit('mem-a', 2, 60, { run });
+    assert.equal(third.allowed, false);
+    assert.ok(third.retryAfter > 0 && third.retryAfter <= 60);
+  });
+  test('the in-memory fallback counts per key: one noisy address does not block another', async () => {
+    const run = async () => { throw new Error('db down'); };
+    for (let i = 0; i < 3; i++) await hit('mem-b', 1, 60, { run });
+    assert.equal((await hit('mem-b', 1, 60, { run })).allowed, false);
+    assert.equal((await hit('mem-c', 1, 60, { run })).allowed, true);
+  });
+  test('APP_INSTANCES splits the fallback limit so N instances together stay near the real limit', async () => {
+    const run = async () => { throw new Error('db down'); };
+    process.env.APP_INSTANCES = '4';
+    try {
+      assert.equal((await hit('mem-e', 8, 60, { run })).allowed, true);
+      assert.equal((await hit('mem-e', 8, 60, { run })).allowed, true);
+      assert.equal((await hit('mem-e', 8, 60, { run })).allowed, false, '8 / 4 instances = 2 per instance');
+      assert.equal((await hit('mem-f', 2, 60, { run })).allowed, true, 'a split never drops below one');
+    } finally { delete process.env.APP_INSTANCES; }
+  });
+  test('once the store is back its count rules again', async () => {
+    const down = async () => { throw new Error('db down'); };
+    await hit('mem-d', 1, 60, { run: down }); await hit('mem-d', 1, 60, { run: down });
+    const up = async () => ({ rows: [{ count: 1, retry_after: 60 }] });
+    assert.equal((await hit('mem-d', 1, 60, { run: up })).allowed, true);
   });
 });
 

@@ -15,6 +15,8 @@ let attempts = [];
 let deployments = new Map();
 let deployMarks = [];
 let repoFiles = {};
+let repoFilesByRef = {}; // 'branch:path' -> file, wins over repoFiles (a file that exists on one branch only)
+let repoRefs = [];
 let site = { id: 1, website_domain: 'x.com', repo_owner: 'acme', repo_name: 'site' };
 let headerResult;
 let textResult;
@@ -29,6 +31,7 @@ mock.module(resolve('../../store/fix-verifications.js'), {
     ...realFixVerifications,
     getDueVerifications: async () => due,
     recordVerificationOutcome: async (id, outcome, evidence) => { recorded.push({ id, outcome, evidence }); return null; },
+    recordUnreachable: async (id, evidence) => { recorded.push({ id, outcome: 'unreachable', evidence }); return null; },
     rescheduleVerification: async (id, opts) => { rescheduled.push({ id, ...opts }); return null; },
   },
 });
@@ -81,7 +84,7 @@ mock.module(resolve('../../store/deployments.js'), {
 });
 const realGithub = await import(resolve('../../github/client.js'));
 mock.module(resolve('../../github/client.js'), {
-  namedExports: { ...realGithub, getFileContent: async (s, path) => repoFiles[path] ?? null },
+  namedExports: { ...realGithub, getFileContent: async (s, path, ref) => { repoRefs.push(ref); return (`${ref}:${path}` in repoFilesByRef ? repoFilesByRef[`${ref}:${path}`] : repoFiles[path]) ?? null; } },
 });
 
 const { runDueVerifications, checkContentAgainstExpectation } = await import(resolve('./fix-verification.js'));
@@ -109,6 +112,7 @@ beforeEach(() => {
   deployments = new Map();
   deployMarks = [];
   repoFiles = {};
+  repoFilesByRef = {};
   headerResult = { ok: true, headers: new Headers() };
   textResult = { ok: false };
   tagsNowResult = [];
@@ -267,6 +271,30 @@ describe('verification methods beyond the original nine', () => {
 
     assert.equal(results[0].outcome, 'still-present');
     assert.equal(recorded[0].evidence.reason, 'file exists but no longer contains the shipped content');
+  });
+
+  test('repo-file reads the PRODUCTION branch, also for a site that merges into stage first', async () => {
+    repoFiles['src/blog/x.md'] = { content: 'robot in tokyo' };
+    repoRefs = [];
+    due = [methodRow({ generator_id: 'blog-image', method: 'repo-file', page_url: null, expected: { files: ['src/blog/x.md'], needle: 'robot in tokyo' } })];
+    site = { ...site, pr_target_branch: 'stage', repo_default_branch: 'main' };
+    assert.equal((await runDueVerifications())[0].outcome, 'verified-fixed');
+    site = { ...site, pr_target_branch: null };
+    due = [methodRow({ generator_id: 'blog-image', method: 'repo-file', page_url: null, expected: { files: ['src/blog/x.md'] } })];
+    await runDueVerifications();
+    assert.deepEqual(repoRefs, ['main', 'main']);
+  });
+
+  test('a file that exists ONLY on the stage branch is never verified-fixed: no production_verified_at, no memory success, no deployment', async () => {
+    repoFilesByRef['stage:src/blog/x.md'] = { content: 'robot in tokyo' }; // on stage, not on main
+    deployments.set(5, { id: 5, status: 'pending', commit_sha: 'abc123' });
+    due = [methodRow({ generator_id: 'blog-image', method: 'repo-file', page_url: null, deployment_id: 5, created_at: new Date().toISOString(), expected: { files: ['src/blog/x.md'], needle: 'robot in tokyo' } })];
+    site = { ...site, pr_target_branch: 'stage', repo_default_branch: 'main' };
+    const results = await runDueVerifications();
+    assert.equal(results[0].outcome, 'awaiting-deployment');
+    assert.deepEqual(recorded, [], 'recordVerificationOutcome (the only writer of production_verified_at) was not called');
+    assert.deepEqual(deployMarks, []);
+    assert.equal(rescheduled[0].evidence.awaitingPromotion, true);
   });
 
   test('an unknown/absent method is unreachable, never silently verified', async () => {

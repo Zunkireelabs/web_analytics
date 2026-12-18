@@ -95,6 +95,38 @@ describe('trend radar with a verified business profile', () => {
     assert.equal(out.facts.relevance.held.length, 1);
   });
 
+  test('a PARTIAL profile (exists, not yet canonical) is judged too: the judge runs and a rejected off-service news topic is dropped (Chayce)', async () => {
+    profile = { industry: 'IT services', main_topics: ['cloud'] };  // partial profile: the legacy label still picks the feeds
+    feedXml['https://hnrss.org/frontpage'] = rss(items(6));
+    llmResponse = { topics: [{ topic: 'Why empty-nest boomers hold large homes in top school districts', angle: 'a', whyRelevant: 'w', sources: [0, 1] }] };
+    let judged = false;
+    const out = await run({ siteId: 1, deps: { newsEnabled: async () => false, loadBusinessContext: async () => ({ status: 'partial', canonical: false, usable: false, version: 1, profile: zennlyProfile() }), validateRelevance: async (t) => { judged = true; return t.map((topic) => ({ topic, verdict: 'reject', reasons: ['not about what the company sells'] })); } } });
+    assert.equal(judged, true);
+    assert.equal(out.facts.findings.length, 0);
+    assert.equal(out.facts.relevance.checked, true);
+    assert.equal(out.facts.relevance.rejected.length, 1);
+  });
+
+  test('news OFF: a judge-accepted topic with no tie to what the company sells is held; news ON: the same topic is published', async () => {
+    feedXml['https://hnrss.org/frontpage'] = rss(items(6));
+    llmResponse = { topics: [{ topic: 'Regional housing market outlook', angle: 'a', whyRelevant: 'w', sources: [0, 1] }] };
+    const accept = async (t) => t.map((topic) => ({ topic, verdict: 'accept', reasons: ['ok'] }));
+    const ctx = async () => canonical(zennlyProfile());
+    const off = await run({ siteId: 1, deps: { newsEnabled: async () => false, loadBusinessContext: ctx, validateRelevance: accept } });
+    assert.equal(off.facts.findings.length, 0);
+    assert.equal(off.facts.relevance.held.length, 1);
+    assert.equal(off.facts.relevance.newsEnabled, false);
+    const on = await run({ siteId: 1, deps: { newsEnabled: async () => true, loadBusinessContext: ctx, validateRelevance: accept } });
+    assert.equal(on.facts.findings.length, 1);
+  });
+
+  test('news OFF: a judge-accepted topic that DOES connect to the product still ships (business-relevant trend research stays on)', async () => {
+    feedXml['https://hnrss.org/frontpage'] = rss(items(6));
+    llmResponse = { topics: [{ topic: 'How salon booking software stops double-bookings', angle: 'a', whyRelevant: 'w', sources: [0, 1] }] };
+    const out = await run({ siteId: 1, deps: { newsEnabled: async () => false, loadBusinessContext: async () => canonical(zennlyProfile()), validateRelevance: async (t) => t.map((topic) => ({ topic, verdict: 'accept', reasons: ['ok'] })) } });
+    assert.equal(out.facts.findings.length, 1);
+  });
+
   test('the legacy industry guess is never consulted when a verified profile exists, and nothing is written to site_profiles', async () => {
     feedXml['https://hnrss.org/frontpage'] = rss(items(6));
     profile = { industry: 'wellness', main_topics: ['fitness', 'supplements'] }; // the stale label that caused the wrong topics

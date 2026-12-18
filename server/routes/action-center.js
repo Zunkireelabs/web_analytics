@@ -1,94 +1,170 @@
+import { ensureRequiredSources } from '../lib/ensure-sources.js';
 import { Router } from 'express';
-import { previewsFor, draftPreviewFor, stylesheetsPending } from '../lib/content-preview.js';
+
+import { draftPreviewFor } from '../lib/content-preview.js';
 import { shipStep, mergeStagePr } from '../lib/ship-flow.js';
+
 import { promoteMergedStageBatches } from '../lib/stage-promotion.js';
+
 import { classify } from '../agents/lib/recommendation-taxonomy.js';
+
 import { describeSession, sessionState, workerSessionTimezone } from '../lib/worker-session.js';
-import { previewDraftInSiteArticle, previewOptionInSiteTemplate, previewOptionLive, previewDraftLive, editDraftBlock, INTERACTIVE_WAIT_MS } from '../lib/draft-article-preview.js';
+
+import { previewDraftInSiteArticle, previewOptionInSiteTemplate, previewDraftLive, editDraftBlock, INTERACTIVE_WAIT_MS } from '../lib/draft-article-preview.js';
 import { editableFields, editDraftContent, rewriteDraftField } from '../lib/draft-content-edit.js';
-import { cleanPickNotes } from '../lib/pick-notes.js';
+
 import { workerOnline } from '../store/llm-requests.js';
+
 import { requireAuth } from './login.js';
+import contentPicksRouter from './action-center-picks.js';
+
 import { runOrchestration } from '../agents/orchestrator.js';
+
 import { RECOMMENDATION_AGENT_IDS } from '../agents/lib/insights.js';
+
 import { buildRecommendations } from '../agents/lib/recommendations.js';
+
 import { repairSiteTemplates } from '../agents/lib/template-repair.js';
+
 import { syncFromGrounded, getRecommendations, recheckRecommendation } from '../agents/lib/recommendation-coordinator.js';
+
 import { acceptDriftChange } from '../agents/lib/seo-drift-accept.js';
+
 import { autoRemediateSafeRecommendations } from '../agents/lib/auto-remediation.js';
+
 // Its own module, not auto-remediation.js's export, because this file and
 // auto-remediation.js already import each other — see ship-pacing.js.
 import { applyPacing, applyConvergenceCap } from '../agents/lib/ship-pacing.js';
+
 import { draftShipState, SHIP_STATE } from '../lib/draft-ship-state.js';
+
 import { inDraftScope } from '../lib/draft-scope.js';
+
 import { recordOutcome } from '../agents/lib/generator-learning.js';
+
 import { getProtectedPageSet } from '../store/protected-pages.js';
+
 import { isProtectedChange } from '../agents/lib/protected-pages.js';
+
 import { listOpenSafeRecommendations, getRecommendationById, setRecommendationExecutionState, reopenRecommendation, blockRecommendation, closeRecommendation, getRecommendationByFindingId } from '../store/recommendations.js';
+
 import { recordAttempt } from '../store/recommendation-attempts.js';
+
 import { classifyAbandonReason, RETRY_POLICY, DESIGN_DEFERRAL_MESSAGES } from '../lib/attempt-classification.js';
+
 import { query as pgQuery } from '../db.js';
+
 import { createExecutionJob, addJobRecommendation, updateJobRecommendationStatus, appendJobLog, finishExecutionJob, getExecutionJob, getLatestBulkExecutionJob, getTodayExecutionStats } from '../store/execution-jobs.js';
+
 import { scheduleImpactMeasurement } from '../store/fix-impact.js';
+
 import { agenticOrchestrationEnabled, runAgenticLoop } from '../agents/lib/agentic-orchestrator.js';
+
 import { getLatestAgentRunSummaries } from '../agents/lib/fresh-runs.js';
+
 import { saveAgentRun } from '../store/agent-runs.js';
+
 import { listAgentMeta } from '../agents/registry.js';
+
 import { listGeneratorMeta, getGenerator } from '../generators/registry.js';
+
 import { runQualityGate } from '../generators/lib/quality-gate.js';
+
 import { repairDraftForGate } from '../generators/lib/gate-repair.js';
+
 import { neverSayPhrasesFor, bannedWordsFor } from '../generators/lib/visible-claim-guard.js';
+
 import { isLockedPage, targetPageOf } from '../generators/lib/locked-pages.js';
+
 import { ensureClassification, isArticleClassification, resolveContentType, needsTypeReview, typeDependentRestrictionsApply } from '../generators/lib/content-type.js';
+
 import { extractEditLesson } from '../agents/lib/draft-lesson-extraction.js';
+
 import { recordFixOutcome, findRelevantMemory, getActiveAutoMemories } from '../agent-memory.js';
+
 import { VERIFIABLE_GENERATOR_IDS, scheduleVerificationForDraft, attachDeploymentToDraftVerifications, verificationMethodFor } from '../store/fix-verifications.js';
+
 import { checkContentAgainstExpectation } from '../agents/lib/fix-verification.js';
+
 import { recordDeploymentObserved } from '../store/deployments.js';
+
 import { categoryForPattern, rootCauseForPattern, fixDirectiveForPattern, topLevelCategoryForGenerator } from '../generators/lib/pattern-categories.js';
+
 import { evaluateApprovalGate } from './lib/approval-gate.js';
+
 import { validateRendering, validateRenderingBatch, checkClientBuildStatus } from '../implementers/lib/rendering-gate.js';
+
 import { reviewPrChecks, generatedFilePaths, AGENT_REVIEW_STATE } from '../implementers/lib/pr-self-review.js';
+
 import {
   createDraft, saveDraftPageClassification, getDraftByFindingId, listDrafts, listDraftsForBoard, countDraftsByLifecycle, getDraft, updateDraft, updateDraftContentInPlace, deleteDraft, submitDraftForApproval, approveDraft,
   markDraftImplemented, recordPrMerge, markDraftAbandoned, markDraftRolledBack, requestDraftRevision, markDraftBranchPushed, markDraftPrOpened, markDraftAwaitingPublish, markCmsDraftPublished, recordAgentReviewState, recordPrState, recordApplyFailure, recordMergeFailure,
   recordGscNotification, recordValidationStatus, countSiblingDraftsOnBranch, MERGE_MANDATORY_TYPES, getPendingDraftFilePaths, getDraftedFindingIds, countDesignDeferralsForFinding,
 } from '../store/drafts.js';
+
 import { countCurrentlyVisibleFaqPages } from '../implementers/lib/faq-render-mode.js';
+
 import { resolveOrCreateComponentTemplate, componentTemplateVerification, componentTemplateActionTypeFor, sitePageUrl as siteBasePageUrl } from '../implementers/lib/design-drift.js';
+
 import { validatePageDesign } from '../design-agent/lib/live-design-validation.js';
+
 import { runDesignValidationStage } from '../design-agent/lib/design-validation-stage.js';
+
 import { runWithDesignContexts } from '../design-agent/lib/design-context-scope.js';
+
 import { resolveOrCreateCanonicalPageTemplate, PAGE_TEMPLATE_TYPES_FOR_GENERATOR } from '../design-agent/lib/page-templates.js';
+
 import { buildCorrectionFeedback, canonicalTemplateForFeedback } from '../generators/lib/design-repair-feedback.js';
+
 import { pageFamilyOf, formatDesignKnowledge } from '../design-agent/lib/design-knowledge.js';
+
 import { findDesignKnowledge, recordDesignIssues, recordKnowledgeReuse } from '../store/design-knowledge.js';
+
 import { investigateAndRepairDesign, MAX_REPAIR_ATTEMPTS } from '../generators/lib/design-repair.js';
+
 import { buildHandoffs, tenantLessonRecorder } from '../generators/lib/design-repair-wiring.js';
+
 import { hasProfileLevelMismatch, repairProfileLevelMismatch } from '../generators/lib/design-mismatch-repair.js';
+
 import { repairDesignProfileRolesForSites } from '../scripts/repair-design-profile-roles.js';
+
 import { FRONTEND_ACTION_TYPES, resolveTargetAndBody } from '../implementers/frontend.js';
+
 import { resolveImplementerForApply, resolveImplementerForMerge } from '../implementers/resolve.js';
-import { resolveFile, resolveNewContentUrl, resolveNewContentUrlForFile } from '../implementers/lib/url-file-map.js';
+
+import { resolveFile, newPostUrlFor } from '../implementers/lib/url-file-map.js';
+
 import { triggerCmsRebuild } from '../sanity/rebuild.js';
+
 import { autoHealFileMapping } from '../implementers/lib/discover-file-mapping.js';
+
 import { resolvePageSource } from '../implementers/lib/page-resolution.js';
+
 import { getFileContent, getPullRequest, getLastKnownRateLimit, getDefaultBranchSha, RATE_LIMIT_RESERVE } from '../github/client.js';
-import { CONTENT_OPTIONS, validatePick, validatePickBatch } from '../lib/content-options.js';
-import { listContentPicks, saveContentPick, clearContentPick, getPickDay } from '../store/content-picks.js';
-import { todayInTz } from '../util/dates.js';
-import { validateDesignPick } from '../lib/fix-design-options.js';
-import { listDesignChoices, getDesignChoice, chooseDesignOption, clearDesignChoice, createDesignChoice } from '../store/design-choices.js';
+
+import { createDesignChoice } from '../store/design-choices.js';
 import { designChoiceInputFor, layoutNeedsPersonReason } from '../lib/design-choice-input.js';
+
 import { baseBranch, openRollbackPr, batchBranchName, beginBatchPush, endBatchPush, openPrForBranch } from '../implementers/lib/github-ops.js';
+
+import { pushRevertBranch } from '../implementers/lib/revert-snapshot.js';
+
 import { inspectRenderMode, INSPECTABLE_ACTION_TYPES } from '../implementers/lib/render-inspector.js';
+
 import { getSiteById } from '../store/read.js';
+
 import { getUserById } from '../store/users.js';
+
 import { runSiteDiscoveryIfDue } from '../job.js';
+
 import { notifyOfPageChange } from '../ingest/gsc-technical.js';
+
 import { markQueryDrafted } from '../store/growth-queries.js';
+
 import { safeMessage, sanitizeForCustomer } from '../lib/errors.js';
+
 import { siteOriginFor } from '../agents/lib/site-domain.js';
+
 
 // Best-effort post-merge Search Console notification (multi-tenant
 // refactor Part 3) — never blocks or fails the caller's response, since
@@ -1121,7 +1197,7 @@ async function runDesignRepairStage({ site, siteId, draft, resolved, renderMode 
 // `afterQualityGate({ draft, siteId })` runs right after the Quality Gate passes, where approveAndPublishDraft has always recorded
 // its learning side effects; a caller that is only preparing work (the daily pipeline) passes nothing.
 export async function validateDraft(siteId, draftId, { renderMode, afterQualityGate = null } = {}) {
-  const draft = await getDraft(siteId, draftId);
+  let draft = await getDraft(siteId, draftId);
   if (!draft || draft.status !== 'submitted_for_approval') {
     throw httpError(404, 'Draft not found, or not submitted for approval');
   }
@@ -1136,6 +1212,8 @@ export async function validateDraft(siteId, draftId, { renderMode, afterQualityG
   // is reused below for the actual apply/PR step — no second fetch.
   const site = await getSiteById(siteId);
   if (!site) throw httpError(404, 'Site not found');
+  // A site that requires official sources gets them found and verified here, not by a person (lib/ensure-sources.js); the saved edit clears the prepared body.
+  draft = await ensureRequiredSources(site, draft, { save: (content) => updateDraftContentInPlace(siteId, draft.id, { content }) });
 
   // Owner-locked pages can never be approved or applied, even for a draft made before the lock existed.
   const lockedTarget = targetPageOf(draft.input) || targetPageOf(draft.content);
@@ -2503,7 +2581,7 @@ async function finalizeImplemented(siteId, draftId, site, { deployment = null } 
         // Where a new blog post must be live, from the site's own URL pattern, so the check can fetch the real page.
         // The file the post was really written to decides its URL; the title is only the fallback when no file was recorded.
         newPageUrl: draft.action_type === 'blog-outline'
-          ? (resolveNewContentUrlForFile(site, 'blog-outline', draft.target_file_path || draft.content?.appliedFiles?.[0]?.filePath) || resolveNewContentUrl(site, 'blog-outline', draft.content?.title || draft.content?.topic))
+          ? newPostUrlFor(site, draft)
           : null,
       });
       if (deployment?.id) await attachDeploymentToDraftVerifications(siteId, draft.id, deployment.id);
@@ -3200,21 +3278,28 @@ router.post('/action-center/drafts/:id/rollback', async (req, res, next) => {
     if (!draft) return res.status(404).json({ error: 'Draft not found' });
     if (!draft.rollback_snapshot) return res.status(400).json({ error: 'No rollback snapshot available for this draft.' });
 
-    const siblingCount = await countSiblingDraftsOnBranch(req.siteId, draft.branch_name, draft.id);
+    // A before/after snapshot reverts only this draft's own change, so it is safe on a shared batch branch. The older
+    // whole-file snapshot ({filePath, content}) is not, and keeps the sibling guard.
+    const hasFileSnapshot = draft.rollback_snapshot.files?.length > 0;
+    const siblingCount = hasFileSnapshot ? 0 : await countSiblingDraftsOnBranch(req.siteId, draft.branch_name, draft.id);
     if (siblingCount > 0) {
       return res.status(400).json({ error: `This draft's branch (${draft.branch_name}) is shared with ${siblingCount} other draft(s) — rollback is disabled to avoid clobbering their changes.` });
     }
 
     const site = await getSiteById(req.siteId);
-    const resolved = await resolveImplementerForMerge(draft);
-    if (resolved.error) return res.status(400).json({ error: resolved.error });
-    const { implementer } = resolved;
-    if (typeof implementer.rollback !== 'function') return res.status(400).json({ error: `No rollback available for "${draft.action_type}" yet.` });
-
-    const pushed = await implementer.rollback(site, draft);
+    let pushed;
+    if (hasFileSnapshot) {
+      pushed = await pushRevertBranch(site, draft);
+    } else {
+      const resolved = await resolveImplementerForMerge(draft);
+      if (resolved.error) return res.status(400).json({ error: resolved.error });
+      const { implementer } = resolved;
+      if (typeof implementer.rollback !== 'function') return res.status(400).json({ error: `No rollback available for "${draft.action_type}" yet.` });
+      pushed = await implementer.rollback(site, draft);
+    }
     if (!pushed.ok) return res.status(422).json({ error: pushed.error, reason: pushed.reason });
 
-    const opened = await openRollbackPr(site, draft, pushed.branchName);
+    const opened = await openRollbackPr(site, draft, pushed.branchName, pushed.base);
     if (!opened.ok) return res.status(422).json({ error: opened.error, reason: opened.reason });
 
     // Rollback PR opened — reopen this draft's finding in Recommendations
@@ -3226,135 +3311,7 @@ router.post('/action-center/drafts/:id/rollback', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-// Has today's run already built what people approved? Then anything approved now is built in tomorrow's run. The screens
-// say so, so nobody expects a commit today.
-async function builtTodayFor(siteId) {
-  try {
-    const site = await getSiteById(siteId);
-    return (await getPickDay(siteId)) === todayInTz(site?.timezone || 'UTC');
-  } catch { return false; }
-}
-
-// Content picks: the one-click approval on a content idea the agent found. Saving a pick builds nothing; the next
-// scheduled run reads the saved picks and builds them, so a pick can be changed or cleared until then.
-// GET also returns the option catalog, so the Content page never carries its own copy of the choices.
-// A blog, landing-page or translation option drawn in a real captured page of the site's own template (screenshots), for the approval panel. On demand: each drawing opens a real browser.
-router.get('/action-center/content-picks/blog-preview', async (req, res, next) => {
-  try {
-    const site = await getSiteById(req.siteId);
-    const r = await previewOptionLive(site, { generatorId: String(req.query.generatorId || 'blog-outline'), optionKey: String(req.query.option || ''), title: String(req.query.title || ''), pageUrl: req.query.url ? String(req.query.url) : null });
-    if (r.ok) return res.json(r);
-    res.status(['not-an-article', 'no-reference-article'].includes(r.reason) ? 422 : 502).json({ error: r.error, reason: r.reason });
-  } catch (e) { next(e); }
-});
-
-// The kinds a caller asked previews for (comma-separated generator ids), limited to kinds that exist; none given = all of them.
-const contentKindsFor = (raw) => {
-  const want = String(raw || '').split(',').map((x) => x.trim()).filter(Boolean);
-  const kinds = want.length ? want.filter((g) => CONTENT_OPTIONS[g]) : Object.keys(CONTENT_OPTIONS);
-  return Object.fromEntries(kinds.map((g) => [g, CONTENT_OPTIONS[g]]));
-};
-
-// Pictures for some kinds only, so the screen can open on the picks and fill the pictures in. Never waits on the client's own site (lib/content-preview.js).
-router.get('/action-center/content-previews', async (req, res, next) => {
-  try {
-    const site = await getSiteById(req.siteId).catch(() => null);
-    const previews = site ? await previewsFor(site, contentKindsFor(req.query.generatorId), { wait: false }).catch(() => ({})) : {};
-    res.json({ previews, settling: site ? stylesheetsPending(site) : false }); // settling: the site's fonts are still loading, ask once more in a moment
-  } catch (e) { next(e); }
-});
-
-router.get('/action-center/content-picks', async (req, res, next) => {
-  try {
-    // `previews`: each option drawn in this site's own look (lib/content-preview.js); a failure just means sketches. `?previews=none` leaves them out
-    // (the screen then asks for them per kind from /content-previews); no value keeps the old all-in-one answer.
-    const withPreviews = String(req.query.previews || '') !== 'none';
-    const [previews, picks, builtToday] = await Promise.all([
-      withPreviews ? getSiteById(req.siteId).then((site) => previewsFor(site, CONTENT_OPTIONS, { wait: false })).catch(() => ({})) : {},
-      listContentPicks(req.siteId),
-      builtTodayFor(req.siteId),
-    ]);
-    res.json({ picks, catalog: CONTENT_OPTIONS, previews, builtToday });
-  } catch (e) { next(e); }
-});
-
-// Approve everything selected on the Content page in one go (the Approve button under the list). All of it is checked
-// first; nothing is saved unless every selection is valid. Saving still builds nothing: the next run does.
-router.put('/action-center/content-picks', async (req, res, next) => {
-  try {
-    const list = (req.body || {}).picks;
-    const check = validatePickBatch(list);
-    if (!check.ok) return res.status(400).json({ error: check.error, index: check.index });
-    const saved = [];
-    const cleaned = list.map((p) => cleanPickNotes(p.notes));
-    const badNotes = cleaned.findIndex((c) => !c.ok);
-    if (badNotes >= 0) return res.status(400).json({ error: cleaned[badNotes].error, index: badNotes });
-    for (const [i, p] of list.entries()) saved.push(await saveContentPick(req.siteId, { findingId: p.findingId, generatorId: p.generatorId, optionKey: p.optionKey, userId: req.userId || null, notes: cleaned[i].notes }));
-    res.json({ saved });
-  } catch (e) { next(e); }
-});
-
-router.put('/action-center/content-picks/:findingId', async (req, res, next) => {
-  try {
-    const { generatorId, optionKey } = req.body || {};
-    const check = validatePick({ generatorId, optionKey });
-    if (!check.ok) return res.status(400).json({ error: check.error });
-    const notes = cleanPickNotes((req.body || {}).notes);
-    if (!notes.ok) return res.status(400).json({ error: notes.error });
-    res.json(await saveContentPick(req.siteId, { findingId: req.params.findingId, generatorId, optionKey, userId: req.userId || null, notes: notes.notes }));
-  } catch (e) { next(e); }
-});
-
-router.delete('/action-center/content-picks/:findingId', async (req, res, next) => {
-  try {
-    const ok = await clearContentPick(req.siteId, req.params.findingId);
-    if (!ok) return res.status(409).json({ error: 'This pick is already being built, so it can no longer be taken back here.' });
-    res.json({ ok: true });
-  } catch (e) { next(e); }
-});
-
-// Design choices: fixes the agent could not fit into the client's design on its own (it tried, checked each try at
-// desktop, tablet and phone width, and published nothing). A pick builds nothing now; the next scheduled run builds it.
-router.get('/action-center/design-choices', async (req, res, next) => {
-  try { res.json({ items: await listDesignChoices(req.siteId), builtToday: await builtTodayFor(req.siteId) }); } catch (e) { next(e); }
-});
-
-// Approve every design choice selected in the Action Center in one go. Each is checked against the options it was
-// offered before any is saved. Saving builds nothing; the next run builds each chosen layout.
-router.put('/action-center/design-choices/approve', async (req, res, next) => {
-  try {
-    const list = (req.body || {}).choices;
-    if (!Array.isArray(list) || list.length === 0) return res.status(400).json({ error: 'Select an option first.' });
-    if (list.length > 100) return res.status(400).json({ error: 'That is too many at once.' });
-    const rows = [];
-    for (const c of list) {
-      const row = await getDesignChoice(req.siteId, c?.id);
-      const check = validateDesignPick(row, c?.optionKey);
-      if (!check.ok) return res.status(check.status).json({ error: check.error, id: c?.id });
-      rows.push([row, c.optionKey]);
-    }
-    const items = [];
-    for (const [row, optionKey] of rows) items.push(await chooseDesignOption(req.siteId, row.id, optionKey, req.userId || null));
-    res.json({ items });
-  } catch (e) { next(e); }
-});
-
-router.put('/action-center/design-choices/:id/choice', async (req, res, next) => {
-  try {
-    const row = await getDesignChoice(req.siteId, req.params.id);
-    const check = validateDesignPick(row, (req.body || {}).optionKey);
-    if (!check.ok) return res.status(check.status).json({ error: check.error });
-    res.json(await chooseDesignOption(req.siteId, row.id, req.body.optionKey, req.userId || null));
-  } catch (e) { next(e); }
-});
-
-router.delete('/action-center/design-choices/:id/choice', async (req, res, next) => {
-  try {
-    const row = await clearDesignChoice(req.siteId, req.params.id);
-    if (!row) return res.status(409).json({ error: 'This choice is already being built, so it can no longer be taken back here.' });
-    res.json(row);
-  } catch (e) { next(e); }
-});
+router.use(contentPicksRouter); // content picks + design choices live in action-center-picks.js (same paths, same auth and site middleware)
 
 router.delete('/action-center/drafts/:id', async (req, res, next) => {
   try {

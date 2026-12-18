@@ -1,5 +1,5 @@
 import {
-  getDueVerifications, recordVerificationOutcome, rescheduleVerification, VERIFICATION_METHOD,
+  getDueVerifications, recordVerificationOutcome, recordUnreachable, rescheduleVerification, VERIFICATION_METHOD,
 } from '../../store/fix-verifications.js';
 import {
   getDeploymentById, markDeploymentDetected, markDeploymentNotDetected, deploymentGraceElapsed,
@@ -11,7 +11,7 @@ import {
 } from './page-content.js';
 import { reopenRecommendation } from '../../store/recommendations.js';
 import { recordAttempt } from '../../store/recommendation-attempts.js';
-import { getFileContent } from '../../github/client.js';
+import { getFileContent, defaultBranchName } from '../../github/client.js';
 import { RETRY_POLICY } from '../../lib/attempt-classification.js';
 import { FAILURE_CLASS } from '../../lib/failure-classification.js';
 import { recordFixOutcome } from '../../agent-memory.js';
@@ -156,7 +156,7 @@ async function verifyAnalyticsInstall(row) {
   const trackingId = row.query;
   const fetched = await fetchHtml(row.page_url);
   if (!fetched.ok) {
-    await recordVerificationOutcome(row.id, 'unreachable', { error: fetched.error });
+    await recordUnreachable(row.id, { error: fetched.error });
     return { id: row.id, outcome: 'unreachable' };
   }
 
@@ -355,8 +355,12 @@ async function checkRepoFile(row, site) {
     return { present: null, evidence: { error: 'no repository or file path recorded for this change' } };
   }
   const needle = row.expected?.needle;
+  // The PRODUCTION branch, never the stage branch a site merges into first: a file that is only on stage is not live, and a 'verified-fixed' here sets
+  // drafts.production_verified_at. Absent on production while the site stages first is read as "awaiting promotion" by verifyByMethod, not as a failure.
+  // getFileContent has no default ref: without one GitHub answers 404 for every file.
+  const ref = defaultBranchName(site);
   for (const path of files) {
-    const file = await getFileContent(site, path).catch((err) => ({ error: err.message }));
+    const file = await getFileContent(site, path, ref).catch((err) => ({ error: err.message }));
     if (file?.error) return { present: null, evidence: { error: file.error, path } };
     const content = typeof file === 'string' ? file : file?.content ?? '';
     const result = matchRepoFileNeedle(content, needle, path);
@@ -498,7 +502,7 @@ async function verifyByMethod(row, site) {
   const { present, evidence } = await runMethodCheck(row, site);
 
   if (present === null) {
-    await recordVerificationOutcome(row.id, 'unreachable', evidence);
+    await recordUnreachable(row.id, evidence);
     return { id: row.id, outcome: 'unreachable' };
   }
 
@@ -552,7 +556,7 @@ async function verifyOne(row, site) {
 
   const fetched = await analyzePageUrl(row.page_url);
   if (!fetched.ok) {
-    await recordVerificationOutcome(row.id, 'unreachable', { error: fetched.error });
+    await recordUnreachable(row.id, { error: fetched.error });
     return { id: row.id, outcome: 'unreachable' };
   }
 

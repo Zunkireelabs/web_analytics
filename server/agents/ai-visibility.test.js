@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { webMcpFinding, recommendationsFor } from './ai-visibility.js';
-import { scorePageCategories } from './lib/visibility-score.js';
+import { scorePageCategories, scoreLlmsReadiness, combineScores } from './lib/visibility-score.js';
 
 describe('webMcpFinding', () => {
   test('null when a manifest is present — nothing to inform about', () => {
@@ -49,5 +49,21 @@ describe('schema markup recommendation', () => {
     assert.equal(categories.entities, 0);
     const recs = recommendationsFor(categories);
     assert.equal(recs.some((r) => r.generatorId === 'schema' && r.label.startsWith('Add schema markup')), true);
+  });
+});
+
+describe('AI visibility overall score', () => {
+  const boilerplate = { schemaTypes: ['WebSite', 'WebPage', 'BreadcrumbList', 'ImageObject'], h1Count: 1, h2Count: 3, listCount: 2, tableCount: 0, hasFaqSchema: false, hasFaqHeading: false, questionHeadingCount: 0 };
+  const llms = scoreLlmsReadiness({ hasLlmsTxt: true, hasValidLlmsTxtStructure: true, hasRobotsTxt: true, robotsAllowsAiCrawlers: true });
+
+  test('CMS schema types, headings, a list and llms.txt alone score 0', () => {
+    const { overall, categories } = combineScores(scorePageCategories(boilerplate), llms, 0);
+    assert.equal(categories.schema, 100);
+    assert.equal(categories.llmsReadiness, 100);
+    assert.equal(overall, 0);
+  });
+
+  test('FAQPage markup scores the same as a visible FAQ', () => {
+    assert.equal(scorePageCategories({ ...boilerplate, hasFaqSchema: true }).faq, scorePageCategories({ ...boilerplate, hasFaqHeading: true }).faq);
   });
 });

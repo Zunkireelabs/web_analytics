@@ -108,6 +108,7 @@ mock.module(resolve('../store/api-tokens.js'), {
     listApiTokensForSite: async () => [], revokeApiToken: async () => false,
   },
 });
+mock.module(resolve('../store/ingest-runs.js'), { namedExports: { healthExtras: async () => ({ ga4AsOf: undefined, gapDays: 0, error: false }) } });
 mock.module(resolve('../store/data-freshness.js'), {
   namedExports: { gscDailyDataAsOf: async (siteId) => ({ as_of: siteId === 5 ? new Date().toISOString().slice(0, 10) : null }) },
 });

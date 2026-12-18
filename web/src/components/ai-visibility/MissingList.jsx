@@ -1,5 +1,6 @@
 import { Check } from 'lucide-react';
 import Badge from '../Badge.jsx';
+import { checkAge } from '../../lib/ai-visibility-view.js';
 import Button from '../Button.jsx';
 import ListCard, { ROW } from './ListCard.jsx';
 
@@ -45,7 +46,7 @@ export default function MissingList({ rows, picked, onToggle, onSelectAll, onShi
             <div className="min-w-0 flex-1">
               <div className="text-fg">“{p.promptText}”</div>
               <div className="text-xs text-faint mt-0.5">
-                {p.competitors.length > 0 ? `Named instead: ${p.competitors.slice(0, 3).join(', ')}` : `Not seen in ${p.checks} check${p.checks === 1 ? '' : 's'}`}
+                {p.competitors.length > 0 ? `Named instead: ${p.competitors.slice(0, 3).join(', ')}` : `Not seen in ${p.checks} check${p.checks === 1 ? '' : 's'}${p.checkedAt ? `, last ${checkAge(p.checkedAt)}` : ''}`}
               </div>
               {p.shipError && <div className="text-xs mt-0.5" style={{ color: 'var(--critical, #b42318)' }}>Last try failed: {p.shipError}</div>}
             </div>

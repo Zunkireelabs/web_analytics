@@ -151,9 +151,9 @@ function CardDetail({ clientId, group, primary }) {
 
       {narrated?.root_cause && (
         <p className="text-[13px] leading-5 text-text">
-          <span className="font-medium text-fg mr-1.5">Why</span>
+          <span className="font-medium text-fg mr-1.5">Possible reason</span>
           {narrated.root_cause}
-          <span className="text-xs text-faint ml-1.5">AI inference</span>
+          <span className="text-xs text-faint ml-1.5">AI inference, not a proven cause</span>
         </p>
       )}
 

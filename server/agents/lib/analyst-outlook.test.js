@@ -2,7 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { pathKey, stageForIssue, buildProblems, sortProblems, countProblems, buildSolved, solvedSummary, buildWeek, buildShifts, buildOutlook, buildFixes, fixLabel } from './analyst-outlook.js';
 
-const issue = (id, page, over = {}) => ({ id, page, likelihood: 0.8, reason: 'Clicks fell 40% last week.', createdAt: '2026-10-26T05:00:00Z', ...over });
+const issue = (id, page, over = {}) => ({ id, page, likelihoodPct: 80, confidenceBasis: 'observed_hit_rate:12_resolved_outcomes', bandResolved: 12, reason: 'Clicks fell 40% last week.', createdAt: '2026-10-26T05:00:00Z', ...over });
 const draft = (id, page, status, over = {}) => ({ id, page, status, actionType: 'faq', createdAt: '2026-10-26T06:00:00Z', implementedAt: null, ...over });
 
 describe('pathKey', () => {
@@ -44,7 +44,7 @@ describe('stageForIssue', () => {
 
 describe('problems and counts', () => {
   const ctx = { drafts: [draft(9, '/b', 'approved'), draft(8, '/c', 'implemented'), draft(7, '/d', 'draft')] };
-  const problems = buildProblems([issue(1, '/a', { likelihood: 0.5 }), issue(2, '/b'), issue(3, '/c'), issue(4, '/d')], ctx);
+  const problems = buildProblems([issue(1, '/a', { likelihoodPct: 50 }), issue(2, '/b'), issue(3, '/c'), issue(4, '/d')], ctx);
   test('each problem gets plain-words fields and its stage', () => {
     assert.equal(problems[1].stage, 'fixing');
     assert.equal(problems[1].likelihoodPct, 80);
@@ -55,6 +55,24 @@ describe('problems and counts', () => {
     assert.deepEqual(sortProblems(problems).map((p) => p.stage), ['needs-ok', 'predicted', 'fixing', 'fixed']);
   });
   test('counts', () => assert.deepEqual(countProblems(problems), { predicted: 1, fixing: 1, fixed: 1, needsOk: 1 }));
+});
+
+describe('a prediction without enough checked outcomes', () => {
+  const bare = { id: 5, page: '/e', reason: 'x', createdAt: '2026-10-26T05:00:00Z', likelihoodPct: null, confidenceBasis: 'uncalibrated_model_likelihood', bandResolved: 3 };
+  test('carries no percentage and says why', () => {
+    const [p] = buildProblems([bare], {});
+    assert.equal(p.likelihoodPct, null);
+    assert.equal(p.confidenceBasis, 'uncalibrated_model_likelihood');
+    assert.equal(p.bandResolved, 3);
+  });
+  test('an issue from an old payload with no field at all still shows no percentage', () => {
+    const { likelihoodPct, confidenceBasis, bandResolved, ...old } = bare;
+    assert.equal(buildProblems([old], {})[0].likelihoodPct, null);
+  });
+  test('sorting keeps the Analyst order when there is no number to sort by', () => {
+    const ps = buildProblems([bare, { ...bare, id: 6, page: '/f' }], {});
+    assert.deepEqual(sortProblems(ps).map((p) => p.id), [5, 6]);
+  });
 });
 
 describe('solved', () => {
@@ -78,7 +96,7 @@ describe('week', () => {
   test('lists this week implemented, queued and waiting work only', () => {
     const w = buildWeek([
       draft(1, '/a', 'implemented', { implementedAt: '2026-10-26T10:00:00', createdAt: '2026-10-24T10:00:00' }),
-      draft(2, '/b', 'approved'),
+      draft(2, '/b', 'approved', { createdAt: '2026-10-27T00:00:00Z' }),
       draft(3, '/c', 'draft', { createdAt: '2026-10-27T10:00:00' }),
       draft(4, '/d', 'implemented', { implementedAt: '2026-10-01T10:00:00', createdAt: '2026-09-30T10:00:00' }),
     ], now);

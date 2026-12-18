@@ -2,6 +2,7 @@ import { analyzePageUrl, requireGroundedContent } from '../agents/lib/page-conte
 import { callLLMForJson } from '../llm.js';
 import { withDesignCorrections } from './lib/design-corrections.js';
 import { llmFailure } from './lib/llm-error.js';
+import { untrustedPageText } from './lib/untrusted-text.js';
 
 // A standalone TABLE: its own action type, its own marker (TABLE), no prose section or other block needed beside it.
 export const meta = {
@@ -41,7 +42,7 @@ export async function generate({ siteId, params }) {
   if (!fetched.ok) throw Object.assign(new Error(`Could not fetch page: ${fetched.error}`), { status: 400 });
   requireGroundedContent(fetched.analysis, { generatorId: meta.id });
   const pageText = fetched.analysis.bodyText.slice(0, 4000);
-  const user = withDesignCorrections(`Query: ${query || ''}\nPage title: ${fetched.analysis.title}\nPage text: ${pageText}`, params);
+  const user = withDesignCorrections(`Query: ${query || ''}\nPage title: ${fetched.analysis.title}\nPage text: ${untrustedPageText(pageText)}`, params);
   let raw;
   try { raw = await callLLMForJson(SYSTEM, user, { task: 'content', maxTokens: 1200, generatorId: meta.id, siteId, pageUrl: page }); } catch (err) {
     throw llmFailure(err, 'Table generation failed: model did not return valid JSON', { status: 400 });

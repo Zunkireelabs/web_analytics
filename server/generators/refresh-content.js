@@ -3,6 +3,7 @@ import { callLLMForJson } from '../llm.js';
 import { withDesignCorrections } from './lib/design-corrections.js';
 import { sanitizeTable } from './expand-content.js';
 import { llmFailure } from './lib/llm-error.js';
+import { untrustedPageText } from './lib/untrusted-text.js';
 
 // Distinct from expand-content.js: expand-content only ever ADDS new
 // subtopics the page has never covered. This generator's job is the
@@ -51,7 +52,7 @@ export async function generate({ siteId, params }) {
         : '.')
     : 'Real decline evidence: this page\'s clicks dropped meaningfully versus the prior period (exact figures unavailable).';
 
-  const user = withDesignCorrections(`Query: ${query || ''}\n${trendLine}\nPage title: ${fetched.analysis.title}\nPage text: ${fetched.analysis.bodyText.slice(0, 3000)}`, params);
+  const user = withDesignCorrections(`Query: ${query || ''}\n${trendLine}\nPage title: ${fetched.analysis.title}\nPage text: ${untrustedPageText(fetched.analysis.bodyText.slice(0, 3000))}`, params);
 
   let sections;
   try {

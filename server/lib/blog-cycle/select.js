@@ -5,9 +5,17 @@
 // this changes nothing by itself and the log shows what enforcing would do. 'enforce' removes rejected and deferred topics and orders the accepted ones
 // by priority (relevance first, volume only as a tiebreak among relevant topics). In enforce mode an error holds the blogs (fail closed) and lets every
 // other generator through; in log mode an error is swallowed (fail open), exactly like the other observability hooks.
+//
+// CONTENT FIT applies in 'log' mode too (BLOG_FIT_GATE=off disables it): a topic the profile judge clearly rejected, a news-event topic on a project
+// without news switched on, and a second near-identical topic in the same batch are removed. Held or unjudged topics are not. A person's own request
+// is never touched, and a topics-only project's list (the client's own topics) is only de-duplicated.
 import { evaluateTopic } from './evidence-gate.js';
+import { newsHookReason } from '../../agents/lib/topic-relevance.js';
+import { topicsOnlyFor } from '../../agents/lib/client-topics.js';
+import { topicTokens, topicMatch } from '../content-index/normalize.js';
 import { blogCycleCeiling, blogGateMode } from './ceiling.js';
 import { operatorDetail } from '../errors.js';
+import { resolveAudience, evidenceOfRec, stampOf, audienceGateMode, destinationIssue } from '../audience-fit.js';
 
 const BLOG = 'blog-outline';
 const topicOf = (rec) => String(rec?.params?.topic || rec?.params?.keyword || rec?.issue || '').trim();
@@ -23,7 +31,51 @@ async function defaultDeps() {
     checkIndex: ne.checkTopicAgainstIndex,
     record: (siteId, d, opts) => log.recordTopicDecision(siteId, d, opts),
     recentRelevance: (siteId, keys) => log.recentRelevanceVerdicts(siteId, keys),
+    newsEnabled: async (siteId) => !!(await (await import('../../store/site-news-config.js')).getNewsConfig(siteId))?.enabled,
   };
+}
+
+/** Pure. Why each blog is unfit, as Map<rec, reason>. `evaluated` is in the caller's order; the first of two near-identical topics is the one kept. */
+function fitProblems(evaluated, { site, newsOn }) {
+  const out = new Map(); const seen = [];
+  for (const { rec, topic, result } of evaluated) {
+    if (!topic || rec.params?.clientRequested === true) continue;
+    const rel = result.relevance;
+    let why = null;
+    if (!topicsOnlyFor(site)) {
+      if (rel?.verdict === 'reject' && !['deterministic', 'noise'].includes(rel.source)) why = `service-fit: ${(rel.reasons || []).join('; ') || 'not relevant to this business'}`;
+      else if (!newsOn && newsHookReason(topic)) why = `news-hook: ${newsHookReason(topic)}`;
+    }
+    const tokens = topicTokens(topic);
+    const twin = why ? null : seen.find((s) => topicMatch(tokens, s.tokens).match);
+    if (twin) why = `duplicate-in-batch: near-identical to "${twin.topic}", already in this batch`;
+    if (why) out.set(rec, why); else seen.push({ topic, tokens });
+  }
+  return out;
+}
+
+/**
+ * Audience (lib/audience-fit.js): on a site whose policy declares audiences, every blog topic is classified by the site's own sections BEFORE it can be
+ * picked. The audience is stamped on the recommendation (params.audience) so generation, validation and the shipping decision all carry it; a topic whose
+ * audience cannot be established is held (a person's own request is left for the generator, which refuses it). Other sites: no-op, params untouched.
+ */
+function audienceProblems(evaluated, { site, mode }) {
+  const out = new Map();
+  if (mode === 'off') return out;
+  for (const { rec, topic } of evaluated) {
+    if (!topic) continue;
+    const r = resolveAudience(site, evidenceOfRec(rec));
+    if (r.status === 'none') continue;
+    if (r.status === 'resolved') {
+      rec.params = { ...(rec.params || {}), audience: r.audience.id, audienceSource: r.source };
+      // Where the post would really be published must be this reader's section; otherwise it is held before anything is written.
+      const wrongPlace = rec.params?.clientRequested !== true ? destinationIssue(site, r.audience) : null;
+      if (wrongPlace) out.set(rec, `audience: ${wrongPlace.detail}`);
+      continue;
+    }
+    if (rec.params?.clientRequested !== true && mode === 'enforce') out.set(rec, `audience: ${r.reason}`);
+  }
+  return out;
 }
 
 /**
@@ -55,6 +107,24 @@ export async function applyBlogEvidenceGate(site, eligible, { mode = blogGateMod
       evaluated.push({ rec, topic, result });
     }
 
+    let unfit = new Map();
+    if (process.env.BLOG_FIT_GATE !== 'off') {
+      // A failed read of the news switch means off.
+      const newsOn = await Promise.resolve().then(() => d.newsEnabled(site.id)).catch(() => false);
+      unfit = fitProblems(evaluated, { site, newsOn });
+      for (const e of evaluated) {
+        const why = unfit.get(e.rec);
+        if (why) e.result = { ...e.result, decision: 'rejected', priority: null, reasons: [why, ...e.result.reasons] };
+      }
+    }
+
+    const aMode = audienceGateMode(site);
+    for (const [rec, why] of audienceProblems(evaluated, { site, mode: aMode })) {
+      unfit.set(rec, why);
+      const e = evaluated.find((x) => x.rec === rec);
+      e.result = { ...e.result, decision: 'rejected', priority: null, reasons: [why, ...e.result.reasons] };
+    }
+
     const accepted = evaluated.filter((e) => e.result.decision === 'accepted').sort((a, b) => b.result.priority - a.result.priority || a.rec.id - b.rec.id);
     const turnedAway = evaluated.filter((e) => e.result.decision !== 'accepted');
     const alternatives = turnedAway.slice(0, 8).map((e) => ({ topic: e.topic, decision: e.result.decision, why: e.result.reasons[0] || null }));
@@ -64,7 +134,7 @@ export async function applyBlogEvidenceGate(site, eligible, { mode = blogGateMod
       const rank = accepted.indexOf(e);
       decisions.push({
         topic: e.topic, decision: e.result.decision, origin: 'gate', gates: e.result.gates, evidence: { items: e.result.evidence, rank: rank >= 0 ? rank + 1 : null, ceiling, withinCeiling: rank >= 0 ? rank < ceiling : null },
-        relevance: e.result.relevance, priority: e.result.priority, alternatives: e.result.decision === 'accepted' ? alternatives : [], enforced: mode === 'enforce', recommendationId: e.rec.id,
+        relevance: e.result.relevance, priority: e.result.priority, ...(e.rec.params?.audience ? { audience: e.rec.params.audience } : {}), alternatives: e.result.decision === 'accepted' ? alternatives : [], enforced: mode === 'enforce' || unfit.has(e.rec), recommendationId: e.rec.id,
       });
     }
     for (const dec of decisions) await d.record(site.id, dec, { dedupeToday: true, now, timezone: site.timezone || undefined }).catch(() => null);
@@ -72,7 +142,7 @@ export async function applyBlogEvidenceGate(site, eligible, { mode = blogGateMod
     notes.push(`blog evidence gate (${mode}): ${accepted.length} of ${blogs.length} topic(s) accepted${turnedAway.length ? `, ${turnedAway.length} turned away (${[...new Set(turnedAway.map((e) => e.result.reasons[0]?.split(':')[0]))].filter(Boolean).join(', ')})` : ''}; ceiling ${ceiling}.`);
     for (const e of turnedAway.slice(0, 5)) notes.push(`  - "${e.topic}": ${e.result.decision} — ${e.result.reasons[0]}`);
 
-    if (mode !== 'enforce') return { kept: eligible, decisions, notes };
+    if (mode !== 'enforce') return { kept: unfit.size ? eligible.filter((r) => !unfit.has(r)) : eligible, decisions, notes };
     // Every non-blog keeps its place; the blog slots are refilled, in order, by the accepted topics best first, so the other generators' priority
     // order is untouched and the blog lane sees its candidates in evidence order.
     const queue = accepted.map((e) => e.rec);

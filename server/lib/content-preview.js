@@ -3,6 +3,7 @@
 // computed style the site's design profile recorded for its real headings, body text and buttons (font, size, weight,
 // colour, line height), with the site's own web fonts loaded and its brand colour on the buttons. Only the arrangement
 // (grids, gaps) is ours, and the copy is sample wording. Shown in a script-less sandboxed frame; nothing here runs.
+import { publicFetch } from './public-fetch.js';
 import { createHash } from 'node:crypto';
 import { renderedHtml } from './rendered-html.js';
 import { accentOf, normalizeHex, onColor } from '../report/brand.js';
@@ -43,7 +44,7 @@ function refreshHrefs(origin, fetchImpl) {
 }
 // `wait: false` never holds the caller on the site: a stale answer is served while a fresh one is fetched behind it, and a cold cache answers with no
 // stylesheets this time (the fetch still runs, so the next screen has them). The default waits, as before.
-export async function getSiteStylesheets(site, fetchImpl = fetch, { wait = true } = {}) {
+export async function getSiteStylesheets(site, fetchImpl = publicFetch, { wait = true } = {}) {
   const origin = originOf(site);
   if (!origin) return { origin: null, hrefs: [] };
   const hit = cache.get(origin);
@@ -153,7 +154,7 @@ export async function previewsFor(site, catalog, deps = {}) {
  * The site's own reference page for the draft's layout is fetched from its live domain (never run: scripts are dropped), its stylesheets, nav and footer are kept, and the draft's
  * layout is rendered between them with the shared call-to-action. Returns null when the site or draft is not of that kind, or a short notice when the draft is not complete.
  */
-export async function convertedLandingPreview(site, draft, { fetchImpl = globalThis.fetch } = {}) {
+export async function convertedLandingPreview(site, draft, { fetchImpl = publicFetch } = {}) {
   const cfg = site?.url_file_map?.newContentTargets?.['landing-page']; const c = draft?.content;
   if (draft?.action_type !== 'landing-page' || cfg?.mode !== 'clone-sibling' || !c) return null;
   const { landingContentProblem, renderLandingMain, LANDING_CTA_CSS } = await import('../implementers/lib/converted-landing-page.js');
@@ -212,7 +213,7 @@ export function renderDraft(draft, k) {
  * scripts are dropped, and everything between the header and the footer (its <main>, else the region between them) is replaced by the draft drawn in the site's measured look,
  * so the site's own head, stylesheets, navigation and footer surround the text. Returns null when no shell can be found (a script-rendered page has none), and the caller falls back to the sketch.
  */
-export async function siteShellPreview(site, draft, k, { fetchImpl = globalThis.fetch, render = null } = {}) {
+export async function siteShellPreview(site, draft, k, { fetchImpl = publicFetch, render = null } = {}) {
   const body = renderDraft(draft, k); const origin = originOf(site);
   if (!body || !origin || draft?.action_type === 'meta-title') return null;
   // The page the draft is for, else the site's configured `previewReferenceUrl` (an ordinary inner page of that client). Never the home page: it carries intro animations and hero blocks that are not a page shell.
@@ -239,12 +240,12 @@ export async function siteShellPreview(site, draft, k, { fetchImpl = globalThis.
 
 // The full document for a draft, in the site's own design (its stylesheets, fonts and colours), or null when there is nothing to draw.
 export async function draftPreviewFor(site, draft, deps = {}) {
-  const converted = await convertedLandingPreview(site, draft, { fetchImpl: deps.fetchImpl || globalThis.fetch });
+  const converted = await convertedLandingPreview(site, draft, { fetchImpl: deps.fetchImpl || publicFetch });
   if (converted) return converted;
   const kit = designKitFor(site);
   const html = renderDraft(draft, kit);
   if (!html) return null;
-  const shell = await siteShellPreview(site, draft, kit, { fetchImpl: deps.fetchImpl || globalThis.fetch, render: deps.render });
+  const shell = await siteShellPreview(site, draft, kit, { fetchImpl: deps.fetchImpl || publicFetch, render: deps.render });
   if (shell) return shell;
   const { origin, hrefs } = await getSiteStylesheets(site, deps.fetchImpl);
   const head = `<!doctype html><meta charset="utf-8">${origin ? `<base href="${esc(origin)}/">` : ''}${hrefs.slice(0, 4).map((h) => `<link rel="stylesheet" href="${esc(h)}">`).join('')}<style>${LAYOUT_CSS}</style>`;

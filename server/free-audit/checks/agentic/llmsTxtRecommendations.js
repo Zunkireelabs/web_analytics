@@ -23,8 +23,8 @@ export default function llmsTxtRecommendations({ llmsTxt }) {
     title: 'llms.txt Content Quality',
     category: 'agentic',
     passed: pass,
-    score: pass ? 1 : 0,
-    maxScore: 1,
+    score: 0, // informational: llms.txt is not a scored factor
+    maxScore: 0,
     message: pass
       ? 'llms.txt follows the recommended format (H1 title, sufficient content, includes links).'
       : `llms.txt is missing: ${missing.join(', ')}.`,

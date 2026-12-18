@@ -138,3 +138,28 @@ describe('merge and verification states in a real database (migration 271)', { s
     } finally { await db.query(`DELETE FROM fix_verifications WHERE draft_id = ANY($1::int[])`, [[human, bot]]); await db.query(`DELETE FROM drafts WHERE id = ANY($1::int[])`, [[human, bot]]); await db.pool?.end?.(); }
   });
 });
+
+import { evaluateVerificationAlerts } from './delivery-alerts.js';
+describe('evaluateVerificationAlerts', () => {
+  const now = new Date('2026-12-14T09:00:00Z');
+  const recent = '2026-12-13T09:00:00Z';
+  const sites = [{ id: 1, name: 'Site One' }];
+  const row = (o) => ({ id: 1, site_id: 1, outcome: 'still-present', attempts: 1, page_url: 'https://x.com/a', checked_at: recent, replanned: false, ...o });
+  test('a still-present fix and an exhausted unreachable page each alert once, as a WARNING (log-only) by default', () => {
+    const out = evaluateVerificationAlerts({ now, sites, rows: [row({ id: 1 }), row({ id: 2, outcome: 'unreachable', attempts: 5 }), row({ id: 3, outcome: 'unreachable', attempts: 2 })] });
+    assert.deepEqual(out.map((a) => a.key), ['verification-still-present:1:1', 'verification-unreachable:1:2']);
+    assert.ok(out.every((a) => a.severity === 'warning'));
+    assert.equal(evaluateVerificationAlerts({ now, sites, enforce: true, rows: [row()] })[0].severity, 'high');
+  });
+  test('rows the Phase 1 re-plan touched never alert, nor do old results', () => {
+    assert.deepEqual(evaluateVerificationAlerts({ now, sites, rows: [row({ replanned: true }), row({ id: 9, checked_at: '2026-11-01T00:00:00Z' })] }), []);
+  });
+  test('"nothing checkable" alerts only once switched on', () => {
+    const r = row({ outcome: 'unverifiable' });
+    assert.deepEqual(evaluateVerificationAlerts({ now, sites, rows: [r] }), []);
+    assert.equal(evaluateVerificationAlerts({ now, sites, rows: [r], includeUnverifiable: true }).length, 1);
+  });
+  test('a verified or pending row never alerts', () => {
+    assert.deepEqual(evaluateVerificationAlerts({ now, sites, rows: [row({ outcome: 'verified-fixed' }), row({ outcome: 'pending' })] }), []);
+  });
+});

@@ -78,7 +78,11 @@ export async function verifySource(candidate, { fetchPage = analyzePageUrl, extr
   const label = cleanTitle(a.title);
   if (!label) return { ok: false, reason: 'no-title' };
   if (!claimSupported(claim, `${a.title} ${a.bodyText || ''}`)) return { ok: false, reason: 'claim-not-on-page' };
-  return { ok: true, source: { label, url: url.href } };
+  // The percentages in the claim that this page really states: what lets article-gate.js tell this source's statistic from another one in the post.
+  const pcts = (t) => (String(t || '').toLowerCase().replace(/\s?(?:per\s?cent|percent)/g, '%').match(/(?<![\d.])\d+(?:\.\d+)?\s?%/g) || []).map((x) => x.replace(/\s/g, ''));
+  const onPage = new Set(pcts(a.bodyText));
+  const figures = pcts(claim).filter((f) => onPage.has(f));
+  return { ok: true, source: { label, url: url.href, ...(figures.length ? { figures } : {}) } };
 }
 
 const PROPOSE_SYSTEM = 'You find authoritative sources for a finished blog post. You can search the web and open pages: use that to FIND each page and READ it, and give ' +

@@ -39,7 +39,7 @@ export async function fetchInvestigationEvidence(siteId, { status, severity } = 
 export function toEvidence(inv) {
   const summaryParts = [
     inv.summary,
-    inv.root_cause_text ? `Root cause: ${inv.root_cause_text}` : null,
+    inv.root_cause_text ? `Likely explanation (attribution, not proven cause): ${inv.root_cause_text}` : null,
     inv.forecast_outlook ? `Forecast: ${JSON.stringify(inv.forecast_outlook)}` : null,
   ].filter(Boolean);
 

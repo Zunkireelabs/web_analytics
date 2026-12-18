@@ -96,9 +96,14 @@ export function artifactsFor(actionType, pageRole = null) {
  */
 export function assessDesignCompleteness(profile, {
   actionType = null, pageRole = null, inlineProse = null,
-  roleCheck = null, stale = false, requireInlineProseMode = false,
+  roleCheck = null, stale = false, requireInlineProseMode = false, clonedFromSibling = false,
 } = {}) {
   const artifacts = artifactsFor(actionType, pageRole);
+  // A page made by copying a real page of the site (clone-sibling) carries that page's own markup and classes, so there is no
+  // site convention to project and nothing to be missing from the captured profile (MOBILISE is hand-written CSS with no
+  // spacing class to capture). The render comparison against the real page is what protects the design, and it still runs
+  // because `artifacts` is returned.
+  if (clonedFromSibling && artifacts.length) return { ok: true, tier: 'complete', missing: [], derived: [], blocks: [], repairable: false, artifacts, cloned: true };
   if (!artifacts.length) return { ok: true, tier: 'complete', missing: [], derived: [], blocks: [], repairable: false, artifacts };
 
   if (!profile || typeof profile !== 'object') {

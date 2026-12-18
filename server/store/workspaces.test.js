@@ -306,3 +306,18 @@ describe('isAllowedWithoutProject', () => {
     assert.equal(isAllowedWithoutProject({ method: 'POST', path: '/api/onboarding/completely-other' }), false);
   });
 });
+
+describe('summarizeProjectHealth — freshness honesty', () => {
+  const site = { gsc_property: 'sc-domain:x.com', ga4_property_id: '1' };
+  const now = Date.parse('2026-12-14T12:00:00Z');
+  const fresh = (extra) => summarizeProjectHealth({ site, dataAsOf: '2026-12-12', now, ...extra }).checks.find((c) => c.key === 'data');
+  test('a failed freshness lookup is "could not check", never "No data yet"', () => {
+    assert.match(fresh({ dataAsOf: null, dataError: true }).text, /Could not check/);
+    assert.equal(summarizeProjectHealth({ site, dataAsOf: null, now }).checks.find((c) => c.key === 'data').text, 'No data yet');
+  });
+  test('stale GA4 and missing days are surfaced even when GSC is fresh', () => {
+    assert.equal(fresh({ ga4AsOf: '2026-12-13' }).state, 'ok');
+    assert.match(fresh({ ga4AsOf: '2026-12-08' }).text, /Analytics data 6 days old/);
+    assert.match(fresh({ gapDays: 2 }).text, /2 days missing/);
+  });
+});

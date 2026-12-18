@@ -128,7 +128,8 @@ export async function describeTenantForRelevance(siteId, { loadContext = loadTen
     return { text: list, source: 'verified-capabilities', confidence: 'high' };
   }
 
-  const ctx = await loadContext(siteId).catch(() => null);
+  // A failed load is NOT "this tenant has nothing to describe": report it, then hold (null), as an unknown tenant always did.
+  const ctx = await loadContext(siteId).catch((e) => { console.warn(`[analyst-seo-mapping] tenant context failed for site ${siteId}: ${e?.message || e}`); return null; });
   if (!ctx) return null;
 
   // The canonical business profile (migration 258): what the company sells, who buys it and the problem it solves, with the company's own
@@ -1395,7 +1396,11 @@ async function rankBlogPool(siteId, blogEligible, { dryRun }) {
   }
 }
 
-export async function qualifyAndShipContentGaps(siteId, site, { dryRun = false, now = new Date() } = {}) {
+async function defaultJudgeTopics(siteId, topics) {
+  return (await import('../../lib/blog-cycle/relevance.js')).judgeRelevance(siteId, topics);
+}
+
+export async function qualifyAndShipContentGaps(siteId, site, { dryRun = false, now = new Date(), judgeTopics = null } = {}) {
   const resolvedSite = site || await getSiteById(siteId);
   const localNote = localSeoNote(resolvedSite);
   const gaps = (await getKeywordGaps(siteId, 'pending_review')).map((g) => (localNote ? { ...g, local_seo_note: localNote } : g));
@@ -1425,7 +1430,7 @@ export async function qualifyAndShipContentGaps(siteId, site, { dryRun = false, 
   twoWeeksAgo.setUTCDate(twoWeeksAgo.getUTCDate() - 14);
   const gatherCutoffWeek = isoWeekStart(twoWeeksAgo);
 
-  const candidates = gaps.filter((gap) =>
+  const evidenced = gaps.filter((gap) =>
     (gap.observation_count || 1) >= 2 &&
     ['direct', 'supporting'].includes(gap.product_relevance) &&
     // A NULL first_discovery_week means a row predating migration 143 whose
@@ -1441,6 +1446,15 @@ export async function qualifyAndShipContentGaps(siteId, site, { dryRun = false, 
     gap.first_discovery_week <= gatherCutoffWeek &&
     hasStableOrGrowingDemand(gap)
   );
+
+  // The classifier's "supporting" label is one LLM guess and let warehouse cleaning, "moving and handling" (care-sector) and "thrust staging" ship
+  // for a later-life moving company. Every candidate must now also be ACCEPTED by the five-criteria relevance judge against the business profile;
+  // rejected or unjudgeable ones stay pending_review for a person.
+  const verdicts = evidenced.length ? await (judgeTopics || defaultJudgeTopics)(siteId, evidenced.map((g) => g.topic)) : new Map();
+  const candidates = evidenced.filter((g) => verdicts.get(g.topic)?.verdict === 'accept');
+  const relevanceHeld = evidenced.filter((g) => !candidates.includes(g)).map((g) => ({
+    gapId: g.id, topic: g.topic, qualified: false, reason: `relevance-${verdicts.get(g.topic)?.verdict || 'unknown'}: ${(verdicts.get(g.topic)?.reasons || []).join('; ') || 'not judged'}`,
+  }));
 
   // Measured once, before the loop, against drafts THIS pipeline already
   // opened today (its own source, its own lane). A dryRun still reports what
@@ -1484,7 +1498,7 @@ export async function qualifyAndShipContentGaps(siteId, site, { dryRun = false, 
   const faqShippedThisWeek = dryRun ? 0 : await countDraftsBySourceAndTypeThisWeek(siteId, GAP_DRAFT_SOURCE, 'faq', timezone);
   let faqRemainingThisWeek = Math.max(0, FAQ_WEEKLY_MAX - faqShippedThisWeek);
 
-  const results = [];
+  const results = [...relevanceHeld];
   for (const gap of candidates) {
     const eligibility = gapDraftEligibility(gap);
     if (!eligibility) { results.push({ gapId: gap.id, topic: gap.topic, qualified: false, reason: 'no-draft-eligibility' }); continue; }

@@ -129,3 +129,48 @@ describe('verificationMethodFor — a brand-new blog post is checked on its live
     assert.equal(plan.target, 'https://zennly.io/x');
   });
 });
+
+import { appliedFilePaths, unreachableDelayHours, UNREACHABLE_MAX_ATTEMPTS } from './fix-verifications.js';
+import { verificationMethodFor as _methodFor } from './fix-verifications.js';
+import { test as _test } from 'node:test';
+import _assert from 'node:assert/strict';
+
+_test('a draft that recorded its file only in target_file_path or content.filePath is repo-file verifiable, not "unverifiable"', () => {
+  const noProse = { action_type: 'blog-image', content: { imageAlt: 'x' } };
+  assert.equal(_methodFor(noProse).method, 'unverifiable');
+  const a = _methodFor({ ...noProse, target_file_path: 'src/blog/a.md' });
+  assert.deepEqual([a.method, a.expected.files], ['repo-file', ['src/blog/a.md']]);
+  const b = _methodFor({ ...noProse, content: { ...noProse.content, filePath: 'src/blog/b.md' } });
+  assert.deepEqual([b.method, b.expected.files], ['repo-file', ['src/blog/b.md']]);
+  assert.deepEqual(appliedFilePaths({ content: { appliedFiles: [{ filePath: 'x' }, { filePath: 'y' }], filePath: 'x' }, target_file_path: 'z' }), ['x', 'y', 'z']);
+});
+
+_test('unreachable retries back off 3h, 6h, 12h, 24h and stay capped at a day', () => {
+  assert.deepEqual([0, 1, 2, 3, 4, 9].map(unreachableDelayHours), [3, 6, 12, 24, 24, 24]);
+  assert.ok(UNREACHABLE_MAX_ATTEMPTS >= 3);
+});
+
+describe('blog-outline needle is the post title', () => {
+  const PROSE = 'An unrelated and very long mock FAQ answer that the site renders differently from the draft text, joined without spaces.';
+  const post = (content) => draft({ action_type: 'blog-outline', input: {}, content: { ...content, appliedFiles: [] } });
+  test('title wins over the longest prose string, and is capped at the match length', () => {
+    const title = 'How Do I Get Cited by ChatGPT for My Brand? SuperRank Explains Everything In Detail';
+    const plan = verificationMethodFor(post({ title, faq: PROSE }), { siteOrigin: ORIGIN, newPageUrl: '/blog/x' });
+    assert.equal(plan.method, VERIFICATION_METHOD.PAGE_CONTENT);
+    assert.equal(plan.target, `${ORIGIN}/blog/x`);
+    assert.equal(plan.expected.needle, title.slice(0, 70));
+    assert.equal(plan.expected.needle.length, 70);
+  });
+  test('a short title still counts (15+ chars); no title falls back to the prose heuristic', () => {
+    assert.equal(verificationMethodFor(post({ title: 'AEO for Retailers', faq: PROSE }), { siteOrigin: ORIGIN, newPageUrl: '/blog/x' }).expected.needle, 'AEO for Retailers');
+    assert.equal(verificationMethodFor(post({ faq: PROSE }), { siteOrigin: ORIGIN, newPageUrl: '/blog/x' }).expected.needle, PROSE.slice(Math.floor((PROSE.length - 70) / 2), Math.floor((PROSE.length - 70) / 2) + 70));
+  });
+  test('with no public URL the post is checked in its merged file, still by title', () => {
+    const plan = verificationMethodFor(draft({ action_type: 'blog-outline', input: {}, target_file_path: 'src/blog/x.md', content: { title: 'A Perfectly Good Post Title' } }), { siteOrigin: ORIGIN });
+    assert.deepEqual([plan.method, plan.expected.files, plan.expected.needle], ['repo-file', ['src/blog/x.md'], 'A Perfectly Good Post Title']);
+  });
+  test('other generators keep the longest-prose needle', () => {
+    const plan = verificationMethodFor(draft({ action_type: 'expand-content', input: { page: `${ORIGIN}/p` }, content: { title: 'Some Title Here Long Enough', body: PROSE } }), { siteOrigin: ORIGIN });
+    assert.ok(plan.expected.needle.length === 70 && PROSE.includes(plan.expected.needle));
+  });
+});

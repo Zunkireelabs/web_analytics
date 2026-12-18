@@ -17,6 +17,7 @@ import NoProjectGate from './components/workspace/NoProjectGate.jsx';
 import SetupBanner, { setupGap } from './components/workspace/SetupBanner.jsx';
 import { ShellContext } from './components/shellContext.js';
 import { currentSiteOf } from './lib/nav.js';
+import ErrorBoundary from './components/ErrorBoundary.jsx';
 import ClientAssistantPanel from './components/ClientAssistantPanel.jsx';
 import useNeedsYou from './hooks/useNeedsYou.js';
 import useShipping from './hooks/useShipping.js';
@@ -216,14 +217,16 @@ export default function App() {
   // Workspace things live on the in-app /workspace page.
   // The new tab GitHub / PostHog send back to: hands the outcome to the waiting SuperRank tab (lib/connect-tab.js).
   if (location.pathname === '/connected') {
-    return <Suspense fallback={<div className="min-h-screen bg-canvas" />}><ConnectedTab /></Suspense>;
+    return <ErrorBoundary fullScreen resetKey={location.pathname}><Suspense fallback={<div className="min-h-screen bg-canvas" />}><ConnectedTab /></Suspense></ErrorBoundary>;
   }
 
   if (location.pathname === '/account') {
     return (
-      <Suspense fallback={<div className="p-8 text-faint">Loading…</div>}>
-        <Account email={email} role={role} sites={sites} siteId={siteId} onLogout={logout} onSwitchProject={switchProject} />
-      </Suspense>
+      <ErrorBoundary fullScreen resetKey={location.pathname}>
+        <Suspense fallback={<div className="p-8 text-faint">Loading…</div>}>
+          <Account email={email} role={role} sites={sites} siteId={siteId} onLogout={logout} onSwitchProject={switchProject} />
+        </Suspense>
+      </ErrorBoundary>
     );
   }
 
@@ -270,6 +273,7 @@ export default function App() {
         {siteId && access?.locked && !isOpenWhileLocked(location.pathname) ? (
           <LockedPage access={access} path={location.pathname} site={currentSiteOf(sites, siteId)} />
         ) : siteId ? (
+          <ErrorBoundary resetKey={location.pathname}>
           <Suspense fallback={<div className="p-8 text-gray-400">Loading…</div>}>
             <Routes key={siteId}>
               {/* No standalone marketing homepage in the authenticated app — signing in lands on Overview, the first item in the sidebar. */}
@@ -340,13 +344,16 @@ export default function App() {
               {isPlatformAdmin && <Route path="/admin/audit-log" element={<Navigate to="/admin/system-health" replace />} />}
             </Routes>
           </Suspense>
+          </ErrorBoundary>
         ) : noProject ? (
-          <Suspense fallback={<div className="p-8 text-gray-400">Loading…</div>}>
-            <Routes>
-              <Route path="/workspace" element={<Workspace siteId={null} onSwitchProject={switchProject} />} />
-              <Route path="*" element={<NoProjectGate onOpenProject={async (p) => { await switchProject(p.id); navigate('/overview'); }} />} />
-            </Routes>
-          </Suspense>
+          <ErrorBoundary resetKey={location.pathname}>
+            <Suspense fallback={<div className="p-8 text-gray-400">Loading…</div>}>
+              <Routes>
+                <Route path="/workspace" element={<Workspace siteId={null} onSwitchProject={switchProject} />} />
+                <Route path="*" element={<NoProjectGate onOpenProject={async (p) => { await switchProject(p.id); navigate('/overview'); }} />} />
+              </Routes>
+            </Suspense>
+          </ErrorBoundary>
         ) : !sitesLoaded ? (
           // Distinct from the genuinely-no-site state below — on a fresh
           // page load (hard refresh, deep link, bookmark) this app-level

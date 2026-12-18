@@ -4,7 +4,7 @@
 // the results here; this module never touches getSiteById/analyzePageUrl/
 // the database. Same split as agents/lib/page-content.js's analyzePage
 // (pure) vs analyzePageUrl (fetch wrapper).
-import { scorePageCategories, scoreLlmsReadiness, combineScores, geoSignalsScore } from './visibility-score.js';
+import { scorePageCategories, scoreLlmsReadiness, combineScores, geoSignalsScore, SCORED_CATEGORIES } from './visibility-score.js';
 import { priorityByRank, impactFromPriority, makeFinding } from './findings.js';
 
 const MAX_TOP_PAGES_IN_TABLE = 10;
@@ -135,6 +135,7 @@ export function buildGeoAuditReport({ siteName, start, end, fetched, llmsReadine
 
   const pages = fetched.map((f) => {
     if (!f.result.ok) return { page: f.page, score: null, fetchError: f.result.error, impressions: f.impressions };
+    if (f.result.analysis.renderDependent) return { page: f.page, score: null, fetchError: 'render-dependent', impressions: f.impressions };
     const categories = scorePageCategories(f.result.analysis);
     const geoScore = geoSignalsScore(f.result.analysis);
     const scored = llmsScore != null ? combineScores(categories, llmsScore, geoScore) : { overall: null, categories };
@@ -169,7 +170,7 @@ export function buildGeoAuditReport({ siteName, start, end, fetched, llmsReadine
     lines.push('| Category | Score | Status |');
     lines.push('|---|---|---|');
     for (const [cat, val] of Object.entries(siteScore.categories)) {
-      lines.push(`| ${cat} | ${val}/100 | ${scoreLabel(val)} |`);
+      lines.push(`| ${cat} | ${val}/100 | ${SCORED_CATEGORIES.includes(cat) ? scoreLabel(val) : 'Informational, not scored'} |`);
     }
     lines.push('');
   }
@@ -209,7 +210,8 @@ export function buildGeoAuditReport({ siteName, start, end, fetched, llmsReadine
     lines.push('## Summary');
     lines.push('');
     lines.push(`The site's AI visibility score is **${siteScore.overall}/100** (${scoreLabel(siteScore.overall)}). `);
-    lines.push(`The weakest category is **${Object.entries(siteScore.categories).sort((a, b) => a[1] - b[1])[0][0]}** (${Object.entries(siteScore.categories).sort((a, b) => a[1] - b[1])[0][1]}/100). `);
+    const [weakestCat, weakestCatScore] = SCORED_CATEGORIES.map((k) => [k, siteScore.categories[k]]).sort((a, b) => a[1] - b[1])[0];
+    lines.push(`The weakest category is **${weakestCat}** (${weakestCatScore}/100). `);
     lines.push(`The most urgent page to fix is \`${weakest.page}\` (score: ${weakest.score.overall}/100, ${weakest.impressions.toLocaleString()} impressions). `);
     lines.push(`There are ${allFindings.length} actionable recommendations mapped to generators. `);
     lines.push('');

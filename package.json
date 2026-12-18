@@ -6,6 +6,7 @@
   "description": "Daily GSC + GA4 analytics agent and dashboard",
   "scripts": {
     "test": "DATABASE_URL=postgres://test:test@localhost:5432/test node --experimental-test-module-mocks --test server/",
+    "test:web": "vitest run",
     "migrate": "node server/migrations/run.js",
     "get-token": "node server/scripts/get-oauth-token.js",
     "ingest": "node server/scripts/ingest.js",
@@ -86,8 +87,12 @@
   "devDependencies": {
     "@playwright/test": "^1.61.1",
     "@tailwindcss/vite": "^4.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
     "@vitejs/plugin-react": "^4.3.4",
+    "jsdom": "^29.1.1",
     "tailwindcss": "^4.0.0",
-    "vite": "^6.0.0"
+    "vite": "^6.0.0",
+    "vitest": "^3.2.7"
   }
 }

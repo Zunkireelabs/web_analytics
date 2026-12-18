@@ -760,6 +760,9 @@ export function spliceMarkers(fileContent, markerMap, values) {
   return { ok: true, newContent: result, changedRegions };
 }
 
+// JSON-LD inside a <script> tag: `<` is written as \u003c so a `</script>` in any value cannot end the tag (same escaping as the landing-page writers). Still the same JSON.
+const jsonLdScript = (value) => `<script type="application/ld+json">${JSON.stringify(value).replace(/</g, '\\u003c')}</script>`;
+
 export function escapeHtml(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
@@ -1729,7 +1732,7 @@ function buildMergeValuesUnchecked(actionType, content, mode = 'visible', compon
     // check. 'faq' and 'qa-content' are independent marker fields, so
     // marker-merge's splice never overwrites one with the other; without
     // this, a page can end up with two separate FAQPage JSON-LD blocks.
-    const schema = (!suppressSchema && content.schemaJsonLd) ? `<script type="application/ld+json">${JSON.stringify(content.schemaJsonLd)}</script>` : null;
+    const schema = (!suppressSchema && content.schemaJsonLd) ? jsonLdScript(content.schemaJsonLd) : null;
     if (mode === 'schema-only') {
       if (!schema) {
         return { ok: false, error: suppressSchema
@@ -1747,7 +1750,7 @@ function buildMergeValuesUnchecked(actionType, content, mode = 'visible', compon
       return { ok: false, error: `This schema draft has ${content.placeholderFields.length} unverified placeholder field(s) (${content.placeholderFields.join(', ')}) — the model couldn't confirm these from the real page text. Fill them in manually (edit the draft) before this can be applied.` };
     }
     // Already structured-data-only by nature — every mode produces the same value.
-    return { ok: true, values: { schema: `<script type="application/ld+json">${JSON.stringify(content.jsonLd)}</script>` } };
+    return { ok: true, values: { schema: jsonLdScript(content.jsonLd) } };
   }
 
   if (actionType === 'breadcrumbs') {
@@ -1760,7 +1763,7 @@ function buildMergeValuesUnchecked(actionType, content, mode = 'visible', compon
     // of schema.js/breadcrumbs.js applies second silently destroys the
     // other's JSON-LD. Same reasoning faq.js's schemaJsonLd already gets its
     // own 'faq' field instead of also using 'schema'.
-    return { ok: true, values: { breadcrumbSchema: `<script type="application/ld+json">${JSON.stringify(content.jsonLd)}</script>` } };
+    return { ok: true, values: { breadcrumbSchema: jsonLdScript(content.jsonLd) } };
   }
 
   if (actionType === 'internal-links') {
@@ -1936,7 +1939,7 @@ function buildMergeValuesUnchecked(actionType, content, mode = 'visible', compon
     ));
     // suppressSchema: mirror of 'faq' above — avoids a second FAQPage schema
     // when the 'faq' slot already published one for this same page.
-    const schema = (!suppressSchema && content.schemaJsonLd) ? `<script type="application/ld+json">${JSON.stringify(content.schemaJsonLd)}</script>` : null;
+    const schema = (!suppressSchema && content.schemaJsonLd) ? jsonLdScript(content.schemaJsonLd) : null;
     if (mode === 'schema-only') {
       if (!schema) {
         return { ok: false, error: suppressSchema
@@ -1981,7 +1984,7 @@ const PROBE_CONTENT_BY_ACTION_TYPE = {
   faq: { items: [{ question: 'q', answer: 'a' }] },
   schema: { jsonLd: { '@type': 'Thing' } },
   breadcrumbs: { jsonLd: { '@type': 'BreadcrumbList' } },
-  'internal-links': { suggestions: [{ url: '/x', anchorText: 'x' }] },
+  'internal-links': { suggestions: [{ url: '/x', targetUrl: '/x', anchorText: 'x' }] },
   canonical: { canonicalUrl: 'https://example.invalid/x' },
   'open-graph': { ogTitle: 'x' },
   'expand-content': { sections: [{ heading: 'h', body: 'b' }] },

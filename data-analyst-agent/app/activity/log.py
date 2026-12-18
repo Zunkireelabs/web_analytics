@@ -7,6 +7,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
+from app.activity.duration import elapsed_ms
 from app.db.models import AiActivityLog
 from app.db.session import SessionLocal
 
@@ -28,7 +29,7 @@ async def track(task_type: str, *, client_id: int | None = None, detail: dict | 
             row.status = "failed"
             row.error = str(e)
             row.finished_at = datetime.now(timezone.utc)
-            row.took_ms = int((time.monotonic() - start) * 1000)
+            row.took_ms = elapsed_ms(time.monotonic() - start)
             await session.commit()
         raise
     else:
@@ -36,7 +37,7 @@ async def track(task_type: str, *, client_id: int | None = None, detail: dict | 
             row = await session.get(AiActivityLog, entry_id)
             row.status = "completed"
             row.finished_at = datetime.now(timezone.utc)
-            row.took_ms = int((time.monotonic() - start) * 1000)
+            row.took_ms = elapsed_ms(time.monotonic() - start)
             await session.commit()
 
 

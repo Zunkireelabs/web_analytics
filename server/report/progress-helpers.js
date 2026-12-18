@@ -1,3 +1,4 @@
+import { publicFetch } from '../lib/public-fetch.js';
 import { CATALOGUE } from './work-catalogue.js';
 
 // Pure helpers behind the standard monthly client progress report (no database
@@ -173,7 +174,7 @@ export function describeListing(url) {
 
 // LIVE only when we actually opened the page and it shows the business name.
 // Anything else (blocked, error, name not found) is LISTED, never guessed.
-export async function checkListing(listing, businessName, fetchImpl = fetch) {
+export async function checkListing(listing, businessName, fetchImpl = publicFetch) {
   try {
     const res = await fetchImpl(listing.url, { redirect: 'follow', signal: AbortSignal.timeout(15000), headers: { 'user-agent': 'Mozilla/5.0 (compatible; ZunkireeReportBot/1.0)' } });
     if (!res.ok) return { ...listing, status: 'listed' };
@@ -183,7 +184,7 @@ export async function checkListing(listing, businessName, fetchImpl = fetch) {
   } catch { return { ...listing, status: 'listed' }; }
 }
 
-export async function countSitemapUrls(url, fetchImpl = fetch, depth = 0) {
+export async function countSitemapUrls(url, fetchImpl = publicFetch, depth = 0) {
   const res = await fetchImpl(url, { signal: AbortSignal.timeout(15000) });
   if (!res.ok) throw new Error(`sitemap ${res.status}`);
   const xml = await res.text();

@@ -8,10 +8,13 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_active_client
+from app.config import settings
 from app.db.models import Client, KeywordPrediction, PredictedIssue, PredictionLog, PredictionModel
 from app.db.session import get_session
+from app.predict.calibration import UNCALIBRATED, issue_disclosure
 from app.predict.issues import MIN_TRAIN_ROWS
-from app.predict.run import SITE_METRICS, TASK, field_outlook, site_weekly
+from app.predict.outlook import MIN_WEEKS
+from app.predict.run import SITE_METRICS, TASK, _resolved_pairs, field_outlook, site_weekly
 from app.predict.series import week_start
 from app.security.auth import require_admin_key
 
@@ -24,14 +27,25 @@ def _num(v):
     return None if v is None else float(v)
 
 
+def _issue(i: PredictedIssue, resolved: list[tuple[float, bool]]) -> dict:
+    """One page-decline prediction as a client may see it: no percentage (and no loss figure derived from one) until that likelihood
+    band has enough of THIS client's resolved outcomes (app/predict/calibration.py)."""
+    d = issue_disclosure(float(i.likelihood), resolved)
+    return {"id": i.id, "page": i.page, "likelihoodPct": d["likelihoodPct"], "confidenceBasis": d["confidenceBasis"],
+            "bandResolved": d["bandResolved"], "expectedLossClicks": _num(i.expected_loss_clicks) if d["trusted"] else None,
+            "reason": i.reason, "model": i.model, "insightId": i.insight_id, "targetWeek": i.target_week.isoformat()}
+
+
 @router.get("/clients/{client_id}/outlook")
 async def get_outlook(client: Client = Depends(get_active_client), session: AsyncSession = Depends(get_session)) -> dict:
+    if not settings.predictions_enabled:
+        return {"status": "not-ready", "message": "Predictions are switched off while their accuracy checks are finished."}
     as_of = date.today()
     weekly = {m: await site_weekly(session, client.id, m, as_of) for m in SITE_METRICS}
     clicks, impr = weekly["gsc_clicks"], weekly["gsc_impressions"]
-    if len(clicks) < 8:
+    if len(clicks) < MIN_WEEKS:
         return {"status": "not-ready", "weeksOfHistory": int(len(clicks)),
-                "message": "We need at least 8 full weeks of Search Console data before we can predict next week."}
+                "message": f"We need at least {MIN_WEEKS} full weeks of Search Console data before we can predict next week."}
 
     # The newest forecast per metric: the latest day predictions were made, horizons 1..3.
     forecast: dict = {"history": [], "future": []}
@@ -98,6 +112,7 @@ async def get_outlook(client: Client = Depends(get_active_client), session: Asyn
                           "note": f"{sum(1 for i in resolved if i.outcome == 'happened')} of {len(resolved)} checked happened"})
 
     target = week_start(as_of)
+    resolved = await _resolved_pairs(session, client.id)
     issues = (await session.execute(
         select(PredictedIssue).where(PredictedIssue.client_id == client.id, PredictedIssue.target_week == target)
         .order_by(PredictedIssue.expected_loss_clicks.desc())
@@ -109,10 +124,11 @@ async def get_outlook(client: Client = Depends(get_active_client), session: Asyn
 
     return {
         "status": "ok", "forecast": forecast, "lastWeek": last_rows or None,
-        "issues": [{"id": i.id, "page": i.page, "likelihood": _num(i.likelihood), "expectedLossClicks": _num(i.expected_loss_clicks),
-                    "reason": i.reason, "model": i.model, "insightId": i.insight_id, "targetWeek": i.target_week.isoformat()} for i in issues],
+        "issues": [_issue(i, resolved) for i in issues],
         "industry": await field_outlook(session, client, as_of),
-        "keywords": [{"keyword": k.keyword, "position": _num(k.position), "gainClicks": k.gain_clicks, "likelihoodPct": round(float(k.likelihood) * 100)} for k in kws],
+        # No keyword prediction has ever been checked against an outcome, so there is no measured probability to show: no percentage.
+        "keywords": [{"keyword": k.keyword, "position": _num(k.position), "gainClicks": k.gain_clicks, "likelihoodPct": None,
+                      "confidenceBasis": UNCALIBRATED} for k in kws],
     }
 
 
@@ -150,18 +166,19 @@ async def get_learning(session: AsyncSession = Depends(get_session), _admin: Non
 async def get_predicted_issues(weeks: int = 3, client: Client = Depends(get_active_client), session: AsyncSession = Depends(get_session)) -> dict:
     """Predicted page issues from the last `weeks` target weeks (newest week wins per page), so the
     Fixes page can follow a problem from predicted to fixed across several nights."""
+    if not settings.predictions_enabled:
+        return {"issues": []}
     weeks = max(1, min(weeks, 8))
     since = week_start(date.today()) - pd.Timedelta(weeks=weeks - 1).to_pytimedelta()
     rows = (await session.execute(
         select(PredictedIssue).where(PredictedIssue.client_id == client.id, PredictedIssue.target_week >= since)
         .order_by(PredictedIssue.target_week.desc(), PredictedIssue.expected_loss_clicks.desc())
     )).scalars().all()
+    resolved = await _resolved_pairs(session, client.id)
     seen, out = set(), []
     for i in rows:
         if i.page in seen:
             continue
         seen.add(i.page)
-        out.append({"id": i.id, "page": i.page, "likelihood": _num(i.likelihood), "expectedLossClicks": _num(i.expected_loss_clicks),
-                    "reason": i.reason, "model": i.model, "insightId": i.insight_id, "targetWeek": i.target_week.isoformat(),
-                    "createdAt": i.created_at.isoformat() if i.created_at else None, "outcome": i.outcome})
+        out.append({**_issue(i, resolved), "createdAt": i.created_at.isoformat() if i.created_at else None, "outcome": i.outcome})
     return {"issues": out}

@@ -20,6 +20,27 @@ const HARD_CLAIM = [
   /\b(?:average|median)\b[^.]{0,60}(?:£|\$|€|rs\.?\s?|npr\s?|usd\s?)\s?\d/i,
 ];
 
+// The statistics a sentence states, in comparable form ("73%", "3 in 10", "£1200"). Empty for a bare "studies show".
+const statsIn = (text) => (String(text || '').toLowerCase().replace(/(\d),(?=\d)/g, '$1').replace(/\s?(?:per\s?cent|percent)/g, '%')
+  .match(/(?<![\d.])\d+(?:\.\d+)?\s?%|\b\d+\s+(?:out of|in every)\s+\d+\b|(?:£|\$|€|rs\.?|npr|usd)\s?\d+(?:\.\d+)?/g) || []).map((t) => t.replace(/\s/g, ''));
+
+// A source backs a sentence only when the sentence links to it or names it, or when the sentence's own figures were verified on that page
+// (verified-sources.js records them). A figure already in the post's grounding (the client's own facts) needs no source.
+// shortcut: naming the source is enough, the figure is not re-read from that page; re-fetch the source if named-but-wrong figures show up.
+function isSupported(sentence, sources, grounded) {
+  const low = sentence.toLowerCase();
+  const named = sources.some((s) => {
+    const url = String(s?.url || '').toLowerCase();
+    let host = '';
+    try { host = new URL(url).hostname.replace(/^www\./, ''); } catch { /* no host to match */ }
+    const site = String(s?.label || '').split(/\s+[-|–—]\s+/).pop().trim().toLowerCase();
+    return (url && low.includes(url)) || (host && low.includes(host)) || (site.length >= 4 && low.includes(site));
+  });
+  if (named) return true;
+  const stats = statsIn(sentence);
+  return stats.length > 0 && stats.every((t) => grounded.has(t));
+}
+
 export const wordCount = (sections) => (sections || []).reduce((n, s) => n + String(s?.body || '').split(/\s+/).filter(Boolean).length, 0);
 const internalLinks = (sections) => (sections || []).reduce((n, s) => n + (String(s?.body || '').match(/\]\((?:\/(?!\/)|https?:\/\/(?:www\.)?[^)\s]*\))/g) || []).length, 0);
 
@@ -29,14 +50,17 @@ export function validateBlogContent(content, { entries = [], ownDraftId = null, 
   const add = (patternId, detail, correction, blocking, snippet = '') => issues.push({ path: 'content', patternId, snippet: String(snippet).slice(0, 200), detail, correction, blocking });
   const sections = Array.isArray(content?.sections) ? content.sections : [];
   const body = sections.map((s) => `${s?.heading || ''}. ${s?.body || ''}`).join(' ');
-  const verified = Array.isArray(content?.sources) && content.sources.length > 0;
+  const sources = Array.isArray(content?.sources) ? content.sources : [];
+  const verified = sources.length > 0;
 
-  // fabrication: statistics and appeals to research with no verified source behind the post
+  // fabrication: each statistic or appeal to research needs its own support. One verified source does not cover the rest of the post.
   const claims = sentences(body).filter((s) => HARD_CLAIM.some((re) => re.test(s)));
-  if (claims.length && !verified) {
-    const shown = claims.slice(0, 3).map((c) => `"${c.slice(0, 140)}"`).join('; ');
-    add('blog-unsupported-statistics', `This post states ${claims.length} statistic(s) or research finding(s) but none of its sources could be verified, so they cannot be trusted: ${shown}`,
-      `Remove every statistic, percentage and "studies show"-style claim you cannot support with a real, citable source, and say the same thing in plain words without invented numbers. Affected: ${shown}`, true, claims[0]);
+  const grounded = new Set([...statsIn(content?.groundingContext), ...sources.flatMap((s) => s?.figures || [])]);
+  const unsupported = verified ? claims.filter((s) => !isSupported(s, sources, grounded)) : claims;
+  if (unsupported.length) {
+    const shown = unsupported.slice(0, 3).map((c) => `"${c.slice(0, 140)}"`).join('; ');
+    add('blog-unsupported-statistics', `This post states ${unsupported.length} statistic(s) or research finding(s) ${verified ? 'that none of its verified sources is attached to' : 'but none of its sources could be verified'}, so they cannot be trusted: ${shown}`,
+      `Remove every statistic, percentage and "studies show"-style claim you cannot support with a real, citable source, and say the same thing in plain words without invented numbers. Affected: ${shown}`, true, unsupported[0]);
   }
 
   // The finished article must not duplicate content that is already LIVE (published or merged). Drafts and open PRs are deliberately not compared here:
@@ -66,7 +90,7 @@ export function validateBlogContent(content, { entries = [], ownDraftId = null, 
   const links = internalLinks(sections);
   if (links === 0) add('blog-no-internal-links', 'The post links to no other page on this site.', 'Link to at least two relevant pages from this site, only using the pages you were given.', false);
 
-  return { issues, stats: { words: wordCount(sections), sections: sections.length, internalLinks: links, hardClaims: claims.length, verifiedSources: verified ? content.sources.length : 0 } };
+  return { issues, stats: { words: wordCount(sections), sections: sections.length, internalLinks: links, hardClaims: claims.length, verifiedSources: sources.length } };
 }
 
 /**

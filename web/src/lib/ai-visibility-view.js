@@ -43,3 +43,9 @@ export function trend(history = []) {
   const d = v[v.length - 1] - v[v.length - 2];
   return d === 0 ? { dir: 'same', points: 0 } : { dir: d > 0 ? 'up' : 'down', points: Math.abs(Math.round(d)) };
 }
+
+// "today" / "3 days ago" for a YYYY-MM-DD check date (a date has no time, so hours would be false precision).
+export function checkAge(date, now = Date.now()) {
+  const days = Math.max(0, Math.floor((now - Date.parse(`${String(date).slice(0, 10)}T00:00:00Z`)) / 86400000));
+  return Number.isFinite(days) ? (days === 0 ? 'today' : `${days} day${days === 1 ? '' : 's'} ago`) : '';
+}

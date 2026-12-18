@@ -7,6 +7,7 @@
 import { noteFileRead } from '../lib/content-index/overwrite-guard.js';
 import { resolveGithubToken, githubTokenEnvVar, isFineGrainedToken, usesGithubApp } from './credentials.js';
 import { conditionalGetsMode } from '../lib/delivery-modes.js';
+import { ownerRulesFor } from '../lib/site-policy.js';
 
 const API_BASE = 'https://api.github.com';
 
@@ -337,6 +338,12 @@ async function githubRequest(site, method, path, body, { forSearch = false } = {
     console.warn(`[github] rate limited on ${method} ${path}; waiting ${Math.round(waitMs / 1000)}s (attempt ${attempt + 1}/${RATE_LIMIT_MAX_RETRIES})`);
     await sleep(waitMs);
   }
+}
+
+// Deletes one branch. Already gone (404/422) counts as deleted.
+export async function deleteBranch(site, branch) {
+  const res = await githubRequest(site, 'DELETE', `/repos/${repoPath(site)}/git/refs/heads/${branch}`);
+  if (!res.ok && res.status !== 404 && res.status !== 422) throw new Error(`deleteBranch failed (${res.status}): ${await res.text()}`);
 }
 
 // SHA of the tip of an arbitrary real branch.
@@ -722,7 +729,7 @@ export async function listMergedPullRequestsForBase(site, base, { pages = 2 } = 
     const data = await res.json();
     for (const pr of Array.isArray(data) ? data : []) {
       if (!pr.merged_at) continue;
-      out.push({ number: pr.number, title: pr.title, url: pr.html_url, headRef: pr.head?.ref ?? null, base: pr.base?.ref ?? null, mergeSha: pr.merge_commit_sha ?? null, mergedAt: pr.merged_at, labels: (pr.labels || []).map((l) => l.name) });
+      out.push({ number: pr.number, title: pr.title, url: pr.html_url, headRef: pr.head?.ref ?? null, headSha: pr.head?.sha ?? null, base: pr.base?.ref ?? null, mergeSha: pr.merge_commit_sha ?? null, mergedAt: pr.merged_at, labels: (pr.labels || []).map((l) => l.name) });
     }
     if (!Array.isArray(data) || data.length < 100) break;
   }
@@ -815,7 +822,12 @@ export async function commentOnPullRequest(site, prNumber, body) {
 // Merges a pull request. This is the ONE place this app merges a PR, and it is never called directly: only lib/ship-flow.js's
 // mergeStagePr calls it, after it has checked that a signed-in person asked for it, that the PR targets the site's STAGE branch
 // (never main), and that its checks passed. Merging into main is always a person, on GitHub.
-export async function mergePullRequest(site, prNumber, { method = 'squash', sha = null } = {}) {
+export async function mergePullRequest(site, prNumber, { method = 'squash', sha = null } = {}, deps = {}) {
+  // Owner rule (sitePolicy.ownerRules.stagingOnly): this site's pull requests are only ever merged into its stage branch, whoever asks.
+  if (ownerRulesFor(site).stagingOnly) {
+    const pr = await (deps.getPr || getPullRequest)(site, prNumber);
+    if (!pr?.base || pr.base !== site.pr_target_branch || pr.base === defaultBranchName(site)) throw new Error(`mergePullRequest refused: this site only merges into its stage branch (owner rule), and PR ${prNumber} goes to "${pr?.base}".`);
+  }
   const res = await githubRequest(site, 'PUT', `/repos/${repoPath(site)}/pulls/${prNumber}/merge`, { merge_method: method, ...(sha ? { sha } : {}) });
   if (!res.ok) throw new Error(`mergePullRequest failed (${res.status}): ${await res.text()}`);
   const data = await res.json();

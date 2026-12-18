@@ -3,6 +3,7 @@ import { getSiteById } from '../store/read.js';
 import { getPullRequest, openPullRequest, listOpenPullRequestsForBranch, defaultBranchName } from '../github/client.js';
 import { checkClientBuildStatus } from '../implementers/lib/rendering-gate.js';
 import { buildPromotionBranch } from './promotion-branch.js';
+import { ownerRulesFor } from './site-policy.js';
 
 // After a person merges a client's batch pull request into its STAGE branch, the agent opens the stage -> main promotion PR
 // (owner decision 2026-11-06; lib/pr-routing.js decides which batches go to stage at all). Rules:
@@ -38,6 +39,7 @@ export async function promoteMergedStageBatches(siteId, deps = {}) {
   const stage = String(site?.pr_target_branch || '').trim();
   const main = site ? defaultBranchName(site) : null;
   if (!site || !site.repo_owner || !site.repo_name || !stage || stage === main) return { ...out, reason: 'no-stage-branch' };
+  if (ownerRulesFor(site).stagingOnly) return { ...out, stage, reason: 'staging-only' }; // owner rule: a person promotes this client's stage to main, the agent never opens it
   out.stage = stage;
 
   const done = await loadDone(query, siteId);

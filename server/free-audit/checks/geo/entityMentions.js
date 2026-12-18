@@ -14,11 +14,12 @@ export default function entityMentions({ $ }) {
   const foundKeywords = entityKeywords.filter((kw) => bodyText.includes(kw));
   const hasEntityMentions = foundKeywords.length >= 2;
 
-  const found = hasEntitySchema || hasEntityMentions;
+  // Words like "company" or "team" are on nearly every page, so they only add to real entity schema.
+  const found = hasEntitySchema;
 
   let score;
   if (hasEntitySchema && hasEntityMentions) score = 10;
-  else if (hasEntitySchema || hasEntityMentions) score = 5;
+  else if (hasEntitySchema) score = 7;
   else score = 0;
 
   return {

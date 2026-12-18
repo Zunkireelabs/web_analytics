@@ -1,8 +1,12 @@
-// AI Visibility scoring — seven 0-100 category scores plus an unweighted
-// overall average, computed only from real, deterministic page/site signals
+// AI Visibility scoring — seven 0-100 category scores plus an overall average
+// of the SCORED_CATEGORIES only, computed only from real, deterministic page/site signals
 // (never a fabricated or estimated value). Each category is graduated by
 // tiers of real evidence rather than a flat pass/fail, so the score reflects
 // "how much" readiness signal exists, not just whether any exists at all.
+
+// What the overall is averaged over. schema (a raw type count that CMS boilerplate fills), structuredContent (an H1, an H2 and any
+// <ul>, nav included) and llmsReadiness (llms.txt is not read by the major engines; not blocking is the default) are informational.
+export const SCORED_CATEGORIES = ['faq', 'entities', 'citationReadiness', 'geoSignals'];
 
 const ENTITY_SCHEMA_TYPES = ['Organization', 'Person', 'Product', 'LocalBusiness', 'Service'];
 
@@ -19,9 +23,8 @@ function structuredContentScore(analysis) {
 }
 
 function faqScore(analysis) {
-  if (analysis.hasFaqSchema) return 100; // FAQPage schema — strongest, machine-readable
-  if (analysis.hasFaqHeading) return 60; // heading-only FAQ — visible to readers, not structured for machines
-  return 0;
+  // FAQPage markup earns nothing extra: Google restricted FAQ rich results to a few authoritative sites.
+  return analysis.hasFaqSchema || analysis.hasFaqHeading ? 100 : 0;
 }
 
 function entitiesScore(analysis) {
@@ -77,10 +80,10 @@ export function geoSignalsScore(analysis) {
 // Combines a page's five on-page category scores (schema, structuredContent,
 // faq, entities, citationReadiness) and its own geoSignals score with the
 // run's one site-level LLMS readiness score into the full seven-category
-// breakdown plus an unweighted overall average.
+// breakdown plus the unweighted average of SCORED_CATEGORIES.
 export function combineScores(pageCategories, llmsScore, geoSignalsScore) {
   const categories = { ...pageCategories, llmsReadiness: llmsScore, geoSignals: geoSignalsScore };
-  const values = Object.values(categories);
+  const values = SCORED_CATEGORIES.map((k) => categories[k]);
   const overall = Math.round(values.reduce((s, v) => s + v, 0) / values.length);
   return { overall, categories };
 }

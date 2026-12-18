@@ -65,7 +65,7 @@ const RECOMMENDATION_RULES = [
   // land on exactly 67 (H1+H2 no list, or H1+list no H2).
   { key: 'heading-structure', test: (c) => c.structuredContent < 100, label: 'Fix heading structure: exactly one H1, add H2 subheadings, and add a list or table.', generatorId: null },
   { key: 'add-faq', test: (c) => c.faq === 0, label: 'Add an FAQ section.', generatorId: 'faq' },
-  { key: 'faq-schema', test: (c) => c.faq > 0 && c.faq < 100, label: 'Convert the existing FAQ into FAQPage schema so it\'s machine-readable.', generatorId: 'faq' },
+  // 'faq-schema' (convert a visible FAQ into FAQPage markup) is retired: Google no longer shows FAQ rich results for most sites.
   { key: 'entity-schema', test: (c) => c.entities < 70, label: 'Add entity schema (Organization, Product, Person, or LocalBusiness) to help AI engines identify what/who the page is about.', generatorId: 'schema' },
   // Retired 2026-08-03: citationReadiness < 60 used to recommend
   // expand-content's 'qa-subheadings' focus — bare question-form
@@ -91,7 +91,7 @@ const RECOMMENDATION_RULES = [
 // generator only ever reads site-level facts anyway. Built once, after all
 // pages are scored, from the same real hasLlmsTxt/robotsAllowsAiCrawlers
 // ground truth the old per-page rule checked.
-const LLMS_TXT_LABEL = 'Publish an llms.txt file and update robots.txt to explicitly allow AI answer-engine crawlers (GPTBot, ClaudeBot, PerplexityBot).';
+const LLMS_TXT_LABEL = 'Publish an llms.txt file and update robots.txt to explicitly allow AI answer-engine crawlers (OAI-SearchBot, Claude-SearchBot, PerplexityBot).';
 const LLMS_TXT_MALFORMED_LABEL = 'Fix llms.txt to follow the convention: a top-level "# Site Name" heading, a short description, and markdown links to key pages.';
 const LLMS_TXT_KEY_PAGES_LIMIT = 8;
 
@@ -106,7 +106,8 @@ function llmsTxtFinding({ llmsReadiness, prioritized, priorities, start, end }) 
   // prioritized/priorities are already worst-score-first — the same ranking
   // every per-page finding's priority is drawn from, so this stays on the
   // same scale rather than inventing a separate one.
-  const priority = priorities[0] || 'medium';
+  // Only a real crawler block is urgent; llms.txt itself is optional.
+  const priority = blockedByRobots ? (priorities[0] || 'medium') : 'low';
   const reason = missing
     ? 'no llms.txt file found'
     : malformed
@@ -210,6 +211,7 @@ export async function run({ siteId, start, end, pageCache, params }) {
       schemaType: f.result.ok ? inferSchemaType(f.page, f.result.analysis.schemaTypes, f.result.analysis) : null,
     };
     if (!f.result.ok) return { ...base, score: null, fetchError: f.result.error };
+    if (f.result.analysis.renderDependent) return { ...base, score: null, fetchError: 'render-dependent: content only appears after JavaScript runs' };
     const categories = scorePageCategories(f.result.analysis);
     const scored = llmsScore != null ? combineScores(categories, llmsScore, geoSignalsScore(f.result.analysis)) : { overall: null, categories };
     // A legal, utility (careers/team/contact/…) or listing page has no prose of
@@ -312,7 +314,8 @@ export async function run({ siteId, start, end, pageCache, params }) {
     'Given a site-wide AI Visibility Score, its category breakdown (schema, structured content, FAQ, entities, ' +
     'citation readiness, LLMS readiness — each 0-100, all computed from real page/site data), and `pages`, a list ' +
     'already sorted worst-score-first (with impressions only as a tiebreaker between equal scores), write 3-4 ' +
-    'sentences: state the site score, name the weakest category, then pick your 1-2 example pages ONLY from the ' +
+    'sentences: state the site score, name the weakest of the scored categories (faq, entities, citationReadiness, geoSignals; ' +
+    'the other three are informational and not part of the score), then pick your 1-2 example pages ONLY from the ' +
     'first 2-3 entries of the `pages` array as given — do NOT pick a page based on its impressions alone if it is ' +
     'not near the top of that array, since a high-impression page can still have a good score. State each example ' +
     'page\'s own score and its top recommendation. Use ONLY the numbers given. Plain text, no markdown, no bullets.';

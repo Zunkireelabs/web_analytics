@@ -123,12 +123,55 @@ describe('validateSectionPreservation — the gate as pushDraftBranch calls it',
     assert.deepEqual(result, { ok: true });
   });
 
-  test('fails OPEN when the base file cannot be read — an infra failure is not evidence of deletion', async () => {
+  test('a base file that cannot be read is held for a retry, never passed unchecked', async () => {
     const files = [{ path: 'src/pages/about.njk', content: '<main></main>' }];
     const result = await validateSectionPreservation(site, { action_type: 'faq' }, files, {
       fetchFile: async () => { throw new Error('502 from GitHub'); },
     });
-    assert.deepEqual(result, { ok: true });
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, 'base-unreadable');
+    assert.match(result.error, /could not be pushed to GitHub right now/);
+  });
+
+  describe('content the tag counts cannot see', () => {
+    const live = `<head><title>Study Abroad | Acme</title><link rel="canonical" href="https://a.test/x"><script type="application/ld+json">{}</script></head>
+<main><section><p>The first paragraph explains how our counsellors help students apply.</p><p>The second paragraph explains what documents a student needs to bring.</p></section></main>`;
+    const run = (content, actionType = 'faq', draft = {}) => validateSectionPreservation(site, { action_type: actionType, ...draft }, [{ path: 'x.njk', content }], { fetchFile: async () => ({ content: live }) });
+    const second = '<p>The second paragraph explains what documents a student needs to bring.</p>';
+
+    test('title changed, canonical removed, JSON-LD removed, paragraph deleted is rejected', async () => {
+      const after = live.replace('Study Abroad | Acme', 'Home').replace(/<link[^>]*>/, '').replace(/<script[\s\S]*?<\/script>/, '').replace(second, '');
+      const r = await run(after);
+      assert.equal(r.ok, false);
+      assert.equal(r.losses.length, 4);
+    });
+    test('each one is rejected on its own', async () => {
+      for (const after of [live.replace('Study Abroad | Acme', 'Home'), live.replace(/<title>.*?<\/title>/, ''), live.replace(/<link[^>]*>/, ''), live.replace(/<script[\s\S]*?<\/script>/, ''), live.replace(second, '')]) {
+        assert.equal((await run(after)).ok, false, after);
+      }
+    });
+    test('a markdown paragraph deleted is rejected', async () => {
+      const md = '---\ntitle: "A"\n---\n\nThe first paragraph explains how our counsellors help students apply.\n\nThe second paragraph explains what documents a student needs to bring.\n';
+      const r = await validateSectionPreservation(site, { action_type: 'faq' }, [{ path: 'p.md', content: md.replace(/The second.*\n/, '') }], { fetchFile: async () => ({ content: md }) });
+      assert.match(r.error, /1 paragraph\(s\) deleted/);
+    });
+    test('allowed: rewriting a paragraph, adding one, a meta-title change, schema merging JSON-LD, a rollback', async () => {
+      assert.equal((await run(live.replace('what documents a student needs to bring', 'which papers to pack'))).ok, true);
+      assert.equal((await run(live.replace('</section>', '<p>A new closing paragraph.</p></section>'))).ok, true);
+      assert.equal((await run(live.replace('Study Abroad | Acme', 'Study Abroad from Nepal'), 'meta-title')).ok, true);
+      assert.equal((await run(live.replace(/<script[\s\S]*?<\/script>/, ''), 'schema-repair')).ok, true);
+      assert.equal((await run(live.replace(/<link[^>]*>/, ''), 'canonical', { id: '9-rollback' })).ok, true);
+    });
+    test('shrinking the text inside a SEOAI marker is not a deleted paragraph', async () => {
+      const marked = live.replace(second, `<!-- SEOAI:EXPANDEDCONTENT:START -->${second}<!-- SEOAI:EXPANDEDCONTENT:END -->`);
+      const r = await validateSectionPreservation(site, { action_type: 'expand-content' }, [{ path: 'x.njk', content: marked.replace(second, '') }], { fetchFile: async () => ({ content: marked }) });
+      assert.deepEqual(r, { ok: true });
+    });
+    test('a title an earlier draft already changed on the batch branch is not blamed on this draft', async () => {
+      const staged = live.replace('Study Abroad | Acme', 'Study Abroad from Nepal');
+      const r = await validateSectionPreservation(site, { action_type: 'faq' }, [{ path: 'x.njk', content: staged }], { batchRef: 'batch', fetchFile: async (s, p, ref) => ({ content: ref === 'batch' ? staged : live }) });
+      assert.deepEqual(r, { ok: true });
+    });
   });
 
   test('a removal-purpose action type is exempt — removing IS its job', async () => {

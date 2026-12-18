@@ -9,6 +9,7 @@ import { searchImage, buildImageQueries, configured as imagesConfigured } from '
 import { usedPhotoIds } from './lib/blog-image-usage.js';
 import { imageQueryContextFor, IMAGE_CANDIDATE_POOL } from './lib/blog-image-query.js';
 import { llmFailure } from './lib/llm-error.js';
+import { untrustedPageText } from './lib/untrusted-text.js';
 
 // New file, not an extension of blog-outline.js — blog-outline's content
 // shape is explicitly an OUTLINE (sections of heading+notes, no real prose),
@@ -109,7 +110,7 @@ export async function generate({ siteId, params }) {
   // (answer-first, supporting sections), so 'faq' is the primary match.
   const structureGuidance = pageStructureGuidance(site, 'faq', { fallbackPageTypes: ['other'] });
   const userBase = `Query: ${query}${context ? `\nContext: ${context}` : ''}` +
-    (groundingExcerpt ? `\n\nReal site content (from ${homepage}):\n${groundingExcerpt}` : '') +
+    (groundingExcerpt ? `\n\nReal site content (from ${homepage}):\n${untrustedPageText(groundingExcerpt)}` : '') +
     (tenantContext ? `\n\n${tenantContext}` : '') +
     `\n\nInternal link candidates:\n${candidates.join('\n') || '(none available)'}` +
     (structureGuidance ? `\n\n${structureGuidance}` : '');

@@ -157,7 +157,7 @@ export async function runSiteReadiness(site, { apply = false, deps = {}, log = c
   const derivesForGap = (g) => derivesCache.get(resolveFile(mapped, g.page) || g.path) || {};
   // A markdown page whose meta description is its `excerpt:` (which also feeds blog cards) has no `description:` line to mark. Say that, not "no front matter".
   for (const g of plan.gaps) {
-    if (g.marker !== 'METADESCRIPTION' || g.reason !== 'no-front-matter' || !/\.mdx?$/i.test(g.path)) continue;
+    if (g.marker !== 'METADESCRIPTION' || !['no-front-matter', 'no-description-line-in-front-matter'].includes(g.reason) || !/\.mdx?$/i.test(g.path)) continue; // the planner's reason is explainLineGap's (marker-merge.js); the old one is kept for older plans
     const txt = await readFile(g.path);
     if (txt && /^excerpt\s*:/m.test(txt) && !/^description\s*:/m.test(txt)) g.reason = 'description-lives-in-the-excerpt-field';
   }

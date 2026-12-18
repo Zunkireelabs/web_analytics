@@ -1,6 +1,8 @@
 import { query } from '../db.js';
+import { isNotificationSuppressed } from '../lib/notification-suppression.js';
 
 export async function saveNotification(siteId, { type, severity, title, body, findingIds = [] }) {
+  if (isNotificationSuppressed(siteId)) return; // e.g. MOBILISE: no in-app notification either
   await query(
     `INSERT INTO notifications (site_id, type, severity, title, body, finding_ids)
      VALUES ($1, $2, $3, $4, $5, $6)`,
@@ -76,7 +78,7 @@ export async function hasRecentNotification(siteId, type, sinceDays) {
 // Same day-scoping idiom as store/drafts.js's countDraftsBySourceToday.
 // Bell-only nudges that must never count as "an email notification already went out today" — otherwise a 10:00 approval reminder in the
 // bell would silence the day's real alert email.
-export const IN_APP_ONLY_TYPES = ['approval-reminder', 'config-audit'];
+export const IN_APP_ONLY_TYPES = ['approval-reminder', 'config-audit', 'revert-review'];
 
 export async function hasNotificationToday(siteId, timezone = 'UTC') {
   const { rows } = await query(

@@ -51,3 +51,13 @@ def calibrated_confidence(likelihood: float, resolved: list[tuple[float, bool]])
         if len(in_band) >= MIN_PER_BAND:
             return round(sum(1 for h in in_band if h) / len(in_band), 3), f"observed_hit_rate:{len(in_band)}_resolved_outcomes"
     return round(likelihood, 3), UNCALIBRATED
+
+
+def issue_disclosure(likelihood: float, resolved: list[tuple[float, bool]]) -> dict:
+    """What a client may be shown about one page-decline prediction. The percentage is the observed hit rate of its band, and only
+    once the band has MIN_PER_BAND resolved outcomes; before that there is NO number, only the basis and how many outcomes exist."""
+    confidence, basis = calibrated_confidence(likelihood, resolved)
+    band = _band(likelihood)
+    n = sum(1 for l, _ in resolved if band and band[0] <= l < band[1])
+    trusted = basis != UNCALIBRATED
+    return {"likelihoodPct": round(confidence * 100) if trusted else None, "confidenceBasis": basis, "bandResolved": n, "trusted": trusted}

@@ -149,7 +149,8 @@ describe('family-write marker on same-day _data batches', () => {
     defaults.getBranchSha = async () => 'sha123';
     defaults.createBranch = async () => ({});
     defaults.commitFilesAtomic = async (site, branch, files, message) => { captured = message; return { sha: 'new' }; };
-    defaults.getFileContent = async () => { throw new Error('should not be called when target.exists is false'); };
+    // The section-preservation gate reads the base file (null: a new file); nothing may read a batch branch that does not exist yet.
+    defaults.getFileContent = async (s, p, ref) => { if (ref === 'main') return null; throw new Error('should not be called when target.exists is false'); };
 
     try {
       const result = await pushDraftBranch(
@@ -173,7 +174,7 @@ describe('family-write marker on same-day _data batches', () => {
     defaults.getBranchSha = async () => 'sha123';
     defaults.createBranch = async () => ({});
     defaults.commitFilesAtomic = async (site, branch, files, message) => { captured = message; return { sha: 'new' }; };
-    defaults.getFileContent = async () => { throw new Error('should not be consulted — global-by-design short-circuits the _data diff check'); };
+    defaults.getFileContent = async (s, p, ref) => { if (ref === 'main') return null; throw new Error('should not be consulted — global-by-design short-circuits the _data diff check'); };
 
     try {
       const result = await pushDraftBranch(
@@ -1021,5 +1022,25 @@ describe('held batch: save before 16:00, push at the delivery', () => {
       assert.deepEqual(commits[0].files.map((f) => f.path).sort(), ['a.njk', 'b.njk']);
       assert.equal(staging.rows.size, 0);
     } finally { reset(); }
+  });
+});
+
+describe('openPrForBranch: callers arriving together open ONE pull request', () => {
+  const batch = { id: 9, action_type: 'cookie-policy', branch_name: 'action-center/batch-1-2026-12-01', content: {} };
+  test('three simultaneous calls for the same branch open one PR and the other two reuse it (zunkireelabs-web #164/#165/#166)', async () => {
+    const open = []; let opens = 0;
+    defaults.listOpenPullRequestsForBranch = async () => { await new Promise((r) => setTimeout(r, 15)); return [...open]; };
+    defaults.openPullRequest = async () => { opens++; await new Promise((r) => setTimeout(r, 15)); const pr = { number: 164, html_url: 'u164', base: { ref: 'main' } }; open.push(pr); return { number: 164, url: 'u164' }; };
+    const rs = await Promise.all([1, 2, 3].map(() => openPrForBranch(site, batch, batch.branch_name)));
+    assert.equal(opens, 1);
+    assert.deepEqual(rs.map((r) => r.prNumber), [164, 164, 164]);
+    assert.equal(rs.filter((r) => r.reused).length, 2);
+  });
+  test('a different branch is not made to wait for another one', async () => {
+    let opens = 0;
+    defaults.listOpenPullRequestsForBranch = async () => [];
+    defaults.openPullRequest = async () => ({ number: ++opens, url: 'u' });
+    await Promise.all([openPrForBranch(site, batch, 'action-center/batch-1-a'), openPrForBranch(site, batch, 'action-center/batch-1-b')]);
+    assert.equal(opens, 2);
   });
 });

@@ -117,3 +117,12 @@ test('flag and description helpers', () => {
   assert.equal(isDesignGateFailClosed({ DESIGN_GATE_FAIL_CLOSED: 'true' }), true);
   assert.match(describeBlocks({ blocks: [{ field: 'a', reason: 'r', detail: 'd' }] }), /a: r \(d\)/);
 });
+
+test('a landing page cloned from a real sibling is not blocked by a profile with no section spacing (MOBILISE), and still renders for the render gate', () => {
+  const profile = { typography: { body: 'b', heading: { item: 'h' } }, layout: { container: 'container' }, spacing: { section: null }, components: {} };
+  const own = assessDesignCompleteness(profile, { actionType: 'landing-page' });
+  assert.equal(own.ok, false, 'a projected landing page still needs section spacing');
+  const cloned = assessDesignCompleteness(profile, { actionType: 'landing-page', clonedFromSibling: true });
+  assert.equal(cloned.ok, true);
+  assert.ok(cloned.artifacts.length > 0, 'the render comparison still runs');
+});

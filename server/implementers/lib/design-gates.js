@@ -1,5 +1,6 @@
 import { resolvePageRole, layoutRoleFromContract } from './page-role.js';
 import { getDesignProfile } from './design-drift.js';
+import { gateModeFor } from '../../lib/site-policy.js';
 import { assessDesignCompleteness, designGateMode, describeBlocks } from '../../design-agent/lib/design-completeness.js';
 import {
   pickReferencePage, renderableBody, checkNewPageRender, renderGateVerdict, isRenderGateEnabled,
@@ -21,6 +22,11 @@ import { pageFamilyOf } from '../../design-agent/lib/design-knowledge.js';
 // WOULD have been held, and ships. 'enforce' holds. Every decision is recorded
 // in both modes, so the log-only week produces the table that says whether
 // enforcing would take a site's output to zero.
+
+import { isTemplateDrivenTarget } from './url-file-map.js';
+
+// A page made from the site's own templates or a copy of a real page (Eleventy sites): see design-completeness.js.
+export const isClonedPage = isTemplateDrivenTarget;
 
 const frontMatterValue = (body, key) => {
   const m = String(body || '').match(new RegExp(`^${key}:\\s*["']?([^"'\\n]+)["']?\\s*$`, 'm'));
@@ -57,7 +63,7 @@ async function announce(d, site, held) {
 }
 
 export async function runDesignGates(site, draft, resolved, deps = {}) {
-  const mode = designGateMode();
+  const mode = gateModeFor(site, 'designGate', designGateMode());
   if (mode === 'off') return { ok: true, skipped: 'off' };
   const d = { ...DEFAULT_DEPS, ...deps };
   const enforce = mode === 'enforce';
@@ -77,6 +83,7 @@ export async function runDesignGates(site, draft, resolved, deps = {}) {
   // --- 1. completeness
   const assessment = assessDesignCompleteness(profile, {
     actionType, pageRole: role.role, inlineProse: site?.url_file_map?.siteRoot?.inlineProse || null,
+    clonedFromSibling: isClonedPage(site, actionType),
   });
   await d.record(site.id, {
     draftId: draft.id ?? null, actionType, gate: 'completeness', mode, blocked: !assessment.ok,

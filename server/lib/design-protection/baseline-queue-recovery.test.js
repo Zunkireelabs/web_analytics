@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { baselineUsability, BASELINE_OVERDUE_HOURS } from './store.js';
 import { protectVisibleChange, describeProtection } from './protect.js';
-import { runProtectionBaselineQueue } from '../../design-agent/protection/capture-baseline.js';
+import { runProtectionBaselineQueue, captureTemplateBaseline, captureWithRetry } from '../../design-agent/protection/capture-baseline.js';
 import { reportQueue, runNow } from '../../scripts/capture-requested-baselines.js';
 
 const NOW = new Date('2026-12-05T12:00:00Z');
@@ -55,4 +55,21 @@ test('the queue never leaves a request stuck on a failing capture: it becomes fa
   const out = await runProtectionBaselineQueue({ limit: 5, deps: { store, loadSite: async (id) => ({ id, website_domain: 'example.test' }), originOf: () => 'https://example.test', capture: async () => { if (n++ === 0) throw new Error('browser crashed'); return { status: 'ready', tokens: { desktop: {} }, sampleUrls: ['x'] }; } } });
   assert.deepEqual(saved.map((s) => s.slice(0, 3)), [[1, 'page:/a', 'failed'], [2, 'page:/b', 'ready']]); assert.match(saved[0][3], /browser crashed/);
   assert.deepEqual(out.map((o) => o.status), ['failed', 'ready']);
+});
+
+// A capture where EVERY page failed to load used to be final: it returned `failed` without the skipped list, so the one retry (taken only for skipped pages) never ran.
+const dead = () => ({ newContext: async () => ({ newPage: async () => ({ goto: async () => { throw new Error('net::ERR_TIMED_OUT'); } }), close: async () => {} }), close: async () => {} });
+test('a capture whose every page failed to load reports what it skipped, so it is retried once and a good second capture wins', async () => {
+  const first = await captureTemplateBaseline({ urls: ['https://a.test/x'], viewports: [{ name: 'desktop', width: 1280, height: 800 }], launchBrowserFn: async () => dead() });
+  assert.equal(first.status, 'failed'); assert.equal(first.skipped.length, 1); assert.match(first.skipped[0].stage, /^navigation@/);
+  const good = { status: 'ready', skipped: null, tokens: {} }; const calls = [];
+  const seq = [first, good];
+  const r = await captureWithRetry({}, { capture: async () => { calls.push(1); return seq.shift(); }, sleep: async () => {} });
+  assert.equal(r, good); assert.equal(calls.length, 2);
+  const still = await captureWithRetry({}, { capture: async () => first, sleep: async () => {} });
+  assert.equal(still.status, 'failed', 'a second failure is stored as failed, never hidden');
+});
+test('a template with no pages or no browser is not retried (nothing to gain)', async () => {
+  let n = 0; const r = await captureWithRetry({}, { capture: async () => { n++; return { status: 'failed', error: 'the template has no live pages to measure' }; }, sleep: async () => {} });
+  assert.equal(r.status, 'failed'); assert.equal(n, 1);
 });

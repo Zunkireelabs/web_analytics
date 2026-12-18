@@ -9,6 +9,7 @@ import { classifyChange, touchesSharedFiles } from './classify-change.js';
 import { templateKeyFor, referencePagesFor, ownPageTemplate, pickSitePattern } from './template.js';
 import { baselineUsability } from './store.js';
 import { decideProtection } from './decide.js';
+import { gateModeFor } from '../site-policy.js';
 import { repairLoop, mergeHeadingContext, diagnoseDeviations } from './repair.js';
 import { designProtectionMode, designRepairAttempts } from './mode.js';
 
@@ -30,7 +31,7 @@ export const describeProtection = (r) => {
  *   deps = { store, renderCheck, checkUnrelated, quarantine, loadProfile }  (all injectable; defaults are the real ones)
  * @returns {Promise<{ok:boolean, mode, verdict, blocked:boolean, wouldBlock:boolean, pending:boolean, reason:string|null, error:string|null, html:string, repaired:boolean, reasons:object[], evidence:object}>}
  */
-export async function protectVisibleChange({ site, change, mode = designProtectionMode(), deps = {} } = {}) {
+export async function protectVisibleChange({ site, change, mode = gateModeFor(site, 'designProtection', designProtectionMode()), deps = {} } = {}) {
   const store = deps.store || await import('./store.js');
   const cls = classifyChange({ generatorId: change.generatorId || change.actionType, files: change.files || null, titleIsHeadline: change.titleIsHeadline });
   const out = (decision, extra = {}) => ({

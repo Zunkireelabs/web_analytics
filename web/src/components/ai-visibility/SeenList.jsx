@@ -1,5 +1,6 @@
 import { STATUS } from '../../lib/palette.js';
 import Badge from '../Badge.jsx';
+import { checkAge } from '../../lib/ai-visibility-view.js';
 import ListCard, { ROW } from './ListCard.jsx';
 import { engineLabel } from './engines.js';
 
@@ -19,7 +20,7 @@ export default function SeenList({ rows, total, loading }) {
               <div className="h-1.5 w-24 rounded-full bg-muted overflow-hidden">
                 <div className="h-full rounded-full" style={{ width: `${(p.hits / p.checks) * 100}%`, background: STATUS.good.color }} />
               </div>
-              <span className="text-xs text-faint tnum">seen in {p.hits} of {p.checks} check{p.checks === 1 ? '' : 's'}</span>
+              <span className="text-xs text-faint tnum">seen in {p.hits} of {p.checks} check{p.checks === 1 ? '' : 's'}{p.checkedAt ? `, last ${checkAge(p.checkedAt)}` : ''}</span>
             </div>
           </div>
           <div className="text-right shrink-0">

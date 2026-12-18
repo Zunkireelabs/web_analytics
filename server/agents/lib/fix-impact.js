@@ -1,5 +1,6 @@
 import {
-  getDueImpactMeasurements, recordImpactOutcome, getPageSearchTotals, getSiteSearchTotals, IMPACT_WINDOW_DAYS,
+  getDueImpactMeasurements, recordImpactOutcome, getPageSearchTotals, getSiteSearchTotals, getOverlappingDraftIds, getControlSearchTotals,
+  IMPACT_WINDOW_DAYS,
 } from '../../store/fix-impact.js';
 import { recordOutcome } from './generator-learning.js';
 import { getDeploymentById, deploymentGraceElapsed } from '../../store/deployments.js';
@@ -271,20 +272,31 @@ export async function measureOne(row) {
     });
   }
 
-  // The control: the whole site over the same two windows. A failed or empty read is just "no control", which the
-  // classifier treats as inconclusive rather than guessing.
-  const [siteBefore, siteAfter] = await Promise.all([
-    getSiteSearchTotals(row.site_id, windows.before.start, windows.before.end).catch(() => null),
-    getSiteSearchTotals(row.site_id, windows.after.start, windows.after.end).catch(() => null),
-  ]);
+  // Not caught: if overlap cannot be checked, the row stays pending for the next sweep rather than being attributed blind.
+  const overlapping = await getOverlappingDraftIds(row.site_id, row.page_url, row.draft_id, windows.before.start, windows.after.end);
+
+  // The control: the site's other, unchanged pages over the same two windows; the whole-site series when there is no
+  // page-level data for them. A failed or empty read is just "no control", which the classifier treats as inconclusive.
+  let control = await getControlSearchTotals(row.site_id, row.page_url, windows).catch(() => null);
+  const controlBasis = control ? 'unchanged-pages' : 'whole-site';
+  if (!control) {
+    const [siteBefore, siteAfter] = await Promise.all([
+      getSiteSearchTotals(row.site_id, windows.before.start, windows.before.end).catch(() => null),
+      getSiteSearchTotals(row.site_id, windows.after.start, windows.after.end).catch(() => null),
+    ]);
+    control = siteBefore && siteAfter ? { before: siteBefore, after: siteAfter } : null;
+  }
   const baseDelta = computeDelta(before, after);
-  const assessment = classifyImpactEvidence(baseDelta, before, siteBefore && siteAfter ? { before: siteBefore, after: siteAfter } : null);
+  const overlapped = overlapping.length > 0;
+  let assessment = classifyImpactEvidence(baseDelta, before, control);
+  if (overlapped) assessment = { ...assessment, verdict: 'impact-inconclusive', reason: 'overlapping-changes' };
   // Kept inside the existing delta jsonb, so the evidence behind every label is stored with the measurement itself and
   // no schema change is needed. Rows measured before this carry no `verdict` and are read as legacy.
-  const control = siteBefore && siteAfter ? { before: siteBefore, after: siteAfter } : null;
   const delta = {
-    ...baseDelta, verdict: assessment.verdict, verdictReason: assessment.reason, evidence: assessment.evidence,
-    ctrVerdict: classifyCtrEvidence(before, after, control),
+    ...baseDelta, verdict: assessment.verdict, verdictReason: assessment.reason,
+    evidence: { ...assessment.evidence, controlBasis: control ? controlBasis : null },
+    ctrVerdict: overlapped ? { verdict: 'ctr-inconclusive', reason: 'overlapping-changes' } : classifyCtrEvidence(before, after, control),
+    ...(overlapped ? { overlap: { draftIds: overlapping } } : {}),
   };
   const updated = await recordImpactOutcome(row.id, { status: 'measured', beforeWindow: before, afterWindow: after, delta });
 
@@ -342,7 +354,9 @@ export async function measureOne(row) {
   // Never allowed to fail the measurement: the impact row is the valuable
   // record here, and a suppression that could not be written is recoverable
   // on the next measurement, while a lost measurement is not.
-  if (isMaterialRegression(delta, before)) {
+  // Not counted against the generator when other changes shared the windows, or when the unchanged pages fell with it.
+  const attributable = !overlapped && assessment.reason !== 'moved-with-site';
+  if (attributable && isMaterialRegression(delta, before)) {
     await suppressFix(row.site_id, {
       scope: 'page', scopeKey: row.page_url, generatorId: row.generator_id,
       reason: 'measured-regression',
@@ -365,10 +379,36 @@ export async function measureOne(row) {
   //
   // outcome_ref is the forward link migration 166's own comment promised and
   // nothing ever wrote.
-  await recordDecisionOutcome(row, isMaterialRegression(delta, before))
-    .catch((err) => console.warn(`[fix-impact] could not record a decision outcome for draft ${row.draft_id}: ${err.message}`));
+  // An overlapped measurement says nothing about this one decision, in either direction.
+  if (!overlapped) {
+    await recordDecisionOutcome(row, attributable && isMaterialRegression(delta, before))
+      .catch((err) => console.warn(`[fix-impact] could not record a decision outcome for draft ${row.draft_id}: ${err.message}`));
+  }
+
+  if (assessment.verdict === 'impact-negative' && process.env.FIX_REGRESSION_REVERT_QUEUE === 'true') {
+    await queueRevertForReview(row, assessment.evidence)
+      .catch((err) => console.error(`[fix-impact] could not queue a revert for review for draft ${row.draft_id}: ${err.message}`));
+  }
 
   return updated;
+}
+
+// A confirmed (supported, non-overlapped) regression asks a person to look at reverting it. This only raises a
+// notification linking to the draft, where the Rollback button opens the revert PR: nothing is pushed or merged here.
+async function queueRevertForReview(row, evidence) {
+  const [{ getDraft }, { saveNotification }] = await Promise.all([
+    import('../../store/drafts.js'), import('../../store/notifications.js'),
+  ]);
+  const draft = await getDraft(row.site_id, row.draft_id);
+  if (!draft?.rollback_snapshot || draft.rolled_back_at) return;
+  await saveNotification(row.site_id, {
+    type: 'revert-review', severity: 'warning',
+    title: 'A published change lost clicks: review a revert',
+    body: `Draft #${row.draft_id} (${row.generator_id}) on ${row.page_url} lost clicks over the ${IMPACT_WINDOW_DAYS} days after it was merged `
+      + `(${evidence.pageChangePct}% on the page, ${evidence.siteChangePct}% on the comparison pages), with no other tracked change to the page. `
+      + 'Open the draft and use Rollback if you want a revert pull request. Nothing has been changed.',
+    findingIds: draft.finding_id ? [draft.finding_id] : [],
+  });
 }
 
 // Imported lazily and wrapped: a decision is an optional annotation on a

@@ -61,5 +61,30 @@ export function evaluateAlerts({ now = new Date(), timezone = 'Asia/Kathmandu', 
   return out;
 }
 
+/**
+ * Alerts for fixes whose re-check found a problem. Pure. `rows` are fix_verifications rows { id, site_id, outcome, attempts, page_url, checked_at, replanned }.
+ *   still-present   the change shipped and the live page still shows the problem
+ *   unreachable     the page could not be reached after every allowed attempt (a silent final state until now)
+ *   unverifiable    nothing checkable was recorded (alerted only when `includeUnverifiable`, which stays off until Phase 1's re-plan has settled:
+ *                   the re-planned rows will flip to verified on their own and would only be noise; the few genuine "not live" ones are the point)
+ * A row the Phase 1 re-plan touched (`replanned`) is never alerted. Only recent results (7 days). Once a day per row, like every alert here (the key
+ * is stamped per day by the caller). Severity is WARNING (logged, not emailed) unless `enforce`, so a new rule runs log-only first.
+ */
+export function evaluateVerificationAlerts({ rows = [], sites = [], now = new Date(), enforce = false, includeUnverifiable = false, maxUnreachableAttempts = 5 } = {}) {
+  const name = (id) => sites.find((s) => s.id === id)?.name || `site ${id}`;
+  const severity = enforce ? SEVERITY.HIGH : SEVERITY.WARNING;
+  const nowMs = new Date(now).getTime();
+  const out = [];
+  for (const r of rows) {
+    if (r.replanned) continue;
+    if (r.checked_at && nowMs - new Date(r.checked_at).getTime() > 7 * 86_400_000) continue;
+    const base = { severity, siteId: r.site_id };
+    if (r.outcome === 'still-present') out.push({ ...base, key: `verification-still-present:${r.site_id}:${r.id}`, message: `${name(r.site_id)}: a shipped fix is not showing on ${r.page_url} — the re-check still finds the problem.` });
+    else if (r.outcome === 'unreachable' && (r.attempts || 0) >= maxUnreachableAttempts) out.push({ ...base, key: `verification-unreachable:${r.site_id}:${r.id}`, message: `${name(r.site_id)}: ${r.page_url} could not be reached after ${r.attempts} re-checks, so the fix is unconfirmed.` });
+    else if (r.outcome === 'unverifiable' && includeUnverifiable) out.push({ ...base, key: `verification-unverifiable:${r.site_id}:${r.id}`, message: `${name(r.site_id)}: the fix for ${r.page_url} has nothing checkable, so it cannot be confirmed.` });
+  }
+  return out;
+}
+
 /** Pure. Alerts not yet stated today (`alreadySent` is the set of keys already sent for this day). */
 export const newAlerts = (alerts, alreadySent = new Set()) => alerts.filter((a) => !alreadySent.has(a.key));

@@ -1,3 +1,4 @@
+import { publicFetch } from '../../lib/public-fetch.js';
 import { scopeOf } from '../../agents/lib/site-scope.js';
 import { createHash } from 'crypto';
 import { ownPageGuidance } from '../../generators/lib/design-aware-composer.js';
@@ -79,7 +80,7 @@ const FETCH_TIMEOUT_MS = Number(process.env.DESIGN_DRIFT_FETCH_TIMEOUT_MS || 100
 // so re-fetching per key costs five round trips for one answer.
 export async function fetchText(url) {
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    const res = await publicFetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
     if (!res.ok) return null;
     return await res.text();
   } catch {

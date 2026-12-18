@@ -121,9 +121,31 @@ async function generatePromptCandidates({ companyName, homepageTitle, homepageDe
 // next to in real prose (a period, slash, comma, parenthesis), so this
 // doesn't just harden the short-name case, it stays correct for the normal
 // case too.
+// shortcut: only Latin letters and digits count as "part of a word", so accented names match whole but a Devanagari name still
+// matches inside a longer word (needed for attached postpositions like -ले); upgrade with script-aware stemming if that misfires.
 function includesWholeMatch(text, needle) {
   const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i').test(text);
+  return new RegExp(`(?<![\\p{Script=Latin}\\p{N}])${escaped}(?![\\p{Script=Latin}\\p{N}])`, 'iu').test(text);
+}
+
+const LEGAL_SUFFIX = /[\s,]+(?:\(?p(?:vt|rivate)?\.?\)?|ltd|limited|inc|llc|llp|plc|corp|corporation|gmbh|pty)\.?$/i;
+
+// The forms of the company's name that count as naming it: the name itself, the name without its legal suffix, and a shorter
+// leading part ONLY when that part is exactly the site's own domain label ("Admizz Education Pvt Ltd" on admizz.com -> "Admizz").
+export function brandAliases(companyName, domain) {
+  const name = String(companyName || '').trim();
+  if (!name) return [];
+  let core = name;
+  for (let prev; prev !== core;) { prev = core; core = core.replace(LEGAL_SUFFIX, '').trim(); }
+  const aliases = new Set([name]);
+  if (core.length >= 4) aliases.add(core);
+  const label = String(domain || '').toLowerCase().replace(/^(?:https?:\/\/)?(?:www\.)?/, '').split('.')[0].replace(/-/g, '');
+  const words = core.split(/\s+/);
+  for (let i = 1; i < words.length; i++) {
+    const lead = words.slice(0, i).join(' ');
+    if (label.length >= 5 && lead.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '') === label) aliases.add(lead);
+  }
+  return [...aliases];
 }
 
 // Deterministic ground truth for "was this company mentioned" — a real
@@ -132,7 +154,7 @@ function includesWholeMatch(text, needle) {
 // call's own self-report of a checkable fact.
 export function detectMention(rawResponse, companyName, domain) {
   const text = rawResponse.toLowerCase();
-  if (companyName && includesWholeMatch(text, companyName.toLowerCase())) return true;
+  if (brandAliases(companyName, domain).some((alias) => includesWholeMatch(text, alias.toLowerCase()))) return true;
   if (domain && includesWholeMatch(text, domain.toLowerCase())) return true;
   return false;
 }
@@ -270,7 +292,8 @@ export async function run({ siteId, start, end }) {
   // (upsertTrackedPrompt), so re-running doesn't duplicate prompts already
   // tracked; only genuinely new ones (site content/queries changed) get added.
   const homepage = topPageUrls[0] ? await analyzePageUrl(topPageUrls[0]).catch(() => ({ ok: false })) : { ok: false };
-  const businessCtx = await (await import('../lib/tenant-context.js')).loadBusinessContext(siteId, { agent: 'aeo' }).catch(() => null);
+  const tenant = await import('../lib/tenant-context.js'); // the handler is attached in the same expression: an await between the call and .catch() leaves a fast rejection unhandled
+  const businessCtx = await tenant.loadBusinessContext(siteId, { agent: 'aeo' }).catch(tenant.degradedContext('ai-recommendation'));
   const candidates = await generatePromptCandidates({
     businessDescription: businessCtx?.canonical ? businessCtx.description : '',
     companyName: site.name,

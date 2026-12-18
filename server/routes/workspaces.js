@@ -8,6 +8,7 @@ import { createInvitation } from '../store/user-invitations.js';
 import { sendInvitationEmail } from '../report/email.js';
 import { recordAuditEvent } from '../store/admin/audit-log.js';
 import { createApiToken, listApiTokensForWorkspace, revokeApiTokenInWorkspace } from '../store/api-tokens.js';
+import { healthExtras } from '../store/ingest-runs.js';
 import { gscDailyDataAsOf } from '../store/data-freshness.js';
 import { getRecentAgentRunFailureCounts } from '../store/admin/system-health.js';
 import { PERMISSION_LEVELS, DEFAULT_PERMISSION_LEVEL } from '../../mcp-server/permissions.js';
@@ -229,18 +230,19 @@ router.get('/workspaces/:id/overview', requireAuth, requireWorkspaceRole('member
   try {
     const [workspace, sites] = await Promise.all([getWorkspaceById(req.workspaceId), listWorkspaceSites(req.workspaceId)]);
     const siteIds = sites.map((s) => s.id);
-    const [goals, failures, activity, freshness] = await Promise.all([
+    const [goals, failures, activity, freshness, extras] = await Promise.all([
       listGoalsForSites(siteIds),
       getRecentAgentRunFailureCounts(24),
       listWorkspaceActivity(req.workspaceId, siteIds),
-      Promise.all(sites.map((s) => gscDailyDataAsOf(s.id).catch(() => ({ as_of: null })))),
+      Promise.all(sites.map((s) => gscDailyDataAsOf(s.id).catch((e) => { console.warn(`[freshness] site ${s.id}: ${e.message}`); return { as_of: null, error: true }; }))),
+      Promise.all(sites.map((s) => healthExtras(s.id))),
     ]);
     const failuresBySite = {};
     for (const f of failures) if (siteIds.includes(f.site_id)) failuresBySite[f.site_id] = (failuresBySite[f.site_id] || 0) + f.failure_count;
 
     const projects = sites.map((s, i) => ({
       id: s.id, name: s.name, domain: s.website_domain, goal: goals[s.id] || null,
-      health: summarizeProjectHealth({ site: s, dataAsOf: freshness[i]?.as_of, agentFailures24h: failuresBySite[s.id] || 0 }),
+      health: summarizeProjectHealth({ site: s, dataAsOf: freshness[i]?.as_of, agentFailures24h: failuresBySite[s.id] || 0, dataError: Boolean(freshness[i]?.error || extras[i]?.error), ga4AsOf: extras[i]?.ga4AsOf, gapDays: extras[i]?.gapDays || 0 }),
     }));
     res.json({
       workspace, yourRole: req.workspaceRole, projects,

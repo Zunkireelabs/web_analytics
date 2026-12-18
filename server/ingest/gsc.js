@@ -83,6 +83,23 @@ const GSC_TOP_N_ROW_LIMIT = Number(process.env.GSC_TOP_N_ROW_LIMIT) || 1000;
 // page/query signal.
 const GSC_QUERY_PAGE_ROW_LIMIT = Number(process.env.GSC_QUERY_PAGE_ROW_LIMIT) || 5000;
 
+// Search Console serves at most 25,000 rows per request; more come back only by asking again with a larger `startRow`. Asks for pages of
+// up to GSC_PAGE_SIZE rows until `rowLimit` rows are collected or a page comes back short. `truncated` is true when the cap was reached
+// with the last page still full: there are probably more rows than were kept. Every call needs a hard ceiling so a bad response cannot loop.
+export const GSC_PAGE_SIZE = 25000;
+export async function fetchAllRows(sc, requestBody, rowLimit, { pageSize = GSC_PAGE_SIZE, maxPages = 40 } = {}) {
+  const { siteUrl, ...body } = requestBody;
+  const rows = [];
+  for (let page = 0; page < maxPages && rows.length < rowLimit; page++) {
+    const want = Math.min(pageSize, rowLimit - rows.length);
+    const res = await sc.searchanalytics.query({ siteUrl, requestBody: { ...body, rowLimit: want, startRow: rows.length } });
+    const got = res.data.rows || [];
+    rows.push(...got);
+    if (got.length < want) return { rows, truncated: false };
+  }
+  return { rows, truncated: rows.length >= rowLimit };
+}
+
 // Fetch GSC Search Analytics for a single date, using `site`'s own Google
 // credentials if it has a dedicated file (secrets/clients/<site.id>/), else
 // the shared app-wide credentials.
@@ -93,23 +110,19 @@ export async function fetchGscForDate(site, date) {
   const sc = await getSearchConsole(site);
   const dimensionFilterGroups = pageFilterGroups(ownDomains(site), site);
 
-  const queryApi = async (dimensions, rowLimit) => {
-    const res = await sc.searchanalytics.query({
-      siteUrl: gscProperty,
-      requestBody: {
-        startDate: date,
-        endDate: date,
-        dimensions,
-        rowLimit,
-        dataState: 'final',
-        ...(dimensionFilterGroups ? { dimensionFilterGroups } : {}),
-      },
-    });
-    return res.data.rows || [];
+  // Which request kinds hit their row cap on this day (the API gave back exactly as many rows as were asked for, so more probably exist).
+  const truncated = [];
+  const queryApi = async (dimensions, rowLimit, name = dimensions.join('+') || 'totals') => {
+    const { rows, truncated: cut } = await fetchAllRows(sc, {
+      siteUrl: gscProperty, startDate: date, endDate: date, dimensions, dataState: 'final',
+      ...(dimensionFilterGroups ? { dimensionFilterGroups } : {}),
+    }, rowLimit);
+    if (cut) truncated.push(name);
+    return rows;
   };
 
   // Totals: no dimensions → at most one aggregate row.
-  const totalRows = await queryApi([], 1);
+  const totalRows = await queryApi([], 1, 'totals');
   const t = totalRows[0];
   const totals = t
     ? { clicks: t.clicks ?? 0, impressions: t.impressions ?? 0, ctr: t.ctr ?? 0, position: t.position ?? 0 }
@@ -184,7 +197,13 @@ export async function fetchGscForDate(site, date) {
     }
   }
 
-  return { date, totals, queries, pages, devices, countries, queryPages };
+  // 'empty' = the API answered with no totals row and no rows at all: "nothing came back", which is not the same as a measured zero.
+  const empty = !t && !queries.length && !pages.length && !queryPageRows.length;
+  const rowCount = queries.length + pages.length + devices.length + countries.length + queryPages.length;
+  // 'totals' is limited to one row by design (a single aggregate), so it can never signal truncation.
+  const cut = truncated.filter((n) => n !== 'totals');
+  const status = empty ? 'empty' : cut.length ? 'truncated' : 'ok';
+  return { date, totals, queries, pages, devices, countries, queryPages, meta: { status, empty, truncated: cut, rowCount, rowLimit: GSC_QUERY_PAGE_ROW_LIMIT } };
 }
 
 // The numbers Search Console's own screen shows: every page and subdomain of the property (NO own-domain filter, unlike

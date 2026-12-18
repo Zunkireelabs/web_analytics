@@ -2,6 +2,8 @@ import { analyzePageUrl, requireGroundedContent } from '../agents/lib/page-conte
 import { callLLMForJson } from '../llm.js';
 import { withDesignCorrections } from './lib/design-corrections.js';
 import { llmFailure } from './lib/llm-error.js';
+import { groundingTextOf } from './lib/claim-grounding-guard.js';
+import { untrustedPageText } from './lib/untrusted-text.js';
 
 export const meta = {
   id: 'qa-content',
@@ -26,7 +28,7 @@ export async function generate({ siteId, params }) {
   if (!fetched.ok) throw Object.assign(new Error(`Could not fetch page: ${fetched.error}`), { status: 400 });
   requireGroundedContent(fetched.analysis, { generatorId: meta.id });
 
-  const user = withDesignCorrections(`Query: ${query || ''}\nPage title: ${fetched.analysis.title}\nPage text: ${fetched.analysis.bodyText.slice(0, 3000)}`, params);
+  const user = withDesignCorrections(`Query: ${query || ''}\nPage title: ${fetched.analysis.title}\nPage text: ${untrustedPageText(fetched.analysis.bodyText.slice(0, 3000))}`, params);
   let items;
   try {
     items = await callLLMForJson(SYSTEM, user, { task: 'content', maxTokens: 1000, generatorId: meta.id, siteId, pageUrl: page });
@@ -57,6 +59,7 @@ export async function generate({ siteId, params }) {
     })),
   };
 
-  const content = { page, query: query || null, items, schemaJsonLd };
+  const { title, metaDescription, bodyText } = fetched.analysis;
+  const content = { page, query: query || null, items, schemaJsonLd, groundingContext: groundingTextOf(query, title, metaDescription, bodyText) };
   return { content, summary: `${items.length} Q&A item(s) for ${page}` };
 }
