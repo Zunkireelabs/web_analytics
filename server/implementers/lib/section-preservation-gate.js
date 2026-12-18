@@ -199,10 +199,11 @@ export async function validateSectionPreservation(site, draft, files, { fetchFil
       // Title and paragraphs are compared with what the file is NOW on today's batch branch, so an earlier draft's own title change is not blamed on this one.
       current = (batchRef && await fetchFile(site, file.path, batchRef)) || existing;
     } catch (err) {
+      console.warn(`[section-preservation-gate] ${file.path} could not be read:`, err?.message || err); // operator log only; the customer-facing text carries no raw error
       return {
         ok: false,
         reason: 'base-unreadable',
-        error: `${file.path} could not be read to check that nothing is being removed from it, so this change could not be pushed to GitHub right now — it will be tried again. (${String(err?.message || err).slice(0, 200)})`,
+        error: `${file.path} could not be read to check that nothing is being removed from it, so this change could not be pushed to GitHub right now — it will be tried again.`,
         path: file.path,
       };
     }

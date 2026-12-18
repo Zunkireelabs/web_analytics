@@ -1,4 +1,5 @@
 import { query } from '../db.js';
+import { operatorDetail } from '../lib/errors.js';
 import { isNotificationSuppressed } from '../lib/notification-suppression.js';
 
 // The record of every report/alert email (migration 286). It exists for two reasons:
@@ -56,7 +57,7 @@ export async function trackedSend({ siteId, kind, key, payload = null, send, run
     const when = nextRetryAt(attempts);
     await run(
       `UPDATE email_deliveries SET status = $2, attempts = $3, next_retry_at = $4, last_error = $5, updated_at = now() WHERE id = $1`,
-      [existing.id, when ? 'failed' : 'abandoned', attempts, when, String(err?.message || err).slice(0, 500)]
+      [existing.id, when ? 'failed' : 'abandoned', attempts, when, operatorDetail(err, 500)]
     ).catch(() => {});
     throw err;
   }

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { operatorDetail } from '../../lib/errors.js';
 import { VERIFICATION_METHOD, verificationMethodFor } from '../../store/fix-verifications.js';
 import { newPostUrlFor } from '../../implementers/lib/url-file-map.js';
 import { siteOriginFor } from './site-domain.js';
@@ -33,7 +34,7 @@ export async function liveProbe(url, expected, { fetchImpl = fetch, timeoutMs = 
     const check = checkContentAgainstExpectation(VERIFICATION_METHOD.PAGE_CONTENT, expected, await res.text(), url);
     return check.present ? { ok: true } : { ok: false, reason: 'page is live but does not contain the post title' };
   } catch (err) {
-    return { ok: false, reason: `page could not be fetched: ${err.message}` };
+    return { ok: false, reason: `page could not be fetched: ${operatorDetail(err)}` };
   }
 }
 

@@ -61,3 +61,10 @@ test('a transaction client that met a read-only backend is destroyed on release,
   const { pool: p2, log: l2 } = fakePool(['ok']);
   const c2 = await p2.connect(); await c2.query('SELECT 1'); c2.release(); assert.equal(l2.destroyed, 0);
 });
+
+test('a stand-in pool without connect() is left alone (tests that fake pg must still be able to import db.js)', () => {
+  const fake = { query: async () => ({ rows: [] }) };
+  const before = fake.query;
+  assert.doesNotThrow(() => recoverFromReadOnly(fake));
+  assert.equal(fake.query, before);
+});

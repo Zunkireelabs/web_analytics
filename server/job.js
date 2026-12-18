@@ -2501,7 +2501,7 @@ export async function runNightlyIssueRecheckForAllSites({ deadlineAt = null, sit
       results.push(r);
     } else if (!run.timedOut) {
       console.error(`[nightly-recheck] site ${site.id} failed:`, run.error?.message);
-      results.push({ siteId: site.id, failed: true, error: String(run.error?.message || run.error).slice(0, 200) });
+      results.push({ siteId: site.id, failed: true, error: operatorDetail(run.error, 200) });
     }
   }
   const overdue = results.filter((r) => r.timedOut);

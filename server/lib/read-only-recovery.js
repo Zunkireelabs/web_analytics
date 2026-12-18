@@ -9,6 +9,8 @@ const isReadOnly = (err) => err?.code === READ_ONLY_SQLSTATE;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function recoverFromReadOnly(pool, { retries = 2, backoffMs = 250, log = (m) => console.error(m) } = {}) {
+  // A stand-in pool (tests that fake `pg`) may have no connect(): nothing to recover there, and importing db.js must not crash.
+  if (typeof pool?.connect !== 'function' || typeof pool?.query !== 'function') return pool;
   const connect = pool.connect.bind(pool);
   const query = pool.query.bind(pool);
 
