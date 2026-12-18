@@ -23,10 +23,10 @@ import { pageFamilyOf } from '../../design-agent/lib/design-knowledge.js';
 // in both modes, so the log-only week produces the table that says whether
 // enforcing would take a site's output to zero.
 
-import { resolveNewContentTargetConfig } from './url-file-map.js';
+import { isTemplateDrivenTarget } from './url-file-map.js';
 
-// A page made by copying a real sibling page of the site (a converted static site's landing pages): see design-completeness.js.
-export const isClonedPage = (site, actionType) => actionType === 'landing-page' && resolveNewContentTargetConfig(site, actionType).mode === 'clone-sibling';
+// A page made from the site's own templates or a copy of a real page (Eleventy sites): see design-completeness.js.
+export const isClonedPage = isTemplateDrivenTarget;
 
 const frontMatterValue = (body, key) => {
   const m = String(body || '').match(new RegExp(`^${key}:\\s*["']?([^"'\\n]+)["']?\\s*$`, 'm'));

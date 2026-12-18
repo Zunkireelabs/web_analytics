@@ -210,11 +210,12 @@ export const designCompletenessCheck = {
   appliesTo: (ctx) => Boolean(ctx.site && ctx.actionType),
   async run(ctx) {
     const { assessDesignCompleteness, isDesignGateFailClosed, describeBlocks } = await import('../../design-agent/lib/design-completeness.js');
+    const { isTemplateDrivenTarget } = await import('../../implementers/lib/url-file-map.js');
     if (!isDesignGateFailClosed()) return null;
     const a = assessDesignCompleteness(ctx.site?.url_file_map?.siteRoot?.designProfile || null, {
       actionType: ctx.actionType, pageRole: ctx.pageRole || null,
       inlineProse: ctx.site?.url_file_map?.siteRoot?.inlineProse || null,
-      clonedFromSibling: ctx.actionType === 'landing-page' && ctx.site?.url_file_map?.newContentTargets?.['landing-page']?.mode === 'clone-sibling',
+      clonedFromSibling: isTemplateDrivenTarget(ctx.site, ctx.actionType),
     });
     return a.ok ? { ok: true } : { ok: false, reason: 'design-incomplete', detail: describeBlocks(a) };
   },

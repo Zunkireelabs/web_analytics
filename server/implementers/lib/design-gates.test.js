@@ -220,3 +220,19 @@ describe('runDesignGates — landing page cloned from a real sibling', () => {
     assert.equal(r.reason, 'design-incomplete');
   });
 });
+
+describe('template-driven (Eleventy) sites', () => {
+  const thin = () => ({ ...goodProfile(), typography: { body: null, heading: {} } });
+  const njkSite = (ext, extra = {}) => ({ id: 9, url_file_map: { siteRoot: { designProfile: thin() }, newContentTargets: { 'blog-outline': { dir: 'src/blog', extension: ext, ...extra } } } });
+  const post = { id: 6, action_type: 'blog-outline' };
+  const body = { body: '---\npermalink: /blog/x/\n---\n<p>hi</p>', contentFormat: 'html' };
+  test('an Eleventy .njk post is not held for a thin captured design: its design is the site template', async () => {
+    setEnv({ DESIGN_GATE_MODE: 'enforce' });
+    assert.equal((await runDesignGates(njkSite('.njk'), post, body, harness().deps)).ok, true);
+  });
+  test('a markdown target with the same thin profile is still held', async () => {
+    setEnv({ DESIGN_GATE_MODE: 'enforce' });
+    const r = await runDesignGates(njkSite('.md'), post, body, harness().deps);
+    assert.equal(r.ok, false); assert.equal(r.reason, 'design-incomplete');
+  });
+});

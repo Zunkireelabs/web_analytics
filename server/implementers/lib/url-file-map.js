@@ -640,6 +640,15 @@ export function resolveNewContentTargetConfig(site, actionType) {
   };
 }
 
+// Is this site's page for `actionType` made FROM the site's own templates and real pages, so its design comes with it? True for a copy of a real
+// page (mode clone-sibling) and for an Eleventy/Nunjucks post (.njk/.html written from the site's own posts, lib/njk-post.js). Such a page has no
+// design to project from a captured profile, so the "does the captured design cover it" gate does not apply to it (design-completeness.js).
+export function isTemplateDrivenTarget(site, actionType) {
+  const cfg = resolveNewContentTargetConfig(site, actionType);
+  if (!cfg.dir) return false;
+  return cfg.mode === 'clone-sibling' || (['.njk', '.html'].includes(String(cfg.extension || '').toLowerCase()) && !cfg.filename);
+}
+
 export function resolveNewContentLayout(site, actionType) {
   const target = site?.url_file_map?.newContentTargets?.[actionType];
   // Explicit per-target config wins, including an explicit null/'' meaning
