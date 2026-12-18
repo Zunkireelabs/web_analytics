@@ -2,6 +2,7 @@
 // and a real Postgres. Only GitHub (github-ops push/PR, github client reads) and the browser-based design/render checks are replaced, and every GitHub write is
 // recorded so each case can say exactly what was (not) sent. Run on the disposable database only:
 //   DATABASE_URL=postgres://postgres:verify@127.0.0.1:55433/verify_audience DB_SSL=off node --experimental-test-module-mocks --test server/routes/audience-publish.db.test.js
+import 'openai'; // load before mock.module() is installed: on Node 20 the mock loader breaks openai's formdata-node import (CI runs Node 20)
 import { test, describe, before, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

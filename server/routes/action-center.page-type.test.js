@@ -12,6 +12,8 @@ const R = (p) => new URL(p, import.meta.url).href;
 // export `ReadableStream` there), and the real generators/registry.js below reaches it through llm.js. No model is called here, so it is stubbed.
 mock.module('openai', { defaultExport: class FakeOpenAI {} });
 const real = async (p) => ({ ...(await import(R(p))) });
+// The site's written content rules are read from its repository (strict). No GitHub token exists in CI, so the read errored there; a missing file means "no rules".
+mock.module(R('../github/client.js'), { namedExports: { ...(await real('../github/client.js')), getFileContent: async () => null, getRepoTree: async () => ({ files: [], truncated: false }) } });
 const calls = [];
 let st;
 

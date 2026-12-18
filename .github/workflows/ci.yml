@@ -74,5 +74,9 @@ jobs:
           GSC_PROPERTY: sc-domain:ci.example.test
           GA4_PROPERTY_ID: '1'
 
+      # The design-validation e2e drives a real headless browser (same install as the Dockerfile).
+      - name: Install Chromium for the browser-driven tests
+        run: node node_modules/playwright/cli.js install --with-deps chromium
+
       # npm test sets its own throwaway DATABASE_URL and refuses any non-local one.
       - run: npm test

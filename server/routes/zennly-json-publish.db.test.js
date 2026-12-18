@@ -2,6 +2,7 @@
 // Postgres. Only GitHub is replaced: reads serve a fixture repo of posts in the site's real shape, and every push records the exact file bytes it would send.
 // Whether the SITE then discovers and serves that file is a separate check against the real Zennly checkout (reported in the session, not repeatable here).
 //   DATABASE_URL=postgres://postgres:verify@127.0.0.1:55433/verify_audience DB_SSL=off node --experimental-test-module-mocks --test server/routes/zennly-json-publish.db.test.js
+import 'openai'; // load before mock.module() is installed: on Node 20 the mock loader breaks openai's formdata-node import (CI runs Node 20)
 import { test, describe, before, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
