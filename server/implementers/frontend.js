@@ -91,7 +91,10 @@ export async function resolveTargetAndBody(site, draft, repoDeps = {}) {
   // updateDraft (store/drafts.js) clears these two columns back to NULL the
   // moment a human edits draft.content, so an edited draft always falls
   // through to a fresh, correct recompute below — never a stale cached body.
-  if (draft.rendered_body != null && draft.target_file_path != null) {
+  // A converted-site landing page (MOBILISE) is a full HTML page plus its own head file, hub card, sitemap line and footer link. The stored body is only the page, so it is never reused:
+  // labelled 'markdown' it was refused by the render check ("NOT Markdown-safe" .njk, drafts 4735/4736), and even if let through it would ship without its head file.
+  const convertedLanding = draft.action_type === 'landing-page' && resolveNewContentTargetConfig(site, 'landing-page').mode === 'clone-sibling';
+  if (draft.rendered_body != null && draft.target_file_path != null && !convertedLanding) {
     // Every branch below always produces contentFormat: 'markdown' — the
     // one constant this fast path can safely assume without its own column.
     // An HTML-body target (a .njk post, see lib/njk-post.js) is stored with the same fast path but is not Markdown: reporting it as Markdown would apply
