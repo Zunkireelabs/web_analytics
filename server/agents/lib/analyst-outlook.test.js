@@ -96,7 +96,7 @@ describe('week', () => {
   test('lists this week implemented, queued and waiting work only', () => {
     const w = buildWeek([
       draft(1, '/a', 'implemented', { implementedAt: '2026-10-26T10:00:00', createdAt: '2026-10-24T10:00:00' }),
-      draft(2, '/b', 'approved'),
+      draft(2, '/b', 'approved', { createdAt: '2026-10-27T00:00:00Z' }),
       draft(3, '/c', 'draft', { createdAt: '2026-10-27T10:00:00' }),
       draft(4, '/d', 'implemented', { implementedAt: '2026-10-01T10:00:00', createdAt: '2026-09-30T10:00:00' }),
     ], now);
