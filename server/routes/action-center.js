@@ -1,3 +1,4 @@
+import { ensureRequiredSources } from '../lib/ensure-sources.js';
 import { Router } from 'express';
 
 import { draftPreviewFor } from '../lib/content-preview.js';
@@ -1196,7 +1197,7 @@ async function runDesignRepairStage({ site, siteId, draft, resolved, renderMode 
 // `afterQualityGate({ draft, siteId })` runs right after the Quality Gate passes, where approveAndPublishDraft has always recorded
 // its learning side effects; a caller that is only preparing work (the daily pipeline) passes nothing.
 export async function validateDraft(siteId, draftId, { renderMode, afterQualityGate = null } = {}) {
-  const draft = await getDraft(siteId, draftId);
+  let draft = await getDraft(siteId, draftId);
   if (!draft || draft.status !== 'submitted_for_approval') {
     throw httpError(404, 'Draft not found, or not submitted for approval');
   }
@@ -1211,6 +1212,8 @@ export async function validateDraft(siteId, draftId, { renderMode, afterQualityG
   // is reused below for the actual apply/PR step — no second fetch.
   const site = await getSiteById(siteId);
   if (!site) throw httpError(404, 'Site not found');
+  // A site that requires official sources gets them found and verified here, not by a person (lib/ensure-sources.js); the saved edit clears the prepared body.
+  draft = await ensureRequiredSources(site, draft, { save: (content) => updateDraftContentInPlace(siteId, draft.id, { content }) });
 
   // Owner-locked pages can never be approved or applied, even for a draft made before the lock existed.
   const lockedTarget = targetPageOf(draft.input) || targetPageOf(draft.content);

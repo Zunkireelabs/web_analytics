@@ -52,3 +52,13 @@ test('a generator gap is filled and keeps the existing capability keys', () => {
   const { next } = planClient({ siteId: 1, name: 'Z', renderCapabilities: { generator: 'eleventy' } }, { renderCapabilities: { extensions: { '.md': { markdown: true } } } });
   assert.deepEqual(next.renderCapabilities, { extensions: { '.md': { markdown: true } }, generator: 'eleventy' });
 });
+
+test('trustedSourceDomains: merged into an existing blog target only, idempotent, validated', () => {
+  const e = { siteId: 1, name: 'X', trustedSourceDomains: ['canada.ca', 'ucas.com'] };
+  assert.deepEqual(planClient(e, {}).changes, []); // no blog target: nothing is created
+  const cur = { newContentTargets: { 'blog-outline': { dir: 'a', trustedSourceDomains: ['ucas.com'] } } };
+  const a = planClient(e, cur);
+  assert.deepEqual(a.next.newContentTargets['blog-outline'].trustedSourceDomains, ['ucas.com', 'canada.ca']);
+  assert.deepEqual(planClient(e, a.next).changes, []);
+  assert.match(rosterProblems({ clients: [{ ...e, trustedSourceDomains: ['https://bad'] }] }).join(), /bare host names/);
+});

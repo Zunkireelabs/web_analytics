@@ -12,7 +12,23 @@
         "ownerRules": {
           "keepLoadMore": true
         }
-      }
+      },
+      "trustedSourceDomains": [
+        "canada.ca",
+        "ucas.com",
+        "ukcisa.org.uk",
+        "daad.de",
+        "uni-assist.de",
+        "nafsa.org",
+        "ielts.org",
+        "ets.org",
+        "pearsonpte.com",
+        "commonapp.org",
+        "nrb.org.np",
+        "diplo.de",
+        "mofa.go.kr",
+        "studyinindia.gov.in"
+      ]
     },
     {
       "siteId": 8864,
