@@ -48,15 +48,17 @@ describe('the publisher refuses on its own', () => {
   });
 });
 
-describe('Zennly as the roster really configures it: the marketplace blog is held, the business blog publishes JSON', () => {
+describe('Zennly as the roster really configures it: both blogs publish JSON', () => {
   const real = roster.clients.find((c) => c.siteId === 8872).sitePolicy;
   const zennly = { id: 8872, repo_owner: 'acme', repo_name: 'web', url_file_map: { sitePolicy: real, newContentTargets: { 'blog-outline': { dir: 'src/blog', extension: '.md', urlPattern: '/blogs/{slug}' } } } };
-  // The marketplace blog lists posts through hand-written imports (src/lib/blog/posts.ts): a JSON file alone is ignored, so it stays held until that is folder-driven.
-  test('marketplace: resolveTargetAndBody, preview and apply refuse as unsupported, even with a prepared body', async () => {
-    const d = draft('marketplace'); const prepared = { ...d, rendered_body: '{}', target_file_path: 'src/content/blog/x.json' };
-    for (const dd of [d, prepared]) for (const r of [await resolveTargetAndBody(zennly, dd), await preview(zennly, dd), await apply(zennly, dd)]) {
-      assert.equal(r.ok, false); assert.equal(r.reason, 'audience-publishing-unsupported'); assert.match(r.error, /Nothing was written/);
-    }
+  // The marketplace blog is no longer held: Zennly's main lists a post file by itself (scripts/generate-blog-index.mjs), so one JSON file is all the publisher writes.
+  const market = { image: '/images/a.jpg', slug: 'x', title: 'Hot stone massage in Kathmandu', description: 'Hot stone massage in Kathmandu: what the treatment involves, how long it lasts and what spas list for it. Compare options and book online.', h1: 'Hot stone massage in Kathmandu', keyword: 'hot stone massage kathmandu', category: 'Massage', published: '2026-12-18', readMinutes: 3, answer: 'A hot stone massage uses warmed stones on your back and legs, usually for sixty to ninety minutes.', intro: ['Warm stones are used with oil.'], sections: [{ h2: 'What it involves', body: ['Warm stones are placed along the back.'] }], faq: [{ q: 'Is it painful?', a: 'No.' }, { q: 'How long?', a: 'About 90 minutes.' }, { q: 'Can I book online?', a: 'Yes.' }], studios: [], related: [], sources: [] };
+  test('marketplace: a valid prepared JSON post in its own folder is used as JSON; one in the business folder is refused', async () => {
+    const d = draft('marketplace');
+    const ok = await resolveTargetAndBody(zennly, { ...d, rendered_body: JSON.stringify(market), target_file_path: 'src/content/blog/x.json' });
+    assert.equal(ok.ok, true); assert.equal(ok.contentFormat, 'json'); assert.equal(ok.filePath, 'src/content/blog/x.json');
+    const wrong = await resolveTargetAndBody(zennly, { ...d, rendered_body: JSON.stringify(market), target_file_path: 'src/content/business-blog/x.json' });
+    assert.equal(wrong.ok, false); assert.equal(wrong.reason, 'audience-wrong-destination');
   });
   const post = { title: 'x', h1: 'x', description: 'd', published: '2026-12-18', updated: '2026-12-18', category: 'Booking', categoryAnchor: 'booking', readTime: '1 min read', subtitle: 's', excerpt: 'e', image: '/a.png', imageAlt: 'a', sidebarCta: { heading: 'h', text: 't' }, bottomCta: { heading: 'h', text: 't' }, body: '<p>x</p>', faq: [], related: [] };
   test('business: a valid prepared JSON post in its own folder is used as JSON; an invalid one, or one in the wrong folder, is refused', async () => {
