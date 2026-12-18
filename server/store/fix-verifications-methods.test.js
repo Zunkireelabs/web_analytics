@@ -101,6 +101,14 @@ describe('excerpt selection', () => {
     assert.match(excerpt, /quick brown fox/);
   });
 
+  test('the generator\'s research notes (groundingContext) are never the excerpt: they are not on the page', () => {
+    const excerpt = longestTextExcerpt({
+      groundingContext: 'Search queries the client was found for, with impressions and clicks, and notes that never appear anywhere on the rendered page at all.',
+      sections: [{ body: 'The quick brown fox jumps over the lazy dog and keeps going.' }],
+    });
+    assert.match(excerpt, /quick brown fox/);
+  });
+
   test('too-short content yields no needle, so nothing is matched on a coincidence', () => {
     assert.equal(excerptNeedle('too short'), null);
   });

@@ -157,6 +157,9 @@ export function longestTextExcerpt(value, seen = new Set()) {
       // file body would verify the commit, not the live page, and is handled
       // by the repo-file method instead.
       if (key === 'appliedFiles') continue;
+      // groundingContext is the generator's own research notes (queries, client facts): the longest text in a landing page or post, and never on the page.
+      // Picking it made the pre-approval check look for text that is not rendered and refuse approval (MOBILISE drafts 4735/4736).
+      if (key === 'groundingContext') continue;
       walk(child);
     }
   };
