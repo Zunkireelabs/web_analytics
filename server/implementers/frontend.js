@@ -2,6 +2,7 @@ import { resolveConvertedBlogPost } from './lib/converted-blog-resolve.js';
 import { resolveConvertedLandingPage } from './lib/converted-landing-resolve.js';
 import { resolveFile, resolveNewContentTarget, resolveNewContentTargetConfig, resolveNewContentUrl, resolveNewContentLayout, resolveTranslationTarget, resolveMissingPageTarget, slugifyTitle } from './lib/url-file-map.js';
 import { deriveNewContentContract, deriveContractFromSourceFile, missingRequiredKeys, findBetterBlogDirectory } from './lib/newcontent-contract.js';
+import { publishTargetFor } from '../lib/audience-fit.js';
 import { deriveLegalTarget, deriveBuiltPageTarget, isPlaceholderDir } from './lib/legal-target.js';
 
 // A new page configured to land in a folder nothing builds (docs/, content-drafts/) is a file in the repo and a 404 on the site while the draft shows as done
@@ -27,6 +28,7 @@ import { pushDraftBranch, openPrForBranch, getOrInitBatchBranch, resolveBatchBra
 import { renderLandingPageBody, renderBlogOutlineBody, renderBlogOutlineBodyTsx, renderTranslationBody, renderTranslationBodyTsx, renderDirectAnswerBody, renderDirectAnswerBodyTsx, renderCompliancePageBody, renderMissingPageBody, extractPreservedFrontMatter } from './lib/newpage-render.js';
 import { buildGradientCover } from '../generators/lib/gradient-cover.js';
 import { isHtmlBodyTarget, readSiblingPosts, renderNjkPost, computeOrderFileUpdate } from './lib/njk-post.js';
+import { isJsonPostTarget, readJsonSiblings, renderJsonPost, checkJsonPost } from './lib/json-post.js';
 import { siteHasUsableDesignProfile, checkDesignIntegrityGate, getDesignProfile } from './lib/design-drift.js';
 import { runDesignGates } from './lib/design-gates.js';
 import { renderableBody } from '../generators/lib/newpage-render-gate.js';
@@ -81,6 +83,17 @@ function incompleteFrontMatter(body, contract, actionType) {
 }
 
 export async function resolveTargetAndBody(site, draft, repoDeps = {}) {
+  // A site with several audiences publishes each reader's posts to that reader's own blog target, and only there. The draft's audience stamp must exist, and its
+  // destination must be its own: otherwise nothing is written, in every gate mode and on the prepared path below too (lib/audience-fit.js publishTargetFor).
+  // Every other site and every other action type passes through untouched.
+  const pt = publishTargetFor(site, draft);
+  if (pt.refusal) return pt.refusal;
+  if (pt.site !== site) {
+    // A body prepared before this audience had its own target may sit in the wrong folder: it is not reused.
+    const dir = String(pt.site.url_file_map.newContentTargets['blog-outline']?.dir || '').replace(/\/+$/, '');
+    if (draft.target_file_path != null && !String(draft.target_file_path).startsWith(`${dir}/`)) return { ok: false, reason: 'audience-wrong-destination', error: `This post's prepared file ${draft.target_file_path} is not in its audience's blog folder (${dir}). Nothing was written. Regenerate the draft.` };
+    site = pt.site;
+  }
   // Generation-time-prepared fast path: generateDraft (action-center.js)
   // already computed and rendering-gate-validated this exact output before
   // the draft was ever created, using the SAME resolveTargetAndBody this
@@ -110,7 +123,10 @@ export async function resolveTargetAndBody(site, draft, repoDeps = {}) {
       ? buildGradientCover(site, { slug: draft.target_file_path.split('/').pop().replace(/\.[^.]+$/, '') })
       : null;
     const coverExtra = cover && String(draft.rendered_body).includes(cover.featuredImage.url) ? [cover.file] : [];
-    return { ok: true, filePath: draft.target_file_path, body: draft.rendered_body, contentFormat: jsxBody ? 'jsx' : (htmlBody ? 'html' : 'markdown'), ...(coverExtra.length ? { extraFiles: coverExtra } : {}) };
+    // A JSON post (Zennly) is not Markdown either, and the site silently drops a file that breaks its schema: a prepared body is checked again before it can be written.
+    const jsonBody = draft.action_type === 'blog-outline' && isJsonPostTarget(resolveNewContentTargetConfig(site, 'blog-outline')) && /\.json$/i.test(draft.target_file_path);
+    if (jsonBody) { const ok = checkJsonPost(draft.rendered_body); if (!ok.ok) return ok; }
+    return { ok: true, filePath: draft.target_file_path, body: draft.rendered_body, contentFormat: jsxBody ? 'jsx' : (jsonBody ? 'json' : (htmlBody ? 'html' : 'markdown')), ...(coverExtra.length ? { extraFiles: coverExtra } : {}) };
   }
 
   const actionType = draft.action_type;
@@ -195,6 +211,13 @@ export async function resolveTargetAndBody(site, draft, repoDeps = {}) {
 
     // An Eleventy/Nunjucks target (.njk/.html): the site's own posts are plain HTML under a layout that builds everything from front matter. Written in that format,
     // from the site's own posts (lib/njk-post.js). Opt-in by target shape; no other client's target matches it.
+    // A JSON-post target (one .json file per post, validated by the site's own schema): written in that format from the site's own posts (lib/json-post.js).
+    if (isJsonPostTarget(targetConfig)) {
+      const posts = await readJsonSiblings(site, targetConfig, { getRepoTree: repoDeps.getRepoTree, getFileContent: repoDeps.getFileContent, noCache: true });
+      const jp = renderJsonPost(content, site, { posts, slug: filePath.split('/').pop().replace(/\.json$/i, ''), today: repoDeps.today || new Date() });
+      return jp.ok ? { ok: true, filePath, body: jp.body, contentFormat: 'json', notes: [`Category "${jp.category}"; call-to-action wording, related reading and "keep reading" cards are taken from this site's own post "${jp.exemplar}".`] } : jp;
+    }
+
     if (isHtmlBodyTarget(targetConfig)) {
       const posts = await readSiblingPosts(site, targetConfig, { getRepoTree: repoDeps.getRepoTree, getFileContent: repoDeps.getFileContent, noCache: Boolean(repoDeps.getRepoTree) });
       const njk = renderNjkPost(content, site, { posts, today: repoDeps.today || new Date() });
@@ -548,6 +571,9 @@ async function designGateForPreview(site, draft, resolved) {
 }
 
 export async function apply(site, draft) {
+  const pt = publishTargetFor(site, draft);
+  if (pt.refusal) return pt.refusal;
+  site = pt.site;
   const resolved = await resolveTargetAndBody(site, draft);
   if (!resolved.ok) return resolved;
 
@@ -673,6 +699,9 @@ export async function mergeToStage(site, draft) {
 // today (empty/none for a genuinely new page, real existing content if a
 // prior attempt already opened this exact file, e.g. a retried translation).
 export async function preview(site, draft, opts = {}) {
+  const pt = publishTargetFor(site, draft);
+  if (pt.refusal) return pt.refusal;
+  site = pt.site;
   const resolved = await resolveTargetAndBody(site, draft);
   if (!resolved.ok) return resolved;
   // Opt-in (the approval flow only): rendering in a real browser is far too slow

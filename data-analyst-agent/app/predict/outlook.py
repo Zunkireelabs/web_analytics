@@ -13,8 +13,8 @@ import warnings
 import numpy as np
 import pandas as pd
 
-MIN_WEEKS = 8
 MIN_TRAIN = 6
+MIN_WEEKS = MIN_TRAIN + 3   # the backtest needs 3 scored origins; with 8 weeks it only gets 2 and forecasts nothing
 MAX_ORIGINS = 8
 HORIZON = 3
 

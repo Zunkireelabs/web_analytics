@@ -3,6 +3,7 @@ import { requireAuth, googleSignInCallback } from './login.js';
 import { getUserById, getUserStatus } from '../store/users.js';
 import { recordAuditEvent } from '../store/admin/audit-log.js';
 import { createApiToken, listApiTokensForSite, revokeApiToken } from '../store/api-tokens.js';
+import { healthExtras } from '../store/ingest-runs.js';
 import { gscDailyDataAsOf } from '../store/data-freshness.js';
 import { getRecentAgentRunFailureCounts } from '../store/admin/system-health.js';
 import { PERMISSION_LEVELS, DEFAULT_PERMISSION_LEVEL } from '../../mcp-server/permissions.js';
@@ -98,18 +99,19 @@ const sendError = (res, e, next) => (e instanceof HttpError ? res.status(e.statu
 router.get('/projects/:siteId/overview', requireAuth, requireProjectRole('member'), async (req, res, next) => {
   try {
     const siteId = req.projectId;
-    const [goals, failures, activity, freshness] = await Promise.all([
+    const [goals, failures, activity, freshness, extras] = await Promise.all([
       listGoalsForSites([siteId]),
       getRecentAgentRunFailureCounts(24),
       listProjectActivity(siteId),
-      gscDailyDataAsOf(siteId).catch(() => ({ as_of: null })),
+      gscDailyDataAsOf(siteId).catch((e) => { console.warn(`[freshness] site ${siteId}: ${e.message}`); return { as_of: null, error: true }; }),
+      healthExtras(siteId),
     ]);
     const failed = failures.filter((f) => f.site_id === siteId).reduce((n, f) => n + f.failure_count, 0);
     const p = req.project;
     const project = {
       id: p.id, name: p.name, domain: p.website_domain, goal: goals[p.id] || null,
       businessProfile: await getSiteBusinessProfile(siteId).then((r) => ({ status: r.gbp_status, url: r.gbp_url })),
-      health: summarizeProjectHealth({ site: p, dataAsOf: freshness?.as_of, agentFailures24h: failed }),
+      health: summarizeProjectHealth({ site: p, dataAsOf: freshness?.as_of, agentFailures24h: failed, dataError: Boolean(freshness?.error || extras.error), ga4AsOf: extras.ga4AsOf, gapDays: extras.gapDays }),
     };
     res.json({
       yourRole: req.projectRole, projects: [project], needsAttention: project.health.status === 'attention' ? 1 : 0,

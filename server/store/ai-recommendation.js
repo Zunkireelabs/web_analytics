@@ -86,13 +86,17 @@ export async function getLatestPromptRuns(siteId) {
   return rows;
 }
 
+// A mention counts only when the extractor did not grade it 'none' (a name-drop nobody recommends).
+// NULL strength (providers that cannot judge tone) still counts.
+const COUNTED_MENTION = "mentioned AND recommendation_strength IS DISTINCT FROM 'none'";
+
 // Real historical mention-rate trend (one point per real run_date this site
 // has ever been checked) — feeds the dashboard sparkline, computed from
 // actual persisted runs, never interpolated/estimated.
 export async function getMentionRateHistory(siteId, limit = 12) {
   const { rows } = await query(
     `SELECT run_date,
-            COUNT(*) FILTER (WHERE mentioned) AS mentioned_count,
+            COUNT(*) FILTER (WHERE ${COUNTED_MENTION}) AS mentioned_count,
             COUNT(*) AS total_count
        FROM ai_prompt_runs
       WHERE site_id = $1
@@ -112,9 +116,9 @@ export async function getMentionRateHistory(siteId, limit = 12) {
 export async function getMonthlyMentionRate(siteId, start, end) {
   const { rows } = await query(
     `SELECT to_char(date_trunc('month', run_date), 'YYYY-MM-DD') AS month,
-            COUNT(*) FILTER (WHERE mentioned)::int AS mentioned_count,
+            COUNT(*) FILTER (WHERE ${COUNTED_MENTION})::int AS mentioned_count,
             COUNT(*)::int AS total_count,
-            ROUND((COUNT(*) FILTER (WHERE mentioned) * 100.0 / COUNT(*))::numeric, 2)::float8 AS visibility_pct
+            ROUND((COUNT(*) FILTER (WHERE ${COUNTED_MENTION}) * 100.0 / COUNT(*))::numeric, 2)::float8 AS visibility_pct
        FROM ai_prompt_runs
       WHERE site_id = $1 AND run_date BETWEEN $2 AND $3
       GROUP BY date_trunc('month', run_date)
@@ -136,9 +140,9 @@ export async function getMonthlyMentionRate(siteId, start, end) {
 export async function getWeeklyMentionRate(siteId, start, end) {
   const { rows } = await query(
     `SELECT to_char(date_trunc('week', run_date), 'YYYY-MM-DD') AS week,
-            COUNT(*) FILTER (WHERE mentioned)::int AS mentioned_count,
+            COUNT(*) FILTER (WHERE ${COUNTED_MENTION})::int AS mentioned_count,
             COUNT(*)::int AS total_count,
-            ROUND((COUNT(*) FILTER (WHERE mentioned) * 100.0 / COUNT(*))::numeric, 2)::float8 AS visibility_pct
+            ROUND((COUNT(*) FILTER (WHERE ${COUNTED_MENTION}) * 100.0 / COUNT(*))::numeric, 2)::float8 AS visibility_pct
        FROM ai_prompt_runs
       WHERE site_id = $1 AND run_date BETWEEN $2 AND $3
       GROUP BY date_trunc('week', run_date)

@@ -232,3 +232,12 @@ export function buildPagesOverview({ metrics = [], inventory = [], gaps = [], no
     pages, none,
   };
 }
+
+// Search Console hides anonymised queries, so the query rows sum to less than the site's real clicks. Say how much, so a keyword
+// table is never read as the whole picture. null when there are no clicks to compare against.
+export function queryCoverage(metrics = [], totalClicks = 0) {
+  const queryClicks = metrics.reduce((n, m) => n + (m.clicks || 0), 0);
+  if (!(totalClicks > 0) || queryClicks === 0) return null; // no keyword rows means no table to qualify
+  const pct = Math.min(100, Math.round((queryClicks / totalClicks) * 100));
+  return { queryClicks, totalClicks, pct, note: pct < 95 ? `These keywords account for ${pct}% of your clicks. Google hides the rest (rare or private searches), so they are not listed.` : null };
+}

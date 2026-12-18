@@ -13,6 +13,8 @@ import { structurePlanText } from '../design-agent/lib/expand-structure-spec.js'
 import { classifyPageType } from '../design-agent/live-analysis/schema.js';
 import { findContentIssues, describeIssues } from './lib/output-guard.js';
 import { llmFailure } from './lib/llm-error.js';
+import { groundingTextOf } from './lib/claim-grounding-guard.js';
+import { untrustedPageText } from './lib/untrusted-text.js';
 
 // Real citation search is opt-in, separate from TAVILY_API_KEY simply being
 // set — citation search would silently start spending Tavily's quota the
@@ -264,8 +266,9 @@ export async function generate({ siteId, params }) {
   }
 
   let structurePrior = null;
+  let groundingContext = null;
   let system = focus && FOCUS_SYSTEMS[focus] ? FOCUS_SYSTEMS[focus] : SYSTEM_GENERAL;
-  let user = `Query: ${query || ''}\nPage title: ${fetched.analysis.title}\nPage text: ${fetched.analysis.bodyText.slice(0, 3000)}`;
+  let user = `Query: ${query || ''}\nPage title: ${fetched.analysis.title}\nPage text: ${untrustedPageText(fetched.analysis.bodyText.slice(0, 3000))}`;
 
   // Same 2026-09-11 Zunkireelabs growth policy blog-outline.js's fresh posts
   // already carry (zunkireelabs-growth-policy.js) — a soft, contextual-only
@@ -287,6 +290,7 @@ export async function generate({ siteId, params }) {
     // instruction.
     const tenantContext = await tenantContextTextFor(site, { sections: ['product'] });
     if (tenantContext) user += `\n\n${tenantContext}`;
+    groundingContext = groundingTextOf(query, fetched.analysis.title, fetched.analysis.metaDescription, tenantContext, fetched.analysis.bodyText);
 
     // Opt-in structure reference, expand-content ONLY (the loader asserts
     // that). Adds a section plan — how many sections, in what role order, no
@@ -423,7 +427,7 @@ export async function generate({ siteId, params }) {
     throw Object.assign(new Error('Content expansion produced no usable sections — the model returned an empty result or nothing matched the expected shape.'), { status: 400, userFacing: true, refusal: true, reason: 'expand-content-empty-sections' });
   }
 
-  const content = { page, sections, focus: focus || 'general' };
+  const content = { page, sections, focus: focus || 'general', ...(groundingContext != null ? { groundingContext } : {}) };
   const focusLabel = focus ? ` (${focus})` : '';
   return { content, summary: `${sections.length} expanded section(s) for ${page}${focusLabel}` };
 }

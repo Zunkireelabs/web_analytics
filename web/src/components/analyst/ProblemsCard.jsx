@@ -29,6 +29,9 @@ function Stepper({ problem }) {
   );
 }
 
+// Shown instead of a percentage until this project has enough predictions checked against what happened.
+export const PREDICTION_NOTE = 'Estimate, not yet checked against outcomes';
+
 export default function ProblemsCard({ problems, loading, onApprove, approving, onEdit }) {
   const [filter, setFilter] = useState('all');
   const counts = filterCounts(problems);
@@ -53,7 +56,9 @@ export default function ProblemsCard({ problems, loading, onApprove, approving, 
               {p.reason && <div className="text-xs text-text mt-1">{p.reason}</div>}
             </div>
             <div className="shrink-0 text-right">
-              {p.likelihoodPct != null && <div className="text-[13px] tnum text-fg mb-0.5">{Math.round(p.likelihoodPct)}% likely</div>}
+              {p.likelihoodPct != null
+                ? <div className="text-[13px] tnum text-fg mb-0.5">{Math.round(p.likelihoodPct)}% likely</div>
+                : <div className="text-xs text-faint mb-0.5 max-w-[8rem] sm:max-w-none ml-auto">{PREDICTION_NOTE}</div>}
               {STAGE_BADGE[p.stage]}
             </div>
           </div>

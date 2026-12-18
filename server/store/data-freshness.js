@@ -38,6 +38,12 @@ export async function gscQueryPageDataAsOf(siteId) {
   return rows[0] || { as_of: null, rows_total: 0 };
 }
 
+// Total clicks Search Console reported for the site in a window (the daily table, which includes clicks from anonymised queries).
+export async function gscDailyClicks(siteId, start, end) {
+  const { rows } = await query(`SELECT COALESCE(SUM(clicks), 0)::bigint AS clicks FROM gsc_daily WHERE site_id = $1 AND date BETWEEN $2 AND $3`, [siteId, start, end]);
+  return Number(rows[0].clicks);
+}
+
 export async function gscDailyDataAsOf(siteId) {
   const { rows } = await query(
     `SELECT MAX(date)::text AS as_of, COUNT(*)::int AS rows_total

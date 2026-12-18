@@ -20,12 +20,12 @@ import {
 
 const CATEGORY_META = {
   faq: { label: 'FAQ & Direct Answer', icon: HelpCircle, color: '#8b5cf6', desc: 'Question-style headings & answer extraction readiness' },
-  schema: { label: 'Schema.org Markup', icon: Code2, color: '#3b82f6', desc: 'Structured data types (Article, Product, Organization)' },
+  schema: { label: 'Schema.org Markup', icon: Code2, color: '#3b82f6', desc: 'Informational, not scored: structured data types found' },
   entities: { label: 'Entity Mapping', icon: Boxes, color: '#10b981', desc: 'Entity clarity for AI engine knowledge graph indexing' },
-  geoSignals: { label: 'Geo & Local Signals', icon: MapPin, color: '#f59e0b', desc: 'Location, NAP & regional search engine optimization' },
-  llmsReadiness: { label: 'LLM Engine Readability', icon: Bot, color: '#ec4899', desc: 'Content parseability for Perplexity, ChatGPT & Gemini' },
-  citationReadiness: { label: 'Citation & Attribution', icon: FileText, color: '#06b6d4', desc: 'Author, byline, publish date & source citation signals' },
-  structuredContent: { label: 'Structured Content', icon: LayoutList, color: '#6366f1', desc: 'H1/H2 hierarchy, lists, and table data formatting' },
+  geoSignals: { label: 'Author, Date & Comparison', icon: MapPin, color: '#f59e0b', desc: 'Author signal, publish date and comparison content' },
+  llmsReadiness: { label: 'llms.txt & robots.txt', icon: Bot, color: '#ec4899', desc: 'Informational, not scored: llms.txt is optional' },
+  citationReadiness: { label: 'Question Headings', icon: FileText, color: '#06b6d4', desc: 'Question-style headings an answer can be quoted from' },
+  structuredContent: { label: 'Structured Content', icon: LayoutList, color: '#6366f1', desc: 'Informational, not scored: H1/H2, lists and tables' },
 };
 
 function getScoreTone(score) {
@@ -270,7 +270,7 @@ export default function GeoScorecard({ onOpenReport }) {
               </h2>
 
               <p className="text-xs text-slate-300 max-w-lg leading-relaxed">
-                Evaluates how effectively generative AI search engines (Perplexity, ChatGPT Search, Gemini & Google AI Overviews) discover and cite your content.
+                Measures on-page readiness for AI answers (Q&A content, entities, question headings, author and date signals). It does not measure whether AI engines actually cite you.
               </p>
 
               <div className="flex items-center justify-center sm:justify-start gap-3 pt-2 flex-wrap text-xs">

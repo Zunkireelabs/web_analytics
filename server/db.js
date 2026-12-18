@@ -1,4 +1,7 @@
+import { recoverFromReadOnly } from './lib/read-only-recovery.js';
+import { parseRecipients } from './lib/recipients.js';
 import pg from 'pg';
+import { dbSslOption } from './lib/db-ssl.js';
 import { isValidTimezone } from './util/timezone.js';
 import 'dotenv/config';
 import { scopeOf } from './agents/lib/site-scope.js';
@@ -74,7 +77,7 @@ export const pool = new Pool({
   idleTimeoutMillis: Number(process.env.DB_POOL_IDLE_MS || 30_000),
   connectionTimeoutMillis: 10_000,
   // DB_SSL=off is for a throwaway local Postgres, which has no TLS. Anything else keeps TLS on.
-  ssl: process.env.DB_SSL === 'off' ? false : { rejectUnauthorized: false },
+  ssl: dbSslOption(),
 });
 
 // A pooled connection that the database drops while it sits idle (a failover, a pooler restart, an administrator terminating the backend) makes `pg` emit
@@ -85,6 +88,8 @@ export const pool = new Pool({
 pool.on('error', (err) => {
   console.error(`[db] an idle database connection was dropped (${err.code || 'no code'}: ${String(err.message).slice(0, 120)}); the pool will open a new one on the next query`);
 });
+
+recoverFromReadOnly(pool);
 
 export const query = (text, params) => pool.query(text, params);
 
@@ -171,7 +176,11 @@ export async function updateSiteConnection({ siteId, gscProperty, ga4PropertyId,
 
   if (gscProperty !== undefined) set('gsc_property', gscProperty);
   if (ga4PropertyId !== undefined) set('ga4_property_id', ga4PropertyId);
-  if (reportEmailTo !== undefined) set('report_email_to', reportEmailTo);
+  if (reportEmailTo !== undefined) {
+    const r = parseRecipients(reportEmailTo); // the connect-site script comes through here too
+    if (!r.ok) throw new Error(`updateSiteConnection: reportEmailTo: ${r.error}`);
+    set('report_email_to', r.value);
+  }
   if (logoDataUrl !== undefined) set('logo_data_url', logoDataUrl);
 
   if (!fields.length) throw new Error('updateSiteConnection: nothing to update.');
@@ -236,10 +245,12 @@ async function recoverStaleUrlFileMapWrite(siteId, ours, fields, values) {
  * can be lost, because both happen under the row lock on the fresh row. Prefer this to building a
  * map from an earlier snapshot.
  */
-export async function patchUrlFileMap(siteId, mutator) {
+export async function patchUrlFileMap(siteId, mutator, { actor = null, reason = null } = {}) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    // Who and why, for the version row the guard trigger writes (migration 287). Transaction-local, so it can never leak to another write.
+    if (actor || reason) await client.query("SELECT set_config('superrank.ufm_actor', $1, true), set_config('superrank.ufm_reason', $2, true)", [String(actor ?? ''), String(reason ?? '').slice(0, 500)]);
     const cur = (await client.query('SELECT url_file_map FROM sites WHERE id = $1 FOR UPDATE', [siteId])).rows[0];
     if (!cur) throw new Error(`No site found with id ${siteId}.`);
     const current = cur.url_file_map || {};
@@ -255,6 +266,12 @@ export async function patchUrlFileMap(siteId, mutator) {
   } finally {
     client.release();
   }
+}
+
+/** The audited way to change url_file_map: a row-locked patch that must say who is writing and why (kept with the replaced revision, see migration 287). */
+export function writeUrlFileMapAudited(siteId, mutator, { actor, reason } = {}) {
+  if (!actor || !reason) throw new Error('writeUrlFileMapAudited needs both an actor and a reason.');
+  return patchUrlFileMap(siteId, mutator, { actor, reason });
 }
 
 // Google Business Profile answer from the New project flow (see parseBusinessProfile). Callers pass an

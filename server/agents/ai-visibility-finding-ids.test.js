@@ -57,13 +57,10 @@ describe('ai-visibility finding ids', () => {
     assert.equal(new Set(recs.map((r) => r.key)).size, recs.length);
   });
 
-  // Two rules draft via 'faq' and two via 'schema', so generatorId alone
-  // could never have served as the stable key.
+  // Two rules draft via 'schema', so generatorId alone could never have served as the stable key.
   test('rules that share a generatorId still get distinct keys', () => {
-    const faqSchemaRule = recommendationsFor({ schema: 100, structuredContent: 100, faq: 60, entities: 100, citationReadiness: 100 });
-    const addFaqRule = recommendationsFor({ schema: 100, structuredContent: 100, faq: 0, entities: 100, citationReadiness: 100 });
-    assert.equal(faqSchemaRule[0].generatorId, 'faq');
-    assert.equal(addFaqRule[0].generatorId, 'faq');
-    assert.notEqual(faqSchemaRule[0].key, addFaqRule[0].key);
+    const recs = recommendationsFor({ schema: 0, structuredContent: 100, faq: 100, entities: 0, citationReadiness: 100 });
+    assert.deepEqual(recs.map((r) => r.generatorId), ['schema', 'schema']);
+    assert.notEqual(recs[0].key, recs[1].key);
   });
 });

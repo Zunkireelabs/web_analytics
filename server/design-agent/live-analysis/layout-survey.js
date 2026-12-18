@@ -1,3 +1,4 @@
+import { publicFetch } from '../../lib/public-fetch.js';
 // LAYOUT SURVEY — look at EVERY known page of a site, group the pages that are
 // really built from the same template, and say which page represents each group.
 //
@@ -72,7 +73,7 @@ export function clusterPages(pages, { threshold = SIMILARITY_THRESHOLD } = {}) {
 }
 
 async function defaultFetchHtml(url) {
-  const res = await fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 (compatible; ZunkireeDesignSurvey/1.0)' }, signal: AbortSignal.timeout(20_000), redirect: 'follow' });
+  const res = await publicFetch(url, { headers: { 'user-agent': 'Mozilla/5.0 (compatible; ZunkireeDesignSurvey/1.0)' }, signal: AbortSignal.timeout(20_000), redirect: 'follow' });
   if (!res.ok) return null;
   const type = res.headers.get('content-type') || '';
   if (type && !/html/i.test(type)) return null;

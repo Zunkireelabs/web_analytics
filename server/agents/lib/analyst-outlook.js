@@ -51,7 +51,10 @@ export function buildProblems(issues, ctx) {
       id: i.id,
       title: `${pathKey(i.page) === '/' ? 'The homepage' : pathKey(i.page)} is likely to lose clicks`,
       where: pathKey(i.page),
-      likelihoodPct: Math.round(i.likelihood * 100),
+      // The Analyst sends a percentage only once this likelihood band has enough resolved outcomes; otherwise null, never a made-up number.
+      likelihoodPct: i.likelihoodPct ?? null,
+      confidenceBasis: i.confidenceBasis ?? 'uncalibrated_model_likelihood',
+      bandResolved: i.bandResolved ?? 0,
       reason: i.reason,
       fix: s.draft ? fixLabel(s.draft.actionType) : 'Prepare a fix before it happens',
       stage: s.stage,
@@ -63,7 +66,7 @@ export function buildProblems(issues, ctx) {
 
 const ORDER = { 'needs-ok': 0, predicted: 1, fixing: 2, fixed: 3 };
 export function sortProblems(problems) {
-  return [...problems].sort((a, b) => ORDER[a.stage] - ORDER[b.stage] || b.likelihoodPct - a.likelihoodPct);
+  return [...problems].sort((a, b) => ORDER[a.stage] - ORDER[b.stage] || (a.likelihoodPct != null && b.likelihoodPct != null ? b.likelihoodPct - a.likelihoodPct : 0)); // equal keys keep the Analyst's order (largest expected loss first)
 }
 
 export function countProblems(problems) {

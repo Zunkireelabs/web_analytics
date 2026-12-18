@@ -813,6 +813,7 @@ export async function getRecommendations(siteId) {
       const { bucket, category } = classify({ source: r.detecting_agents[0], generatorId: r.recommendation_type });
       return {
         id: String(r.id), findingIds: r.finding_ids,
+        lastSeenAt: r.last_seen_at, // when a detector last re-found it; the card shows the age so a stale item reads as stale
         source: r.detecting_agents[0], agentName: catByAgent.get(r.detecting_agents[0])?.name || r.detecting_agents[0],
         detectingAgents: r.detecting_agents, supportingAgents: r.supporting_agents,
         tag: r.issue, generatorId: r.recommendation_type, bucket, category,

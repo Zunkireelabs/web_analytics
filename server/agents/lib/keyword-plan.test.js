@@ -2,7 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   recommendPlanForGap, estimatePotentialImpressions, buildHaveKeywords, buildKeywordsOverview,
-  buildPagesOverview, isSkippablePage, industryOf, normalizePageUrl,
+  buildPagesOverview, isSkippablePage, industryOf, normalizePageUrl, queryCoverage,
 } from './keyword-plan.js';
 
 describe('recommendPlanForGap', () => {
@@ -170,5 +170,18 @@ describe('pages', () => {
     assert.equal(o.summary.pagesWithKeywords, 3);
     assert.equal(o.summary.totalPages, 3 + 2 + 2);
     assert.equal(o.summary.top3, 1);
+  });
+});
+
+describe('queryCoverage', () => {
+  test('says how much of the real clicks the keyword rows explain', () => {
+    const c = queryCoverage([{ clicks: 30 }, { clicks: 6 }], 100);
+    assert.equal(c.pct, 36);
+    assert.match(c.note, /36%/);
+  });
+  test('no note when nearly everything is listed, none at all with no clicks', () => {
+    assert.equal(queryCoverage([{ clicks: 98 }], 100).note, null);
+    assert.equal(queryCoverage([{ clicks: 5 }], 0), null);
+    assert.equal(queryCoverage([], 100), null);
   });
 });

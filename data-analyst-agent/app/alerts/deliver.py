@@ -21,9 +21,12 @@ a client still on 'read_only' (the default) is skipped, not an error,
 since that's a deployment/provisioning fact this code can't fix."""
 import logging
 
+from datetime import datetime, timedelta, timezone
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.metrics.direction import lower_is_better
 from app.db.models import Client, Insight, MetricCatalog, AnalystRecommendations
 from app.db.session import SessionLocal
@@ -35,6 +38,8 @@ from app.analysis.scope import active_clients
 logger = logging.getLogger(__name__)
 
 ALERT_SEVERITIES = ("high", "medium")
+# An insight the pipeline hasn't regenerated in this long is a leftover, not a live warning: it stays in the table but is never pushed.
+ALERT_MAX_AGE_DAYS = 7
 
 
 async def deliver_predictive_alerts() -> None:
@@ -62,17 +67,20 @@ async def deliver_predictive_alerts() -> None:
 
 
 async def _active_alerts(session: AsyncSession, client_id: int) -> list[dict]:
-    rows = (
-        await session.execute(
-            select(Insight, AnalystRecommendations, MetricCatalog)
-            .join(MetricCatalog, MetricCatalog.metric_key == Insight.metric_key)
-            .outerjoin(AnalystRecommendations, AnalystRecommendations.insight_id == Insight.id)
-            .where(
-                Insight.client_id == client_id, Insight.insight_type == "forecast_risk",
-                Insight.severity.in_(ALERT_SEVERITIES),
-            )
+    query = (
+        select(Insight, AnalystRecommendations, MetricCatalog)
+        .join(MetricCatalog, MetricCatalog.metric_key == Insight.metric_key)
+        .outerjoin(AnalystRecommendations, AnalystRecommendations.insight_id == Insight.id)
+        .where(
+            Insight.client_id == client_id, Insight.insight_type == "forecast_risk",
+            Insight.severity.in_(ALERT_SEVERITIES),
+            Insight.generated_at >= datetime.now(timezone.utc) - timedelta(days=ALERT_MAX_AGE_DAYS),
         )
-    ).all()
+    )
+    if not settings.predictions_enabled:
+        # Page-decline predictions (app/predict/run.py tags them source="predict") must not reach a client while predictions are off.
+        query = query.where(Insight.evidence["source"].astext.is_distinct_from("predict"))
+    rows = (await session.execute(query)).all()
 
     alerts = []
     for insight, rec, metric in rows:

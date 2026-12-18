@@ -6,6 +6,8 @@ import { pageStructureGuidance } from './lib/design-aware-composer.js';
 import { withDesignCorrections } from './lib/design-corrections.js';
 import { tenantContextTextFor } from '../lib/tenant-context.js';
 import { llmFailure } from './lib/llm-error.js';
+import { groundingTextOf } from './lib/claim-grounding-guard.js';
+import { untrustedPageText } from './lib/untrusted-text.js';
 
 export const meta = {
   id: 'faq',
@@ -72,7 +74,7 @@ export async function generateFaqItemsFromEvidence({ siteId, subject, bodyExcerp
     'answer instead. If no page content is given, write general informational answers about the topic only. ' +
     (pageGuidance ? `${pageGuidance} ` : '') +
     'Respond with ONLY a JSON array: [{"question": "...", "answer": "..."}, ...]';
-  const user = withDesignCorrections(`Subject: ${subject}\n${bodyExcerpt ? `Page text: ${bodyExcerpt}` : 'No existing page — new content.'}` +
+  const user = withDesignCorrections(`Subject: ${subject}\n${bodyExcerpt ? `Page text: ${untrustedPageText(bodyExcerpt)}` : 'No existing page — new content.'}` +
     (tenantContext ? `\n\n${tenantContext}` : '') +
     (structureGuidance ? `\n\n${structureGuidance}` : ''), { designCorrections });
   let items;
@@ -137,6 +139,7 @@ export async function generate({ siteId, params }) {
   }
 
   let bodyExcerpt = null;
+  let pageText = '';
   if (page) {
     const fetched = await analyzePageUrl(page);
     // The page ALREADY shows an FAQ that the repo could not hand over as data (a post whose FAQ is written in its body). The schema must mirror what is shown, so it is built
@@ -158,7 +161,10 @@ export async function generate({ siteId, params }) {
     // nav-only page) is treated the same as a failed fetch: fall through to
     // this generator's existing "no page content given" mode rather than
     // grounding the FAQ in whatever boilerplate is left.
-    if (fetched.ok && hasSufficientGroundingContent(fetched.analysis)) bodyExcerpt = fetched.analysis.bodyText.slice(0, 3000);
+    if (fetched.ok && hasSufficientGroundingContent(fetched.analysis)) {
+      bodyExcerpt = fetched.analysis.bodyText.slice(0, 3000);
+      pageText = groundingTextOf(fetched.analysis.title, fetched.analysis.metaDescription, fetched.analysis.bodyText);
+    }
   }
 
   const pageGuidance = schemaType ? PAGE_PURPOSE_GUIDANCE[schemaType] : null;
@@ -187,7 +193,7 @@ export async function generate({ siteId, params }) {
     })),
   };
 
-  const content = { subject, page: page || null, items, schemaJsonLd };
+  const content = { subject, page: page || null, items, schemaJsonLd, groundingContext: groundingTextOf(subject, tenantContext, pageText) };
   return { content, summary: `${items.length} FAQ item(s) for "${subject}"` };
 }
 

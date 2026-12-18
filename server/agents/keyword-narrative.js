@@ -104,7 +104,8 @@ async function collectFacts(siteId) {
 
   // A verified business profile supplies the company's own industry and subjects; the stored label and the profiler's topics (a guess
   // from search queries) are used only when there is none.
-  const businessCtx = await (await import('../lib/tenant-context.js')).loadBusinessContext(siteId, { agent: 'keyword' }).catch(() => null);
+  const tenant = await import('../lib/tenant-context.js'); // the handler is attached in the same expression: an await between the call and .catch() leaves a fast rejection unhandled
+  const businessCtx = await tenant.loadBusinessContext(siteId, { agent: 'keyword' }).catch(tenant.degradedContext('keyword-narrative'));
   const canonicalProfile = businessCtx?.canonical ? businessCtx.profile : null;
 
   // Same 90-day evidence window every other "which real page owns this"

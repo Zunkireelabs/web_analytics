@@ -32,8 +32,8 @@ export function jobKeyFor(jobName, siteId) {
 // never matches the WHERE clause, so a concurrent caller's UPDATE is a
 // no-op and RETURNING reports nothing back to it. That is the whole lock in
 // one round trip; there is no separate SELECT to race against.
-async function tryAcquire(jobKey, ownerId, leaseMs) {
-  const { rows } = await query(
+async function tryAcquire(jobKey, ownerId, leaseMs, run = query) {
+  const { rows } = await run(
     `INSERT INTO job_locks (job_key, owner_id, acquired_at, heartbeat_at, expires_at)
      VALUES ($1, $2, now(), now(), now() + ($3 || ' milliseconds')::interval)
      ON CONFLICT (job_key) DO UPDATE
@@ -45,16 +45,18 @@ async function tryAcquire(jobKey, ownerId, leaseMs) {
   return rows[0]?.owner_id === ownerId;
 }
 
-async function heartbeat(jobKey, ownerId, leaseMs) {
-  await query(
+async function heartbeat(jobKey, ownerId, leaseMs, run = query) {
+  const r = await run(
     `UPDATE job_locks SET heartbeat_at = now(), expires_at = now() + ($3 || ' milliseconds')::interval
      WHERE job_key = $1 AND owner_id = $2`,
     [jobKey, ownerId, leaseMs],
   );
+  // The lease expired while this run was still going (renewals failed, e.g. a read-only database) and may now belong to another process: say so, so two copies running at once is visible.
+  if (r.rowCount === 0) console.error(`[job-lock] lease for ${jobKey} was lost while it was running; another process may start the same work`);
 }
 
-async function release(jobKey, ownerId) {
-  await query(`DELETE FROM job_locks WHERE job_key = $1 AND owner_id = $2`, [jobKey, ownerId]);
+async function release(jobKey, ownerId, run = query) {
+  await run(`DELETE FROM job_locks WHERE job_key = $1 AND owner_id = $2`, [jobKey, ownerId]);
 }
 
 // Runs `fn` only while holding the lease for `jobKey`; returns
@@ -62,12 +64,20 @@ async function release(jobKey, ownerId) {
 // process already holds it. The lease is renewed on a timer for the
 // duration of fn and always released (or left to expire, if the process is
 // killed) once fn settles — success or throw.
-export async function withJobLock(jobKey, fn, { leaseMs = LEASE_MS, heartbeatMs = HEARTBEAT_MS } = {}) {
+export async function withJobLock(jobKey, fn, { leaseMs = LEASE_MS, heartbeatMs = HEARTBEAT_MS, maxHoldMs = Infinity } = {}) {
   const ownerId = `${process.pid}:${randomUUID().slice(0, 8)}`;
   const acquired = await tryAcquire(jobKey, ownerId, leaseMs);
   if (!acquired) return { ran: false, reason: 'locked' };
 
+  const startedAt = Date.now();
+  // maxHoldMs: a holder that is still pending after this long (a hung call that never returns) stops renewing, so the lease expires on its own and the work is no longer blocked
+  // for everyone else. 2026-12-12..16: a hung shipping run kept two GitHub-credential leases renewed for days. shortcut: the hung call itself is not cancelled, only no longer protected.
   const timer = setInterval(() => {
+    if (Date.now() - startedAt > maxHoldMs) {
+      clearInterval(timer);
+      console.error(`[job-lock] ${jobKey} has been held for over ${Math.round(maxHoldMs / 60_000)} min; its lease is no longer renewed and will expire`);
+      return;
+    }
     heartbeat(jobKey, ownerId, leaseMs).catch((err) => {
       console.error(`[job-lock] heartbeat failed for ${jobKey}:`, err.message);
     });
@@ -92,4 +102,22 @@ export async function jobLockInfo(jobKey) {
   const { rows } = await query(
     'SELECT acquired_at, heartbeat_at FROM job_locks WHERE job_key = $1 AND expires_at > now()', [jobKey]);
   return rows[0] || null;
+}
+
+// A lease you hold until you call the returned release(): the building block for "at most N of these at once" and "one
+// worker per page", replacing Postgres SESSION advisory locks, which break behind the transaction pooler (each statement
+// may land on a different backend, so the lock is taken on one and "unlocked" on another: "you don't own a lock of type
+// ExclusiveLock", and the original lock leaks). Returns null when someone else holds it, else an async release().
+// The lease is renewed while held and expires by itself if this process dies, so a crashed holder frees it within leaseMs.
+export async function acquireLease(jobKey, { leaseMs = 2 * 60 * 1000, heartbeatMs = 30 * 1000, run = query } = {}) {
+  const ownerId = `${process.pid}:${randomUUID().slice(0, 8)}`;
+  if (!(await tryAcquire(jobKey, ownerId, leaseMs, run))) return null;
+  const timer = setInterval(() => { heartbeat(jobKey, ownerId, leaseMs, run).catch(() => {}); }, heartbeatMs);
+  timer.unref?.();
+  let done = false;
+  return async () => {
+    if (done) return; done = true;
+    clearInterval(timer);
+    await release(jobKey, ownerId, run).catch(() => {}); // not released: it expires on its own
+  };
 }

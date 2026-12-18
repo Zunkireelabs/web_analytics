@@ -36,6 +36,7 @@
 // deploy, or an editor's next Studio publish) will carry it live. Reporting a
 // rebuild that didn't happen would be the actual failure.
 
+import { publicFetch } from '../lib/public-fetch.js';
 import { createHmac } from 'node:crypto';
 
 const REBUILD_TIMEOUT_MS = 15_000;
@@ -69,7 +70,7 @@ export async function triggerCmsRebuild(site) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REBUILD_TIMEOUT_MS);
   try {
-    const res = await fetch(url, {
+    const res = await publicFetch(url, {
       method: 'POST',
       signal: controller.signal,
       headers: { 'Content-Type': 'application/json', 'sanity-webhook-signature': `t=${timestamp},v1=${signature}` },

@@ -1,12 +1,25 @@
 import { query } from '../db.js';
 import { devFixedCode } from '../store/login-codes.js';
+import { createRateLimiter } from '../free-audit/rateLimit.js';
 
 // Fixed-window counters kept in Postgres (migration 209), so a limit holds across every app instance.
 // A route is limited twice over — per IP and per normalised address — so neither one noisy IP
 // guessing many accounts nor many IPs hammering one account gets through.
 
-// Counts one hit and says whether it is within the limit. Fails OPEN on a database error: a limiter
-// that cannot reach its store must not lock every customer out of signing in.
+// When the store is unreachable the SAME limit still applies, counted in this process's memory (one limiter per rule). People can still sign in, but a store
+// fault no longer lifts every limit: guessing codes or passwords stays throttled. shortcut: counts are per instance; APP_INSTANCES splits the limit so the total stays near the real one, still approximate until the store is back.
+const memory = new Map();
+function hitInMemory(key, limit, windowSec) {
+  // APP_INSTANCES = how many app containers run; each counts alone while the store is down, so each takes its share of the limit.
+  const instances = Math.max(1, Math.floor(Number(process.env.APP_INSTANCES) || 1));
+  limit = Math.max(1, Math.floor(limit / instances));
+  const rule = `${limit}:${windowSec}`;
+  if (!memory.has(rule)) memory.set(rule, createRateLimiter({ windowMs: windowSec * 1000, max: limit }));
+  const wait = memory.get(rule)(key);
+  return { allowed: wait === 0, retryAfter: wait };
+}
+
+// Counts one hit and says whether it is within the limit. On a database error it degrades to the in-memory limit above instead of allowing everything.
 export async function hit(key, limit, windowSec, { run = query } = {}) {
   try {
     const { rows } = await run(
@@ -21,8 +34,8 @@ export async function hit(key, limit, windowSec, { run = query } = {}) {
     if (Math.random() < 0.01) run(`DELETE FROM rate_limits WHERE window_start < now() - interval '1 day'`).catch(() => {});
     return { allowed: count <= limit, retryAfter };
   } catch (err) {
-    console.error('[rate-limit] store unavailable, allowing the request:', err.message);
-    return { allowed: true, retryAfter: 0 };
+    console.error('[rate-limit] store unavailable, using the in-memory limit:', err.message);
+    return hitInMemory(key, limit, windowSec);
   }
 }
 

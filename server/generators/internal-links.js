@@ -5,6 +5,7 @@ import { filterByScope, crossSiteLinkTargets, linkTargetAllowed } from '../agent
 import { callLLMForJson } from '../llm.js';
 import { findLinkSuggestionIssues } from './lib/output-guard.js';
 import { llmFailure } from './lib/llm-error.js';
+import { untrustedPageText } from './lib/untrusted-text.js';
 
 export const meta = {
   id: 'internal-links',
@@ -78,7 +79,7 @@ export async function generate({ siteId, params }) {
     'naturally insertable into the given page text, a targetUrl chosen ONLY from the candidate list given (never ' +
     'invent a URL not in that list), and a one-sentence rationale. Respond with ONLY a JSON array: ' +
     '[{"anchorText": "...", "targetUrl": "...", "rationale": "..."}]';
-  const user = `Source page text: ${fetched.analysis.bodyText.slice(0, 2500)}\n\nCandidate target URLs:\n${candidates.join('\n')}`;
+  const user = `Source page text: ${untrustedPageText(fetched.analysis.bodyText.slice(0, 2500))}\n\nCandidate target URLs:\n${candidates.join('\n')}`;
   let suggestions;
   try {
     suggestions = await callLLMForJson(system, user, { task: 'content', maxTokens: 600, generatorId: meta.id, siteId, pageUrl: page });
@@ -111,7 +112,7 @@ export async function generate({ siteId, params }) {
       const retrySystem = 'You are an SEO editor. Each item below is an internal link whose anchor text does not describe its target page. ' +
         'Rewrite the anchor text so it is a short phrase (2-6 words) built from the target page\'s real title, and that still reads naturally in the source page. ' +
         'Keep each targetUrl exactly as given. Respond with ONLY a JSON array: [{"anchorText": "...", "targetUrl": "...", "rationale": "..."}]';
-      const retryUser = `Source page text: ${fetched.analysis.bodyText.slice(0, 1500)}\n\nLinks to fix:\n` +
+      const retryUser = `Source page text: ${untrustedPageText(fetched.analysis.bodyText.slice(0, 1500))}\n\nLinks to fix:\n` +
         withTitles.map((s) => `- targetUrl: ${s.targetUrl}\n  targetTitle: ${s.targetTitle || '(not available: use the URL slug)'}\n  rejected anchor: ${s.anchorText}`).join('\n');
       const retried = await callLLMForJson(retrySystem, retryUser, { task: 'content', maxTokens: 600, generatorId: meta.id, siteId, pageUrl: page });
       const rewrites = (Array.isArray(retried) ? retried : [])

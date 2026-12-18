@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeProviderFacts, computeBlendedVisibilityPct, computeVoiceAndGap, verifyExtractedCompetitors, promptNamesCompany } from './ai-recommendation.js';
+import { computeProviderFacts, computeBlendedVisibilityPct, computeVoiceAndGap, verifyExtractedCompetitors, promptNamesCompany, detectMention } from './ai-recommendation.js';
 
 // These exercise the pure, DB/API-free aggregation math only — the same
 // functions run() itself calls. No real DB, no real provider calls: every
@@ -171,5 +171,24 @@ describe('promptNamesCompany — a question that names the brand is not a visibi
     assert.equal(promptNamesCompany('Best AI companies in Kathmandu', 'Zunkiree Labs', 'zunkireelabs.com'), false);
     assert.equal(promptNamesCompany('', 'Zunkiree Labs', 'zunkireelabs.com'), false);
     assert.equal(promptNamesCompany(null, 'Zunkiree Labs', null), false);
+  });
+});
+
+describe('detectMention aliases', () => {
+  const hit = (text, name, domain) => detectMention(text, name, domain);
+  test('short brand matches the registered name and the other way round', () => {
+    assert.equal(hit('Try Admizz for UK admissions.', 'Admizz Education Pvt Ltd', 'admizz.com'), true);
+    assert.equal(hit('Try Admizz Education Pvt. Ltd. first.', 'Admizz', 'admizz.com'), true);
+    assert.equal(hit('Admizz Education is well known.', 'Admizz Education Pvt Ltd', null), true);
+  });
+  test('no substring or generic-word matches', () => {
+    assert.equal(hit('Admizzions are open.', 'Admizz Education Pvt Ltd', 'admizz.com'), false);
+    assert.equal(hit('Admizz\u00e9 is a cafe.', 'Admizz', null), false);
+    assert.equal(hit('Good education matters.', 'Admizz Education Pvt Ltd', 'admizz.com'), false);
+    // Without the domain vouching for it, the first word alone is not the company.
+    assert.equal(hit('A global market.', 'Global Education Pvt Ltd', 'geduconsult.com'), false);
+  });
+  test('a Nepali name is found, including with an attached postposition', () => {
+    assert.equal(hit('\u090f\u0921\u092e\u093f\u091c\u0932\u0947 \u0938\u0939\u092f\u094b\u0917 \u0917\u0930\u094d\u091b', '\u090f\u0921\u092e\u093f\u091c', null), true);
   });
 });

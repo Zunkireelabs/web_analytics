@@ -132,6 +132,7 @@ const REPORT_ONLY_GENERATORS = {
 // that was already on the page).
 const MIN_EXCERPT_CHARS = 40;
 const EXCERPT_MATCH_CHARS = 70;
+const MIN_TITLE_NEEDLE_CHARS = 15;
 
 // Walks a draft's generated content and returns the longest natural-language
 // string in it. Generator-agnostic on purpose: content shapes differ per
@@ -172,6 +173,12 @@ export function excerptNeedle(excerpt) {
   if (excerpt.length <= EXCERPT_MATCH_CHARS) return excerpt;
   const start = Math.floor((excerpt.length - EXCERPT_MATCH_CHARS) / 2);
   return excerpt.slice(start, start + EXCERPT_MATCH_CHARS);
+}
+
+// Every file path the draft is known to have written: the applied files, the content's own filePath, and the draft's target_file_path column.
+// Reading only appliedFiles left a large share of merged drafts "unverifiable" although the file they wrote was recorded.
+export function appliedFilePaths(draft) {
+  return [...new Set([...(draft?.content?.appliedFiles || []).map((f) => f?.filePath), draft?.content?.filePath, draft?.target_file_path].filter((p) => typeof p === 'string' && p))];
 }
 
 function pageUrlFor(draft) {
@@ -282,17 +289,19 @@ export function verificationMethodFor(draft, { siteOrigin = null, newPageUrl = n
   // the live page; otherwise fall back to the merged branch, which is still
   // real evidence that the change landed even though it says nothing about
   // whether it is live.
-  const excerpt = longestTextExcerpt(draft?.content);
-  const needle = excerptNeedle(excerpt);
+  // A blog post is identified by its title, which is on the live page by construction. The longest-prose heuristic picks a FAQ answer or a code sample for these posts,
+  // which the site renders differently from the draft: it failed 58 of 59 posts that were live.
+  const title = type === 'blog-outline' ? String(draft?.content?.title || '').replace(/\s+/g, ' ').trim() : '';
+  const needle = title.length >= MIN_TITLE_NEEDLE_CHARS ? title.slice(0, EXCERPT_MATCH_CHARS) : excerptNeedle(longestTextExcerpt(draft?.content));
   if (!needle) {
-    const files = (draft?.content?.appliedFiles || []).map((f) => f?.filePath).filter(Boolean);
+    const files = appliedFilePaths(draft);
     if (files.length) return { method: VERIFICATION_METHOD.REPO_FILE, expected: { files } };
     return { method: VERIFICATION_METHOD.UNVERIFIABLE, reason: 'This draft shipped no prose long enough to identify on the live page, and recorded no file path to re-read.' };
   }
   if (page) {
     return { method: VERIFICATION_METHOD.PAGE_CONTENT, target: page, expected: { needle } };
   }
-  const files = (draft?.content?.appliedFiles || []).map((f) => f?.filePath).filter(Boolean);
+  const files = appliedFilePaths(draft);
   if (files.length) return { method: VERIFICATION_METHOD.REPO_FILE, expected: { files, needle } };
   return { method: VERIFICATION_METHOD.UNVERIFIABLE, reason: 'This change has no public URL and no recorded file path, so there is nothing to re-read.' };
 }
@@ -371,12 +380,28 @@ export async function attachDeploymentToDraftVerifications(siteId, draftId, depl
 // no site-level "is it due" marker to check first. 'awaiting-deployment' rows
 // are due again too: they are changes that were checked while their deploy was
 // still propagating, and they are meant to come back around.
+// A page that could not be fetched is a transient fact, not a verdict: it is looked at again with a growing gap (3h, 6h, 12h, then daily) until this
+// many attempts have been spent, and only then left as 'unreachable' (a visible, final answer).
+export const UNREACHABLE_MAX_ATTEMPTS = Number(process.env.FIX_VERIFY_UNREACHABLE_MAX) || 5;
+export const unreachableDelayHours = (attemptsSoFar) => Math.min(24, 3 * 2 ** Math.max(0, attemptsSoFar));
+
+export async function recordUnreachable(id, evidence) {
+  const { rows } = await query(
+    `UPDATE fix_verifications
+        SET outcome = 'unreachable', evidence = $2, checked_at = now(), attempts = attempts + 1,
+            verify_after = now() + (LEAST(24, 3 * power(2, attempts)) * interval '1 hour')
+      WHERE id = $1 RETURNING *`,
+    [id, JSON.stringify(evidence ?? null)]
+  );
+  return rows[0] || null;
+}
+
 export async function getDueVerifications(limit = 50) {
   const { rows } = await query(
     `SELECT * FROM fix_verifications
-      WHERE outcome IN ('pending', 'awaiting-deployment') AND verify_after <= now()
+      WHERE (outcome IN ('pending', 'awaiting-deployment') OR (outcome = 'unreachable' AND attempts < $2)) AND verify_after <= now()
       ORDER BY verify_after ASC LIMIT $1`,
-    [limit]
+    [limit, UNREACHABLE_MAX_ATTEMPTS]
   );
   return rows;
 }

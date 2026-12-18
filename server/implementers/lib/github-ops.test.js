@@ -149,7 +149,8 @@ describe('family-write marker on same-day _data batches', () => {
     defaults.getBranchSha = async () => 'sha123';
     defaults.createBranch = async () => ({});
     defaults.commitFilesAtomic = async (site, branch, files, message) => { captured = message; return { sha: 'new' }; };
-    defaults.getFileContent = async () => { throw new Error('should not be called when target.exists is false'); };
+    // The section-preservation gate reads the base file (null: a new file); nothing may read a batch branch that does not exist yet.
+    defaults.getFileContent = async (s, p, ref) => { if (ref === 'main') return null; throw new Error('should not be called when target.exists is false'); };
 
     try {
       const result = await pushDraftBranch(
@@ -173,7 +174,7 @@ describe('family-write marker on same-day _data batches', () => {
     defaults.getBranchSha = async () => 'sha123';
     defaults.createBranch = async () => ({});
     defaults.commitFilesAtomic = async (site, branch, files, message) => { captured = message; return { sha: 'new' }; };
-    defaults.getFileContent = async () => { throw new Error('should not be consulted — global-by-design short-circuits the _data diff check'); };
+    defaults.getFileContent = async (s, p, ref) => { if (ref === 'main') return null; throw new Error('should not be consulted — global-by-design short-circuits the _data diff check'); };
 
     try {
       const result = await pushDraftBranch(

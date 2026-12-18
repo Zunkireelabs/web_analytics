@@ -1,4 +1,4 @@
-import { test, describe, after } from 'node:test';
+import { test, describe, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { runAgentLoop } from './agent-loop.js';
 import { createSandbox, destroySandbox } from './sandbox.js';
@@ -224,7 +224,11 @@ describe('OpenAI limit -> carry on with Claude', () => {
 
 describe('runAgentLoop — OpenAI limit exceeded falls back to Claude for the SAME repair', () => {
   const env = { ...process.env };
-  const restore = () => { for (const k of ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'NATIVE_REPAIR_PROVIDER']) { if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k]; } };
+  // The worker-mode and pause switches decide the provider BEFORE OpenAI is ever tried (that is the production rule), so these tests must not inherit them from the machine.
+  const KEYS = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'NATIVE_REPAIR_PROVIDER', 'LLM_WORKER_MODE', 'LLM_WORKER_FALLBACK', 'LLM_OPENAI_PAUSED'];
+  const restore = () => { for (const k of KEYS) { if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k]; } };
+  beforeEach(() => { for (const k of ['LLM_WORKER_MODE', 'LLM_WORKER_FALLBACK', 'LLM_OPENAI_PAUSED']) delete process.env[k]; });
+  afterEach(restore);
   const run = async (extra) => {
     const sandbox = await createSandbox();
     try {

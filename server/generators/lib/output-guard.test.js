@@ -129,12 +129,15 @@ describe('buildMergeValues refuses bad drafts (hand-built and auto-built alike)'
     const s = buildMergeValues('schema', { jsonLd: { '@context': 'https://schema.org', '@type': 'Article', headline: 'Real' } });
     assert.equal(s.ok, true);
   });
-  test('internal-links: a mismatched anchor and an unresolved target are refused', () => {
-    const bad = buildMergeValues('internal-links', { suggestions: [{ targetUrl: '/nepali-ai-guide', anchorText: 'strong English proficiency' }] });
-    assert.equal(bad.ok, false);
-    const unresolved = buildMergeValues('internal-links', { suggestions: [{ targetUrl: '/nepali-ai-guide', anchorText: 'Nepali AI guide' }] }, 'visible', {}, null, { resolveLinkTarget: () => false });
-    assert.equal(unresolved.ok, false);
-    const good = buildMergeValues('internal-links', { suggestions: [{ targetUrl: '/nepali-ai-guide', anchorText: 'Nepali AI guide' }] }, 'visible', {}, null, { resolveLinkTarget: () => true });
+  test('internal-links: a mismatched anchor and an unresolved target are refused; a good link passes', () => {
+    // The site's OWN related-links template: without one the builder refuses earlier ("a look is never invented"), and the guard would never be reached.
+    const own = { internalLinks: { wrapper: '<nav class="related">\n{{ROWS}}\n</nav>', row: '<a class="site-link" href="{{URL}}">{{ANCHOR_TEXT}}</a>' } };
+    const mk = (anchorText, opts) => buildMergeValues('internal-links', { suggestions: [{ targetUrl: '/nepali-ai-guide', anchorText }] }, 'visible', own, null, opts);
+    const bad = mk('strong English proficiency', {});
+    assert.equal(bad.ok, false); assert.equal(bad.reason, 'output-guard');
+    const unresolved = mk('Nepali AI guide', { resolveLinkTarget: () => false });
+    assert.equal(unresolved.ok, false); assert.equal(unresolved.reason, 'output-guard');
+    const good = mk('Nepali AI guide', { resolveLinkTarget: () => true });
     assert.equal(good.ok, true);
   });
 });

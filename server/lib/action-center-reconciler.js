@@ -784,7 +784,7 @@ export async function reconcileSite(siteId, { idleHours = IDLE_RECLAIM_HOURS, ap
 // every site buys nothing here — the work is small per site and never
 // latency-critical.
 export async function reconcileAllSites({ idleHours = IDLE_RECLAIM_HOURS, apply = true, log = console.log } = {}) {
-  const { rows: sites } = await query('SELECT id, client_number FROM sites ORDER BY id');
+  const { rows: sites } = await query("SELECT id, client_number FROM sites WHERE status IS DISTINCT FROM 'soft_deleted' ORDER BY id");
   const results = [];
   for (const site of sites) {
     const clientLabel = site.client_number ? `client #${site.client_number}` : `site ${site.id}`;

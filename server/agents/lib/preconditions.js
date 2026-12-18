@@ -191,7 +191,8 @@ export const productKnowledgeCheck = {
   appliesTo: (ctx) => ctx.site?.property_type === 'product' && PRODUCT_COPY_ACTION_TYPES.has(ctx.actionType),
   async run(ctx) {
     const { loadTenantContext } = await import('../../lib/tenant-context.js');
-    const tenant = await loadTenantContext(ctx.siteId, { site: ctx.site });
+    // A failed load means "cannot tell", never "no verified product knowledge" (it used to read an outage as an empty list).
+    const tenant = await loadTenantContext(ctx.siteId, { site: ctx.site }).catch(() => null);
     if (!tenant) return null;
     return tenant.productKnowledge?.length
       ? { ok: true }
@@ -213,6 +214,7 @@ export const designCompletenessCheck = {
     const a = assessDesignCompleteness(ctx.site?.url_file_map?.siteRoot?.designProfile || null, {
       actionType: ctx.actionType, pageRole: ctx.pageRole || null,
       inlineProse: ctx.site?.url_file_map?.siteRoot?.inlineProse || null,
+      clonedFromSibling: ctx.actionType === 'landing-page' && ctx.site?.url_file_map?.newContentTargets?.['landing-page']?.mode === 'clone-sibling',
     });
     return a.ok ? { ok: true } : { ok: false, reason: 'design-incomplete', detail: describeBlocks(a) };
   },

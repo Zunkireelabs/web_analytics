@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { summary, engineRows, groupWords, shipIds, trend, MAX_SHIP } from './ai-visibility-view.js';
+import { summary, engineRows, groupWords, shipIds, trend, MAX_SHIP, checkAge } from './ai-visibility-view.js';
 
 describe('headline', () => {
   test('N of M, with a percentage', () => assert.deepEqual(summary([{}, {}], [{}, {}, {}]), { n: 2, total: 5, pct: 40 }));
@@ -47,4 +47,14 @@ describe('trend', () => {
     assert.deepEqual(trend([{ pct: 40 }, { pct: 40 }]), { dir: 'same', points: 0 });
     assert.equal(trend([{ pct: 40 }]), null);
   });
+});
+
+describe('checkAge', () => {
+  const now = Date.parse('2026-12-15T10:00:00Z');
+  test('today, one day, many days', () => {
+    assert.equal(checkAge('2026-12-15', now), 'today');
+    assert.equal(checkAge('2026-12-14', now), '1 day ago');
+    assert.equal(checkAge('2026-12-05T00:00:00.000Z', now), '10 days ago');
+  });
+  test('an unreadable date says nothing', () => assert.equal(checkAge('x', now), ''));
 });

@@ -206,7 +206,8 @@ export async function captureTemplateBaseline({ urls, viewports = MEASURE_VIEWPO
       if (usable) sampled.push(url);
     }
   } finally { await browser.close().catch(() => {}); }
-  if (!sampled.length) return { status: 'failed', error: errors[0] || 'no page of the template had a body region to measure' };
+  // `skipped` rides along: a capture where every page failed to load is usually a throttled or slow moment, and captureWithRetry only takes a second try when it sees skipped pages.
+  if (!sampled.length) return { status: 'failed', error: errors[0] || 'no page of the template had a body region to measure', skipped: skipped.length ? skipped : null };
   const tokens = {}; const disagreements = [];
   for (const vp of viewports) { const { merged, disagreements: d } = mergeSamples(perViewport[vp.name], vp.name); tokens[vp.name] = merged; disagreements.push(...d); }
   const { patterns, vocabulary } = mergePatterns(extrasDesktop);

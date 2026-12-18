@@ -25,7 +25,9 @@ export default function AiVisibility() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(null);
 
-  const loadBoard = useCallback(() => api.aiVisibility.board().then(setBoard).catch(() => setBoard({ engines: [], seen: [], missing: [], words: [], suggestions: [], trackedCount: 0 })), []);
+  const [boardError, setBoardError] = useState(null);
+  // A failed load is an error, never an empty board: "nothing seen yet" would be a claim about the data we could not read.
+  const loadBoard = useCallback(() => api.aiVisibility.board().then((b) => { setBoard(b); setBoardError(null); }).catch((e) => setBoardError(e.message || 'Could not load AI visibility.')), []);
 
   useEffect(() => {
     let cancelled = false;
@@ -59,13 +61,18 @@ export default function AiVisibility() {
   }
 
   const addPrompt = async (text) => { await api.aiVisibility.addPrompt(text); await loadBoard(); };
-  const loading = board === null;
+  const loading = board === null && !boardError;
 
   return (
     <div className="max-w-[1360px] mx-auto px-4 md:px-6 pt-6 pb-12 fade-up">
       <PageIntro title="AI visibility" subtitle={view === 'crawlers' ? 'Which AI bots read your website' : 'When buyers ask AI about what you sell, are you the answer?'} />
       <div className="mb-3"><SegmentedTabs options={[{ value: 'answers', label: 'Answers' }, { value: 'crawlers', label: 'Crawlers' }]} value={view} onChange={setView} /></div>
-      {view === 'crawlers' ? <CrawlersTab /> : <>
+      {view === 'crawlers' ? <CrawlersTab /> : boardError ? (
+        <div role="alert" className="rounded-card bg-[#fdecec] text-[#b42318] text-sm px-4 py-3 flex items-center justify-between gap-3">
+          <span>We couldn't load your AI visibility results ({boardError}). Nothing here means "not seen" until it loads.</span>
+          <button type="button" className="underline shrink-0" onClick={() => { setBoardError(null); loadBoard(); }}>Try again</button>
+        </div>
+      ) : <>
 
       <Headline summary={summarize(board?.seen || [], board?.missing || [])} trend={trendOf(ai?.history)} lastChecked={ccData?.aiRecommendationMeta?.lastRunAt}
         engines={engineRows(engines, board?.seen || [], board?.missing || [])} active={engine} onPick={setEngine} loading={loading} />

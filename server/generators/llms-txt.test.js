@@ -1,3 +1,4 @@
+import { ANSWER_CRAWLER_TOKENS } from '../ai-crawlers/bots.js';
 import { test, describe, mock } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -95,14 +96,18 @@ describe('renderLlmsTxt', () => {
 // replaced that with a deterministic builder that only ever appends to real
 // existing content, or returns null when nothing needs to change.
 describe('buildRobotsDirectives', () => {
-  test('no existing robots.txt: builds a fresh minimal file allowing all 5 named AI crawlers and blocking Bytespider', () => {
+  test('no existing robots.txt: builds a fresh minimal file allowing the named AI crawlers and blocking Bytespider', () => {
     const text = buildRobotsDirectives({ hasRobotsTxt: false, robotsAllowsAiCrawlers: null, robotsText: null });
-    assert.match(text, /User-agent: GPTBot\nAllow: \//);
-    assert.match(text, /User-agent: ClaudeBot\nAllow: \//);
     assert.match(text, /User-agent: PerplexityBot\nAllow: \//);
     assert.match(text, /User-agent: Google-Extended\nAllow: \//);
-    assert.match(text, /User-agent: Applebot-Extended\nAllow: \//);
+    // Training-only crawlers are the site owner's choice and get no Allow block.
+    assert.doesNotMatch(text, /User-agent: (GPTBot|ClaudeBot|Applebot-Extended)\n/);
     assert.match(text, /User-agent: Bytespider\nDisallow: \//);
+  });
+
+  test('every flagged answer crawler gets an Allow block, the search bots included', () => {
+    const text = buildRobotsDirectives({ hasRobotsTxt: true, robotsAllowsAiCrawlers: false, robotsText: 'User-agent: OAI-SearchBot\nDisallow: /\n' });
+    for (const bot of ['OAI-SearchBot', 'Claude-SearchBot', ...ANSWER_CRAWLER_TOKENS]) assert.ok(text.includes(`User-agent: ${bot}\nAllow: /`), bot);
   });
 
   test('existing robots.txt already allows AI crawlers: returns null, never fabricates a diff', () => {
@@ -115,12 +120,12 @@ describe('buildRobotsDirectives', () => {
   });
 
   test('existing robots.txt blocks AI crawlers: real existing content is preserved verbatim, new blocks only appended', () => {
-    const existing = 'User-agent: *\nDisallow: /private/\n\nUser-agent: GPTBot\nDisallow: /\n';
+    const existing = 'User-agent: *\nDisallow: /private/\n\nUser-agent: OAI-SearchBot\nDisallow: /\n';
     const text = buildRobotsDirectives({ hasRobotsTxt: true, robotsAllowsAiCrawlers: false, robotsText: existing });
     assert.match(text, /^User-agent: \*\nDisallow: \/private\//);
-    assert.match(text, /User-agent: GPTBot\nDisallow: \//); // the real original blocking line, untouched
-    assert.match(text, /User-agent: GPTBot\nAllow: \//); // the new, more-specific override appended after it
-    assert.match(text, /User-agent: ClaudeBot\nAllow: \//);
+    assert.match(text, /User-agent: OAI-SearchBot\nDisallow: \//); // the real original blocking line, untouched
+    assert.match(text, /User-agent: OAI-SearchBot\nAllow: \//); // the new, more-specific override appended after it
+    assert.match(text, /User-agent: Claude-SearchBot\nAllow: \//);
   });
 });
 

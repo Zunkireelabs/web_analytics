@@ -34,3 +34,20 @@ jobs:
         run: npm run check-error-leaks
         env:
           CI_BASE_REF: origin/${{ github.base_ref }}
+
+  test:
+    name: Server tests
+    runs-on: ubuntu-latest
+    # Becomes a merge blocker only when "Server tests" is marked required in branch protection (a repo setting); mark it once it is green.
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      # npm test sets its own throwaway DATABASE_URL and refuses any non-local one.
+      - run: npm test

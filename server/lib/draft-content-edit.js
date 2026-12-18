@@ -6,7 +6,7 @@ import { findUngroundedClaims } from '../generators/lib/claim-grounding-guard.js
 
 // Keys whose string value is wording a person may edit.
 const EDITABLE_KEY = /^(title|metatitle|selectedtitle|seotitle|description|metadescription|seodescription|headline|subheadline|heading|body|text|summary|question|answer|quickanswer|directanswer|label|alt|caption|name|translatedtitle|translatedmetadescription|translatedcontent|content)$/i;
-const NEVER = /^(groundingcontext|sources|suggestedinternallinks|suggestedfaqtopics|categories|page|pagetype|url|href|file|path|selector|image|sourcecontent|sourcetitle|sourcemetadescription|targetlanguage|publishedat|slug|id)$/i;
+const NEVER = /^(audience|groundingcontext|sources|suggestedinternallinks|suggestedfaqtopics|categories|page|pagetype|url|href|file|path|selector|image|sourcecontent|sourcetitle|sourcemetadescription|targetlanguage|publishedat|slug|id)$/i;
 const MAX_FIELDS = 80;
 const MAX_LEN = 12000;
 

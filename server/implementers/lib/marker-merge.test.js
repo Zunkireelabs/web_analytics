@@ -1910,3 +1910,14 @@ navTest("SRANK-49: production's stored links templates (2026-12-10): footer and 
   navAssert.deepEqual(verdict, { admizz: true, mobilise: true, chayce: false, superrank: false, zennly: false, zunkiree: false });
   navAssert.equal(isNavTpl({ wrapper: '<footer><ul>' }), true);
 });
+
+test('JSON-LD on the marker path escapes `<`, so a value cannot close the script tag', () => {
+  const jsonLd = { '@type': 'Thing', name: 'x</script><script>alert(1)</script>' };
+  for (const type of ['schema', 'breadcrumbs']) {
+    const res = buildMergeValues(type, { jsonLd });
+    assert.equal(res.ok, true, type);
+    const [html] = Object.values(res.values);
+    assert.equal(html.match(/<\/script>/g).length, 1, type);
+    assert.deepEqual(JSON.parse(html.replace(/^<script[^>]*>|<\/script>$/g, '')), jsonLd);
+  }
+});

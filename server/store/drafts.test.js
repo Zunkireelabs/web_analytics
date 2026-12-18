@@ -507,3 +507,10 @@ describe('countDraftsByLifecycle', () => {
     });
   });
 });
+
+test('mergeSnapshotFiles keeps the original before on a re-push, and replaces the entry on a fresh attempt', async () => {
+  const { mergeSnapshotFiles } = await import('./drafts.js');
+  const first = [{ path: 'a', before: 'v0', after: 'v1' }];
+  assert.deepEqual(mergeSnapshotFiles(first, [{ path: 'a', before: 'v1', after: 'v2' }]), [{ path: 'a', before: 'v0', after: 'v2' }]);
+  assert.deepEqual(mergeSnapshotFiles(first, [{ path: 'a', before: 'other', after: 'v2' }]), [{ path: 'a', before: 'other', after: 'v2' }]);
+});

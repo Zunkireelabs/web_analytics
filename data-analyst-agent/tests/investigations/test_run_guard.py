@@ -59,17 +59,15 @@ async def test_a_live_run_is_reported_and_a_stale_leftover_is_not():
 
 
 async def test_the_analysis_pass_does_not_start_while_another_run_is_live(monkeypatch):
-    import contextlib
     from app.analysis import run_pass
     await _clear_recent_running()
     started = []
 
-    @contextlib.asynccontextmanager
-    async def fake_track(task_type, **_):
-        started.append(task_type)
-        yield
+    async def fake_run_stages(*_a, **_k):
+        started.append("run_stages")
+        raise AssertionError("a stage ran")
 
-    monkeypatch.setattr(run_pass, "track", fake_track)
+    monkeypatch.setattr(run_pass, "run_stages", fake_run_stages)
     live = await _insert_running(hours_ago=0.5)
     try:
         await run_pass.run_analysis_pass()

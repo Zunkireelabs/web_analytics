@@ -20,6 +20,9 @@ import { pool, getOrCreateSite } from '../db.js';
 const here = dirname(fileURLToPath(import.meta.url));
 
 async function main() {
+  // One runner at a time: two deploys overlapping would apply the same file twice. Held on its own connection until the pool closes.
+  const lock = await pool.connect();
+  await lock.query('SELECT pg_advisory_lock(727001)');
   await pool.query(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       filename    TEXT PRIMARY KEY,
@@ -62,6 +65,7 @@ async function main() {
     if (rowCount) console.log(`Promoted ${rowCount} COMPANY_SITE_ID user(s) to platform_admin.`);
   }
 
+  lock.release();
   await pool.end();
   console.log('Migrations complete.');
 }

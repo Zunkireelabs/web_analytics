@@ -40,7 +40,8 @@ export async function sweepAnalystOutcomes(siteId, { getChain = getAnalystOutcom
     // null/undefined is UNKNOWN, not zero: Number(null) is 0, which would read a missing measurement as "did not improve" and send
     // it to the analyst as a miss.
     const clicksDelta = row.delta.clicks == null ? NaN : Number(row.delta.clicks);
-    const improved = Number.isFinite(clicksDelta) ? clicksDelta > 0 : null;
+    // An overlapped measurement (other changes merged on the page in the same windows) is not this generator's result.
+    const improved = Number.isFinite(clicksDelta) && !row.delta.overlap ? clicksDelta > 0 : null;
 
     // For a decline-risk conclusion, the PREDICTION was "this will keep
     // getting worse without intervention" — so confirming the prediction

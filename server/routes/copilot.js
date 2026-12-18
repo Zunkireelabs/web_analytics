@@ -1,3 +1,4 @@
+import { routeRateLimit } from '../lib/route-rate-limit.js';
 import { Router } from 'express';
 import { requireAuth } from './login.js';
 import { createConversation, listConversations, getConversation, getMessages, getRecentMessages, saveMessage } from '../store/copilot.js';
@@ -5,6 +6,7 @@ import { answerQuestion } from '../agents/lib/copilot.js';
 import { buildGreeting } from '../agents/lib/copilot-greeting.js';
 
 const router = Router();
+const aiLimit = routeRateLimit({ max: Number(process.env.AI_ROUTE_RATE_MAX) || 20 });
 
 // Client-facing as of this change: the Copilot used to be gated behind
 // requirePlatformRole('platform_admin'), so a client could never reach it at
@@ -48,7 +50,7 @@ router.get('/copilot/conversations/:id/messages', async (req, res, next) => {
 // Creates a new conversation on first ask (conversationId omitted), or
 // continues an existing one. Persists both the user's message and the
 // assistant's reply, so a reload never loses the thread.
-router.post('/copilot/ask', async (req, res, next) => {
+router.post('/copilot/ask', aiLimit, async (req, res, next) => {
   try {
     const { conversationId, message } = req.body || {};
     if (!message?.trim()) return res.status(400).json({ error: 'message is required' });

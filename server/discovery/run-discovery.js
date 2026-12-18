@@ -140,7 +140,7 @@ export async function runDiscovery(site, {
       subject: `framework:${tech.framework.id}`,
       finding: {
         id: tech.framework.id, name: tech.framework.name, kind: tech.framework.kind,
-        ambiguous: tech.framework.ambiguous, alternatives: tech.framework.alternatives,
+        ambiguous: tech.framework.ambiguous, alternatives: tech.framework.alternatives, nestedProjects: tech.framework.nestedProjects || [],
         buildScripts: tech.buildScripts, packageManager: tech.packageManager?.id ?? null,
         templateLanguages: tech.templateLanguages,
       },

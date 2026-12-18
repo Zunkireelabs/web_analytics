@@ -87,6 +87,10 @@ export const RELEVANCE_MULTIPLIER = Object.freeze({
   core: 1.5, adjacent: 1.15, peripheral: 0.7, unrelated: 0.3, unknown: 1,
 });
 
+// The keyword-gap classifier (analyst-seo-mapping.js classifyGapRelevance) speaks a different vocabulary: direct / supporting / unrelated.
+// Looked up directly, 'direct' and 'supporting' matched nothing and silently scored 1, so a direct hit ranked the same as an unknown.
+export const RELEVANCE_ALIASES = Object.freeze({ direct: 'core', supporting: 'adjacent' });
+
 // Weak evidence for relevance should not get the full multiplier — see
 // describeTenantForRelevance's confidence ladder. A 'core' verdict derived
 // from an industry string is not the same claim as one derived from
@@ -187,7 +191,10 @@ export function scoreTopicCandidate(candidate = {}) {
       ? demandBase * (0.5 + 0.5 * trendStrength)
       : demandBase;
 
-  const relevanceLevel = candidate.relevance?.productRelevance || 'unknown';
+  const relevanceGiven = candidate.relevance?.productRelevance || 'unknown';
+  const relevanceLevel = RELEVANCE_ALIASES[relevanceGiven] || relevanceGiven;
+  // A label in neither vocabulary is reported (components.relevanceRecognized) and scored neutral, never mistaken for a real verdict.
+  const relevanceRecognized = relevanceLevel in RELEVANCE_MULTIPLIER;
   const rawRelevance = RELEVANCE_MULTIPLIER[relevanceLevel] ?? 1;
   const damping = RELEVANCE_CONFIDENCE_DAMPING[candidate.relevance?.confidence || 'unknown'] ?? 0.4;
   // Damping pulls the multiplier TOWARD 1 (neutral), not toward 0. Weak
@@ -218,6 +225,7 @@ export function scoreTopicCandidate(candidate = {}) {
     volumeTrend: candidate.demand?.volumeTrend ?? null,
     trendStrength,
     relevanceLevel,
+    relevanceRecognized,
     relevanceConfidence: candidate.relevance?.confidence || 'unknown',
     relevanceMultiplier: round(relevanceMultiplier),
     goalLevel,

@@ -57,6 +57,24 @@ export function assessForecastSkill(scorecard) {
   return out;
 }
 
+// Page-decline predictions (insights the weekly page model writes, evidence.source === 'predict') are a different model from the daily
+// forecast, so they get their own verdict from the scorecard's page_decline_warnings: how often a page the model said would fall really fell.
+// The model only speaks at a likelihood of 0.5 or more, so a hit rate under 0.5 on enough resolved outcomes is worse than not predicting.
+// `warnings` -> { verdict, scored, hitRate, reason }
+export function assessPageDeclineSkill(warnings) {
+  const scored = Number(warnings?.n) || 0;
+  const hitRate = warnings?.hit_rate == null ? null : Number(warnings.hit_rate);
+  if (scored < MIN_SCORED_FOR_SKILL || hitRate == null) {
+    return { verdict: SKILL.UNPROVEN, scored, hitRate, reason: `only ${scored} resolved page-decline prediction(s) so far (needs ${MIN_SCORED_FOR_SKILL}): accuracy is not yet measured` };
+  }
+  if (hitRate >= MIN_BEATS_BASELINE_SHARE) {
+    return { verdict: SKILL.PROVEN, scored, hitRate, reason: `${Math.round(hitRate * 100)}% of ${scored} resolved page-decline predictions really fell` };
+  }
+  return { verdict: SKILL.WORSE, scored, hitRate, reason: `only ${Math.round(hitRate * 100)}% of ${scored} resolved page-decline predictions really fell, below the 50% the model claims` };
+}
+
+export const isPageDeclineInsight = (insight) => insight?.evidence?.source === 'predict';
+
 // The verdict for one metric. A metric the scorecard has no row for is UNPROVEN, never assumed proven.
 export function skillForMetric(skillByMetric, metricKey) {
   return (skillByMetric && skillByMetric[metricKey]) || {
@@ -74,7 +92,7 @@ export async function loadForecastSkill(siteId, { call } = {}) {
     const scorecard = call
       ? await call(`/clients/${siteId}/prediction-scorecard`)
       : await callDataAnalystAgent(`/clients/${siteId}/prediction-scorecard`);
-    return { available: true, byMetric: assessForecastSkill(scorecard) };
+    return { available: true, byMetric: assessForecastSkill(scorecard), pageDecline: assessPageDeclineSkill(scorecard?.page_decline_warnings) };
   } catch (err) {
     return { available: false, byMetric: {}, error: err.message };
   }
@@ -85,7 +103,8 @@ export async function loadForecastSkill(siteId, { call } = {}) {
 export function annotateForecastSkill(insights, skill) {
   return (insights || []).map((insight) => {
     if (insight.insight_type !== 'forecast_risk') return insight;
-    const s = skillForMetric(skill?.byMetric, insight.metric_key);
+    // A page-decline prediction is judged on its own record, never on the daily forecast's verdict for gsc_clicks.
+    const s = isPageDeclineInsight(insight) ? (skill?.pageDecline || assessPageDeclineSkill(null)) : skillForMetric(skill?.byMetric, insight.metric_key);
     return { ...insight, forecastSkill: s.verdict, forecastSkillReason: s.reason };
   });
 }

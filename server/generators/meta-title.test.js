@@ -250,7 +250,7 @@ describe('meta-title generator — per-site titleClaimBans', () => {
   test('the caution note never goes into content, which the apply step reads', async () => {
     siteRow = bannedSite;
     const { content } = await generate({ siteId: 1, params: { query: 'q' } });
-    assert.deepEqual(Object.keys(content).sort(), ['metaDescription', 'page', 'query', 'titles']);
+    assert.deepEqual(Object.keys(content).sort(), ['groundingContext', 'metaDescription', 'page', 'query', 'titles']);
   });
 
   test('a site with no titleClaimBans is unaffected', async () => {

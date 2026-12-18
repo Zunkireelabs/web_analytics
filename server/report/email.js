@@ -1,3 +1,4 @@
+import { isNotificationSuppressed } from '../lib/notification-suppression.js';
 import nodemailer from 'nodemailer';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -195,6 +196,7 @@ export function dailySummaryHtml(narrative) {
 }
 
 export async function sendDailyEmail(site, reportDate, day, narrative) {
+  if (isNotificationSuppressed(site)) { console.log(`[email] site ${site?.id}: notifications suppressed — daily email not sent.`); return false; }
   const recipient = site.report_email_to || process.env.REPORT_EMAIL_TO;
   const transporter = getTransporter();
   if (!transporter || !recipient) {
@@ -765,6 +767,7 @@ export const sendAccessRequestStaffNotice = (o) => sendBuilt({ to: staffNoticeRe
 // REPORT_EMAIL_TO), since these are genuinely per-site events, unlike the
 // fixed internal staff recipients above (staffNoticeRecipients).
 export async function sendNotificationEmail(site, events) {
+  if (isNotificationSuppressed(site)) { console.log(`[email] site ${site?.id}: notifications suppressed — alert email not sent.`); return false; }
   const recipient = site.report_email_to || process.env.REPORT_EMAIL_TO;
   const transporter = getTransporter();
   if (!transporter || !recipient) {

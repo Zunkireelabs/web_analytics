@@ -27,12 +27,14 @@ describe('geo-signals — recommendationsFor', () => {
     assert.equal(recs[0].generatorId, null, 'schema.js can never honestly draft Review schema without real review data on the page — see the rule\'s own comment');
   });
 
-  test('the other three GEO signals still route to a real generator', () => {
+  test('a missing publish date is informational only: no draft may invent one', () => {
+    const recs = recommendationsFor(analysisWith({ hasFreshnessSignal: false }), '/p', 'query', []);
+    assert.equal(recs.length, 1);
+    assert.equal(recs[0].generatorId, null);
+  });
+
+  test('the other two GEO signals still route to a real generator', () => {
     const cases = [
-      // Routed to 'schema' (dateModified/datePublished JSON-LD), not
-      // expand-content's 'freshness-date' focus — that focus drafts a
-      // VISIBLE "Last Updated" section. See geo-signals.js's own comment.
-      { key: 'hasFreshnessSignal', generatorId: 'schema' },
       { key: 'hasComparisonContent', generatorId: 'expand-content' },
       { key: 'hasExternalCitations', generatorId: 'expand-content' },
     ];

@@ -57,7 +57,7 @@ export function msUntilReset(text, now = Date.now()) {
   return (wait * 60 - get('second')) * 1000 + 30_000; // a half minute past the reset, so the first call lands after it
 }
 const AUTH = /not logged in|please (run )?\/?login|invalid api key|authentication|unauthori[sz]ed|credential/i;
-const TRANSIENT = /ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network|fetch failed|timed out|timeout|5\d\d\b/i;
+const TRANSIENT = /ECONNRESET|ECONNREFUSED|EPIPE|socket connection|closed unexpectedly|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network|fetch failed|timed out|timeout|5\d\d\b/i;
 
 /**
  * What a failure means for the queue. A usage limit or an overloaded service is not the request's fault: it is given back and the worker rests (cooldownMs).

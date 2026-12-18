@@ -25,9 +25,25 @@ async def run_nightly(today: date | None = None) -> None:
         ).scalars().all()
         collectors = await get_enabled_collectors(session)
 
-    for client in clients:
-        for collector in collectors:
-            await _run_one(client, collector, window_start, today)
+    await _run_clients(clients, collectors, window_start, today)
+
+
+async def _run_clients(clients, collectors, window_start: date, today: date) -> None:
+    """Clients run side by side (each has its own Google quota), a client's collectors one after another. Run back to back the night took
+    4-5 hours against a 90-minute deadline, so every night was cancelled part-way and later clients lost their data.
+    `_run_one` records its own failure and never raises, so one client cannot stop another."""
+    gate = asyncio.Semaphore(max(1, settings.ingest_client_concurrency))
+
+    async def one_client(client) -> None:
+        async with gate:
+            for collector in collectors:
+                try:
+                    await _run_one(client, collector, window_start, today)
+                except Exception as exc:  # noqa: BLE001 — _run_one records its own failures; this is only its last step (the ingestion_runs insert)
+                    # failing. Without this, that one failure escaped through gather() and ended the whole night for every other client.
+                    print(f"[run_nightly] could not finish collector {collector.collector_id} for client {client.id}: {_describe(exc)}", flush=True)
+
+    await asyncio.gather(*(one_client(c) for c in clients))
 
 
 def _describe(exc: BaseException) -> str:

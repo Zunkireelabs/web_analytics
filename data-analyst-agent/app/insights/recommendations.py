@@ -47,13 +47,13 @@ EXPLANATION_SYSTEM_PROMPT = (
 
 EXPLANATION_TOOL = {
     "name": "submit_explanation",
-    "description": "Submit the root cause and recommended fix for this insight.",
+    "description": "Submit the most likely explanation and recommended fix for this insight. The explanation is an attribution from the evidence, never a proven cause.",
     "input_schema": {
         "type": "object",
         "properties": {
             "root_cause": {
                 "type": "string",
-                "description": "One sentence: why this likely happened, grounded only in the given evidence.",
+                "description": "One sentence: what the change is most associated with, grounded only in the given evidence. Never state it as a proven cause.",
             },
             "recommendation": {
                 "type": "string",
@@ -148,7 +148,7 @@ EXECUTIVE_SUMMARY_SYSTEM_PROMPT = (
     "You are writing a short executive summary of one already-diagnosed finding for internal agency staff to "
     "paste directly into a Slack message or email to a non-technical stakeholder who hasn't seen the "
     "dashboard. You are given the metric, the type of change, its evidence, and the already-computed root "
-    "cause and recommendation — synthesize those into 2-4 plain-English sentences of prose (no bullet points, "
+    "cause (an attribution from the data, never state it as proven) and recommendation — synthesize those into 2-4 plain-English sentences of prose (no bullet points, "
     "no headers, no markdown). Never invent a fact, cause, or number beyond what's given; if the root cause or "
     "recommendation is missing, say plainly that the investigation is still in progress rather than guessing."
 )

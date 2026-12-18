@@ -1,3 +1,4 @@
+import { isNotificationSuppressed } from '../../lib/notification-suppression.js';
 import * as inApp from './in-app.js';
 import * as email from './email.js';
 import { getSiteById } from '../../store/read.js';
@@ -64,6 +65,7 @@ export function eventsForChannel(channelId, events) {
 
 export async function deliverToAllChannels(siteId, events) {
   if (!events.length) return;
+  if (isNotificationSuppressed(siteId)) { console.log(`[notifications] site ${siteId}: notifications suppressed — nothing delivered.`); return; }
   const { deliver: gated } = await gateEvents(siteId, events)
     .catch((err) => {
       // A broken gate must not silence real alerts. Fail open.

@@ -68,7 +68,7 @@ export default function AiRecommendationCard({ aiRecommendation, meta, loading }
           <div className="mt-1.5 flex items-baseline gap-1">
             <span className="text-[20px] font-medium tracking-[-0.02em] text-fg tnum">{animatedPct}%</span>
           </div>
-          <div className="mt-0.5 text-xs text-faint">of {aiRecommendation.promptsChecked} tracked prompts</div>
+          <div className="mt-0.5 text-xs text-faint">n = {aiRecommendation.promptsChecked} answer{aiRecommendation.promptsChecked === 1 ? '' : 's'}, one sample per prompt per assistant</div>
           {history.length >= 2 && (
             <div className="mt-3 h-8 w-24">
               <Sparkline data={history} color={pctColor(aiRecommendation.visibilityPct)} stretch dot={false} />
@@ -76,11 +76,11 @@ export default function AiRecommendationCard({ aiRecommendation, meta, loading }
           )}
         </div>
         <div className={CELL}>
-          <div className="text-[13px] text-text">Share of AI voice</div>
+          <div className="text-[13px] text-text">Share of brand mentions</div>
           <div className="mt-1.5 text-[20px] font-medium tracking-[-0.02em] text-fg tnum">
             {aiRecommendation.shareOfAiVoicePct != null ? `${aiRecommendation.shareOfAiVoicePct}%` : '—'}
           </div>
-          <div className="mt-0.5 text-xs text-faint">of all tracked mentions this period</div>
+          <div className="mt-0.5 text-xs text-faint">your mentions out of every brand named this period; longer answer lists lower it</div>
         </div>
         <div className={CELL}>
           <div className="text-[13px] text-text">Competitor citation gap</div>

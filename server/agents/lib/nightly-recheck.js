@@ -64,45 +64,58 @@ export function planRechecks(rows, { limit = MAX_RECHECKS_PER_SITE, size = MAX_P
 }
 
 /** One project. Never throws; returns counts. `deps` lets tests run it without a database or live site. */
-export async function recheckOpenIssuesForSite(siteId, { deps = {}, deadlineAt = null } = {}) {
+// `isAborted` is set by the caller when it stops waiting for this site (hard timeout). An abandoned run cannot be killed, so it is made
+// harmless instead: it never writes (close / stamp) once aborted, and stops at its next step. `progress.step` always names the call in
+// flight, so an overdue alert can say where it hung.
+export async function recheckOpenIssuesForSite(siteId, { deps = {}, deadlineAt = null, isAborted = () => false, progress = {} } = {}) {
   const query = deps.query || (await import('../../db.js')).query;
   const { getSiteById } = deps.getSiteById ? deps : await import('../../store/read.js');
   const { daysAgoInTz } = await import('../../util/dates.js');
   const coord = deps.coord || (await import('./recommendation-coordinator.js'));
   const runAgent = deps.runAgent || (await import('../runner.js')).runAgent;
   const recheckLink = deps.recheckLink || (await import('./technical-seo-analysis.js')).recheckLink;
-  const close = deps.close || (await import('../../store/recommendations.js')).closeRecommendation;
+  const closeRec = deps.close || (await import('../../store/recommendations.js')).closeRecommendation;
+  const ABORTED = Symbol('aborted');
+  const guard = () => { if (isAborted()) throw ABORTED; };
+  const close = async (id) => { guard(); return closeRec(id); };
   const keyOf = (f) => coord.recommendationPageKey({ generatorId: f.recommendedAction.generatorId, params: f.recommendedAction.params });
   const out = { siteId, checked: 0, fixed: 0, stillOpen: 0, unverified: 0, notCheckable: 0, errors: 0, deadlineHit: false };
   const now = deps.now || Date.now;
   const pastDeadline = () => deadlineAt != null && now() >= deadlineAt;
+  const step = (s) => { progress.step = s; };
 
   const { rows } = await query(
     `SELECT id, page, recommendation_type, detecting_agents, params, last_rechecked_at FROM recommendations
       WHERE site_id = $1 AND status = 'open'`, [siteId]);
   const { links, groups } = planRechecks(rows);
-  const touch = (ids) => ids.length ? query(`UPDATE recommendations SET last_rechecked_at = now() WHERE site_id = $1 AND id = ANY($2::int[])`, [siteId, ids]) : null;
+  const touch = (ids) => ids.length && !isAborted() ? query(`UPDATE recommendations SET last_rechecked_at = now() WHERE site_id = $1 AND id = ANY($2::int[])`, [siteId, ids]) : null;
   const site = await (deps.getSiteById || getSiteById)(siteId);
   const tz = site?.timezone || 'UTC';
 
   for (const r of links) {
     if (pastDeadline()) { out.deadlineHit = true; break; }
+    if (isAborted()) { out.aborted = true; break; }
     try {
       if (!r.params?.href) { out.unverified++; continue; }
+      step(`link re-check ${r.params.href}`);
       const res = await recheckLink(r.params.href);
+      guard();
       out.checked++;
       if (!res.broken) { await close(r.id); out.fixed++; } else out.stillOpen++;
       await touch([r.id]);
-    } catch (err) { out.errors++; console.warn(`[nightly-recheck] site ${siteId}: link re-check failed: ${String(err?.message || err).slice(0, 200)}`); }
+    } catch (err) { if (err === ABORTED) { out.aborted = true; break; } out.errors++; console.warn(`[nightly-recheck] site ${siteId}: link re-check failed: ${String(err?.message || err).slice(0, 200)}`); }
   }
   const providerFailures = deps.providerFailureCount || (await import('../../lib/provider-health.js')).providerFailureCount;
   out.degraded = 0;
   for (const g of groups) {
     // Stops BETWEEN groups, never inside one: what was not reached keeps its old last_rechecked_at and is first in line tomorrow.
     if (pastDeadline()) { out.deadlineHit = true; break; }
+    if (isAborted()) { out.aborted = true; break; }
     try {
+      step(`agent ${g.agent}${g.siteWide ? ' (site-wide)' : ` (${g.recs.length} page(s))`}`);
       const failuresBefore = providerFailures();
       const output = await runAgent(g.agent, { siteId, start: daysAgoInTz(tz, 28), end: daysAgoInTz(tz, 0), ...(g.siteWide ? {} : { params: { pages: g.recs.map((r) => r.page) } }) }, { persist: false });
+      guard();
       // A model call failed because the provider was unavailable while this agent ran (out of credit, outage). Part of what the agent
       // would have reported (anything it asks the model for) may be missing, so "no finding" proves nothing tonight: keep every
       // issue it covers open and look again tomorrow. Issues it still sees are still counted as still present.
@@ -117,6 +130,7 @@ export async function recheckOpenIssuesForSite(siteId, { deps = {}, deadlineAt =
       }
       await touch(touched);
     } catch (err) {
+      if (err === ABORTED) { out.aborted = true; break; }
       // Leave its issues exactly as they are. An agent the runner does not know (growth-opportunities, faq-onboarding-check, ... raise
       // issues but have no page re-check) is not a failure: count it as "not checkable", not as an error. A real failure keeps its reason.
       if (/^Unknown agent /.test(err?.message || '')) out.notCheckable += g.recs.length;
@@ -132,7 +146,7 @@ export async function recheckOpenIssuesForSite(siteId, { deps = {}, deadlineAt =
 export const IDEA_AGENTS = ['ai-recommendation', 'keyword-narrative', 'trend-radar', 'news-posts', 'analyst-keyword-gaps'];
 export const MAX_IDEA_CHECKS_PER_SITE = 40;
 
-export async function closeSatisfiedIdeasForSite(siteId, { deps = {} } = {}) {
+export async function closeSatisfiedIdeasForSite(siteId, { deps = {}, isAborted = () => false, progress = {} } = {}) {
   const query = deps.query || (await import('../../db.js')).query;
   const classify = deps.classify || (await import('./keyword-coverage-service.js')).classifyGapCoverage;
   const close = deps.close || (await import('../../store/recommendations.js')).closeRecommendation;
@@ -143,8 +157,11 @@ export async function closeSatisfiedIdeasForSite(siteId, { deps = {} } = {}) {
       ORDER BY last_rechecked_at NULLS FIRST, id LIMIT $3`, [siteId, IDEA_AGENTS, MAX_IDEA_CHECKS_PER_SITE]);
   const out = { checked: 0, closed: 0, errors: 0 };
   for (const r of rows) {
+    if (isAborted()) break;
     try {
+      progress.step = `idea coverage check #${r.id}`;
       const v = await classify(siteId, { topic: r.params.topic }, { allowLLM: false, persist: false });
+      if (isAborted()) break;
       out.checked++;
       if (['covered', 'duplicate'].includes(v?.status) && v.url) { await close(r.id); out.closed++; }
       else await query('UPDATE recommendations SET last_rechecked_at = now() WHERE id = $1 AND site_id = $2', [r.id, siteId]);

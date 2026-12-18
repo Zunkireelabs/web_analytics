@@ -1,5 +1,8 @@
 """Page-decline likelihood: a transparent statistical baseline, and learned models that must
-beat it on a time-ordered holdout before they are ever used."""
+beat it on a holdout of the newest weeks on pages they never trained on before they are ever used.
+
+Every likelihood this module returns is UNCALIBRATED: the baseline's weights are hand-set and the learned models are selected on
+log loss, not fitted to observed frequencies. Nothing may show it as a probability; app/predict/calibration.py decides what is shown."""
 from __future__ import annotations
 
 import io
@@ -14,6 +17,7 @@ MIN_TRAIN_ROWS = 200
 MIN_POSITIVES = 15
 MIN_GAIN = 0.03   # a learned model must beat the baseline's log loss by 3% to be used
 HOLDOUT_FRACTION = 0.25
+PAGE_HOLDOUT_FRACTION = 0.25
 
 
 def sigmoid(z: float) -> float:
@@ -21,7 +25,7 @@ def sigmoid(z: float) -> float:
 
 
 def baseline_likelihood(f: dict) -> float:
-    """Hand-set logistic score. Weights are deliberately plain: a falling last week, a slipping
+    """Hand-set, uncalibrated logistic score. Weights are deliberately plain: a falling last week, a slipping
     position, a noisy page, a negative recent slope. This is the 'statistics' model and the
     fallback whenever a learned model has not earned its place."""
     decline = min(max(1.0 - f["ratio_last_vs_prev3"], 0.0), 1.0)
@@ -62,10 +66,11 @@ def _baseline_only(rows: list[dict], labels: list[int], reason: str) -> dict:
     return {"champion": "baseline", "metrics": metrics, "artifact": None, "samples": len(rows), "reason": reason}
 
 
-def train_and_select(rows: list[dict], labels: list[int], order: list[int]) -> dict:
+def train_and_select(rows: list[dict], labels: list[int], order: list[int], pages: list[str] | None = None) -> dict:
     """rows/labels/order: anonymous feature rows with a sortable week key. Trains the candidates on
     the older 75% and scores all three (baseline, gradient boosting, neural network) on the newest
-    25%. The champion is the best log loss, and only replaces the baseline when it wins by MIN_GAIN.
+    25%. With `pages` (one key per row) the split is also by page: a quarter of the pages is kept out of training entirely and only
+    their newest rows are scored, so a model cannot win by memorising a page it saw in earlier weeks. The champion is the best log loss, and only replaces the baseline when it wins by MIN_GAIN.
     Returns {'champion', 'metrics', 'artifact'(bytes|None), 'samples'}."""
     n = len(rows)
     y = np.array(labels, dtype=int)
@@ -76,7 +81,14 @@ def train_and_select(rows: list[dict], labels: list[int], order: list[int]) -> d
     X = to_matrix(rows)[idx]
     y = y[idx]
     cut = int(n * (1 - HOLDOUT_FRACTION))
-    Xtr, ytr, Xte, yte = X[:cut], y[:cut], X[cut:], y[cut:]
+    in_train, in_test = np.arange(n) < cut, np.arange(n) >= cut
+    if pages is not None:
+        g = np.array(pages)[idx]
+        unique = np.unique(g)
+        held = np.random.RandomState(7).permutation(unique)[: max(1, int(len(unique) * PAGE_HOLDOUT_FRACTION))]
+        unseen = np.isin(g, held)
+        in_train, in_test = in_train & ~unseen, in_test & unseen
+    Xtr, ytr, Xte, yte = X[in_train], y[in_train], X[in_test], y[in_test]
     if len(set(ytr)) < 2 or len(set(yte)) < 2:
         return _baseline_only(rows, labels, "The newest weeks do not yet contain both outcomes to test against")
 

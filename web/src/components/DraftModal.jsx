@@ -768,13 +768,13 @@ export default function DraftModal({ draft, siteId, onClose, onSaved, onDeleted 
                   </Button>
                 </>
               )}
-              {!editing && rollbackable && draft.rollback_snapshot && (draft.status === 'implemented' || draft.status === 'merged_to_stage') && !draft.sibling_count && !draft.rolled_back_at && (
+              {!editing && rollbackable && draft.rollback_snapshot && (draft.status === 'implemented' || draft.status === 'merged_to_stage') && (!draft.sibling_count || draft.rollback_snapshot.files?.length > 0) && !draft.rolled_back_at && (
                 <Button variant="ghost" className={dangerGhost} onClick={rollback} disabled={transitioning}
-                  title="Restore this file to exactly what it was right before this draft's merge">
+                  title="Open a pull request that undoes this draft's change">
                   <Undo size={14} /> {transitioning ? 'Opening PR…' : 'Rollback'}
                 </Button>
               )}
-              {!editing && rollbackable && draft.rollback_snapshot && draft.sibling_count > 0 && (
+              {!editing && rollbackable && draft.rollback_snapshot && draft.sibling_count > 0 && !draft.rollback_snapshot.files?.length && (
                 <span className="text-xs text-faint px-2" title="Rollback is disabled because this branch is shared with other drafts.">
                   Rollback unavailable (shared branch)
                 </span>

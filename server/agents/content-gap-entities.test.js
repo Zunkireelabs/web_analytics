@@ -25,3 +25,9 @@ describe('dropAlreadyCovered', () => {
     assert.equal(dropAlreadyCovered([{ entity: 'Anything useful' }], '').length, 1);
   });
 });
+
+import { withDeadline } from './content-gap.js';
+test('a suggestion call that never answers is cut off, one that answers is untouched', async () => {
+  assert.deepEqual(await withDeadline(new Promise(() => {}), 20), { suggestions: [], error: 'timed-out' });
+  assert.deepEqual(await withDeadline(Promise.resolve({ suggestions: [1] }), 20), { suggestions: [1] });
+});

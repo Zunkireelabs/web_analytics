@@ -371,7 +371,7 @@ export async function markDraftMergedToStage(siteId, id, { mergeSha, mergeUrl, r
   const { rows } = await query(
     `UPDATE drafts SET status = 'merged_to_stage', stage_merge_sha = $3, stage_merge_url = $4,
        stage_merged_at = now(), apply_error = NULL, render_mode_confirm = NULL, updated_at = now(),
-       rollback_snapshot = COALESCE($5, rollback_snapshot)
+       rollback_snapshot = CASE WHEN $5::jsonb IS NULL THEN rollback_snapshot ELSE COALESCE(rollback_snapshot, '{}'::jsonb) || $5::jsonb END
      WHERE site_id = $1 AND id = $2 AND status = 'branch_pushed'
      RETURNING *`,
     [siteId, id, mergeSha, mergeUrl, rollbackSnapshot ? JSON.stringify(rollbackSnapshot) : null]
@@ -412,7 +412,7 @@ export async function markDraftPrOpened(siteId, id, { prNumber, prUrl, rollbackS
   const { rows } = await query(
     `UPDATE drafts SET status = 'pr_opened', pr_number = $3, pr_url = $4, pr_state = 'open',
        apply_error = NULL, render_mode_confirm = NULL, updated_at = now(),
-       rollback_snapshot = COALESCE($5, rollback_snapshot),
+       rollback_snapshot = CASE WHEN $5::jsonb IS NULL THEN rollback_snapshot ELSE COALESCE(rollback_snapshot, '{}'::jsonb) || $5::jsonb END,
        -- The base the router already recorded for this batch wins; only a draft that never went through it falls back to the site's config.
        pr_base_branch = COALESCE(NULLIF(pr_base_branch, ''), (SELECT COALESCE(NULLIF(pr_target_branch, ''), NULLIF(repo_default_branch, ''), 'main') FROM sites WHERE id = $1))
      WHERE site_id = $1 AND id = $2 AND status = 'branch_pushed'
@@ -420,6 +420,27 @@ export async function markDraftPrOpened(siteId, id, { prNumber, prUrl, rollbackS
     [siteId, id, prNumber, prUrl, rollbackSnapshot ? JSON.stringify(rollbackSnapshot) : null]
   );
   return rows[0] || null;
+}
+
+// The files a push wrote, each with its content before and after (github-ops.js pushDraftBranch). A re-push that builds on this
+// draft's own earlier push keeps the original `before`; anything else is a fresh attempt and replaces the entry.
+export function mergeSnapshotFiles(existing = [], incoming = []) {
+  const byPath = new Map(existing.map((f) => [f.path, f]));
+  for (const f of incoming) {
+    const prev = byPath.get(f.path);
+    byPath.set(f.path, prev && f.before === prev.after ? { ...f, before: prev.before } : f);
+  }
+  return [...byPath.values()];
+}
+
+export async function recordDraftFileSnapshot(siteId, id, files) {
+  const { rows } = await query('SELECT rollback_snapshot FROM drafts WHERE site_id = $1 AND id = $2', [siteId, id]);
+  if (!rows[0]) return;
+  const merged = mergeSnapshotFiles(rows[0].rollback_snapshot?.files, files);
+  await query(
+    `UPDATE drafts SET rollback_snapshot = COALESCE(rollback_snapshot, '{}'::jsonb) || $3::jsonb WHERE site_id = $1 AND id = $2`,
+    [siteId, id, JSON.stringify({ files: merged })]
+  );
 }
 
 // Records the agent's own review of the PR it opened (migration 146).

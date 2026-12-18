@@ -68,13 +68,17 @@ export async function runPageChecks(site, pages, pageCache) {
     // mismatch; three 301 aliases were counted as duplicate-title pages. A
     // redirected URL is not a live page of its own — no per-page checks.
     const redirected = pageAnalysis.ok && pageAnalysis.analysis?.wasRedirected === true;
+    // A JS shell's title, canonical and schema may all be injected client-side: no per-page checks, one informational finding instead.
+    const renderDependent = pageAnalysis.ok && !redirected && pageAnalysis.analysis?.renderDependent === true;
+    const usable = pageAnalysis.ok && !redirected && !renderDependent;
     return {
       page,
       redirected,
-      analysis: pageAnalysis.ok && !redirected ? pageAnalysis.analysis : null,
-      technicalAudit: pageAnalysis.ok && !redirected
+      renderDependent,
+      analysis: usable ? pageAnalysis.analysis : null,
+      technicalAudit: usable
         ? { ok: true, hasCanonical: pageAnalysis.analysis.hasCanonical, hasSchema: pageAnalysis.analysis.hasSchema, schemaTypes: pageAnalysis.analysis.schemaTypes, title: pageAnalysis.analysis.title }
-        : { ok: false, error: redirected ? 'redirected' : pageAnalysis.error },
+        : { ok: false, error: redirected ? 'redirected' : renderDependent ? 'render-dependent' : pageAnalysis.error },
       indexStatus,
       coreWebVitals,
       compression: headers.ok

@@ -1,0 +1,133 @@
+{
+  "_about": "Declared per-client platform config. Applied only by `node server/scripts/apply-client-roster.js` (dry run unless --apply). A client absent from here is untouched. Add a client = add an entry; no code edit.",
+  "clients": [
+    {
+      "siteId": 1,
+      "name": "Zunkiree"
+    },
+    {
+      "siteId": 8862,
+      "name": "Admizz",
+      "sitePolicy": {
+        "ownerRules": {
+          "keepLoadMore": true
+        }
+      }
+    },
+    {
+      "siteId": 8864,
+      "name": "Chayce"
+    },
+    {
+      "siteId": 8871,
+      "name": "SuperRank"
+    },
+    {
+      "siteId": 8872,
+      "name": "Zennly",
+      "renderCapabilities": {
+        "generator": "nextjs"
+      },
+      "sitePolicy": {
+        "audiences": [
+          {
+            "id": "marketplace",
+            "label": "Marketplace",
+            "who": "ordinary customers who find and book through the Zennly marketplace (not business people)",
+            "goal": "help them find the right service or business and book it",
+            "voice": "plain, friendly, about what they get and how to book; no business-owner jargon",
+            "intent": "find a service or a business near them and book an appointment",
+            "terms": [
+              "near me",
+              "your appointment",
+              "your booking",
+              "your first visit",
+              "find a salon",
+              "find a spa",
+              "find a stylist",
+              "find the right",
+              "book online",
+              "what to expect",
+              "compare prices",
+              "read reviews",
+              "choose a stylist",
+              "treatment for you",
+              "your next visit"
+            ],
+            "ctas": [
+              "book now",
+              "book an appointment",
+              "book your appointment",
+              "find a salon near you",
+              "browse services",
+              "find services near you"
+            ],
+            "blogTarget": {
+              "dir": "src/content/blog",
+              "extension": ".json",
+              "urlPattern": "/blogs/{slug}",
+              "categoriesSource": { "fromPosts": true },
+              "holdReason": "The publisher now writes this blog's post files, but the site only lists a file once its src/lib/blog/posts.ts import exists. Held until Zennly's build-time index change (scripts/generate-blog-index.mjs, run by prebuild) is merged to Zennly main and the first generated post has been seen live."
+            }
+          },
+          {
+            "id": "business",
+            "label": "Business",
+            "pathPrefix": "/businesses",
+            "who": "business owners and managers who run a business and would list and manage it on Zennly",
+            "goal": "show how Zennly helps them get found and booked, and get them to join",
+            "voice": "practical and commercial, about growing and running the business",
+            "intent": "run, fill and manage their business: get found, take bookings, cut no-shows, keep clients",
+            "terms": [
+              "your clients",
+              "your customers",
+              "your staff",
+              "your team",
+              "your salon",
+              "your spa",
+              "your studio",
+              "your clinic",
+              "your gym",
+              "your business",
+              "no-shows",
+              "booking software",
+              "front desk",
+              "manage your",
+              "client retention",
+              "grow your",
+              "run your",
+              "your schedule",
+              "your revenue",
+              "your calendar"
+            ],
+            "ctas": [
+              "list your business",
+              "join zennly",
+              "get started free",
+              "start your free trial",
+              "request a demo",
+              "sign up your business",
+              "add your business",
+              "grow your business with zennly"
+            ],
+            "blogTarget": {
+              "dir": "src/content/business-blog",
+              "extension": ".json",
+              "urlPattern": "/businesses/blog/{slug}",
+              "categoriesSource": { "fromPosts": true }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "siteId": 8874,
+      "name": "MOBILISE",
+      "sitePolicy": {
+        "ownerRules": {
+          "stagingOnly": true
+        }
+      }
+    }
+  ]
+}

@@ -57,6 +57,7 @@ export function pickReferencePage(profile, role, permalink = null, { pageType = 
 // build, and JSX is not HTML at all — both are skipped, never faked.
 export function renderableBody(rendered, contentFormat = 'markdown') {
   if (contentFormat === 'jsx') return { skip: true, reason: 'jsx-not-renderable' };
+  if (contentFormat === 'json') return { skip: true, reason: 'json-post' }; // a JSON post's design is the site's own template: nothing to render from the source
   if (contentFormat === 'html-page') return { skip: true, reason: 'hand-written-html-page' }; // a converted site's full page: not markdown, cannot be rendered from the source alone
   const text = String(rendered ?? '').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
   if (/\{%|\{\{/.test(text)) return { skip: true, reason: 'template-syntax' };

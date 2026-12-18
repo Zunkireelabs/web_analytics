@@ -121,7 +121,7 @@ function gap(id, { faq = false } = {}) {
   };
 }
 
-const ship = () => qualifyAndShipContentGaps(1, { id: 1, timezone: 'UTC' }, { now: THIS_MONDAY });
+const ship = () => qualifyAndShipContentGaps(1, { id: 1, timezone: 'UTC' }, { judgeTopics: async (_s, ts) => new Map(ts.map((t) => [t, { topic: t, verdict: 'accept', reasons: [] }])), now: THIS_MONDAY });
 
 beforeEach(() => {
   pendingGaps = []; spentToday = 0; statusUpdates = []; draftsGenerated = [];
@@ -186,7 +186,7 @@ describe('qualifyAndShipContentGaps — daily cap', () => {
 
   test('a dryRun never consults or consumes the budget', async () => {
     pendingGaps = Array.from({ length: 25 }, (_, i) => gap(i + 1));
-    const result = await qualifyAndShipContentGaps(1, { id: 1, timezone: 'UTC' }, { dryRun: true, now: THIS_MONDAY });
+    const result = await qualifyAndShipContentGaps(1, { id: 1, timezone: 'UTC' }, { judgeTopics: async (_s, ts) => new Map(ts.map((t) => [t, { topic: t, verdict: 'accept', reasons: [] }])), dryRun: true, now: THIS_MONDAY });
     assert.equal(result.spentToday, 0);
     assert.equal(draftsGenerated.length, 0);
     assert.equal(statusUpdates.length, 0);

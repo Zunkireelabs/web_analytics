@@ -56,22 +56,13 @@ export function citationPagesBeyondCap(pagesWithRecs, max = MAX_CITATION_ACTIONS
 // the same query-intent gate content-gap.js uses, not a blanket expectation.
 const GEO_SIGNAL_RULES = [
   {
-    // Routed to 'schema' (datePublished/dateModified JSON-LD), NOT
-    // expand-content's 'freshness-date' focus — that focus drafts a VISIBLE
-    // "Last Updated" heading + sentence as its own EXPANDEDCONTENT section.
-    // AI engines and Google both read dateModified from structured data or a
-    // real <time>/meta tag just as well as visible prose, so a stray
-    // "Last Updated" block bolted onto the page (confirmed live on site 8864,
-    // chayceproperties.com, 2026-09-20 — shipped on 6+ pages, several with no
-    // styling at all) bought no real GEO/SEO benefit for a very visible cost.
-    // schema.js's DATE_FIELD_RE already auto-fills datePublished/dateModified
-    // with today's real date on every schema draft, so this loses nothing —
-    // it's the same real fact, invisible.
+    // No generator: the page states no date, so any date a draft wrote would be invented (schema.js omits unknown dates). A person supplies it.
+    // Not expand-content either: that shipped visible "Last Updated" blocks on client pages (site 8864, 2026-09-20).
     test: (analysis) => !!analysis.isArticlePage && !analysis.hasFreshnessSignal,
-    label: 'Add publish or last-updated date via schema (datePublished/dateModified JSON-LD) — invisible structured data, not a visible on-page block.',
-    generatorId: 'schema',
-    params: (page, query, schemaTypes) => ({ page, schemaType: inferSchemaType(page, schemaTypes) }),
-    effort: effortForGenerator('schema'),
+    label: 'This article states no publish or last-updated date. Add the real date (datePublished/dateModified) if it is known.',
+    generatorId: null,
+    params: () => ({}),
+    effort: 'Low',
   },
   {
     test: (analysis, query) => hasComparisonQueryIntent(query) && !analysis.hasComparisonContent && !analysis.isLegalPage && !analysis.isUtilityPage && !analysis.isListingPage,
@@ -133,7 +124,7 @@ const GEO_SIGNAL_RULES = [
 ];
 
 export function recommendationsFor(analysis, page, query, schemaTypes) {
-  if (analysis.isDeclaredDuplicate) return [];
+  if (analysis.isDeclaredDuplicate || analysis.renderDependent) return [];
   return GEO_SIGNAL_RULES.filter((r) => r.test(analysis, query)).map((r) => ({
     label: r.label,
     generatorId: r.generatorId,
@@ -215,11 +206,11 @@ export async function run({ siteId, start, end, pageCache, params }) {
         id: 'geo-signals:site:llms-txt',
         evidence: { hasLlmsTxt: llmsReadiness.hasLlmsTxt, hasValidLlmsTxtStructure: llmsReadiness.hasValidLlmsTxtStructure, robotsAllowsAiCrawlers: llmsReadiness.robotsAllowsAiCrawlers },
         whyItMatters: `Site-wide: ${llmsMissing ? 'no llms.txt file found' : llmsMalformed ? 'llms.txt exists but is missing the required "# Title" heading and/or markdown links' : 'robots.txt blocks one or more AI answer-engine crawlers'}. This affects AI-citation readiness across all analyzed pages.`,
-        priority: 'medium',
+        priority: llmsBlockedByRobots ? 'medium' : 'low', // llms.txt itself is optional
         recommendedAction: {
           label: llmsMalformed && !llmsMissing && !llmsBlockedByRobots
             ? 'Fix llms.txt to follow the convention: a top-level "# Site Name" heading, a short description, and markdown links to key pages.'
-            : 'Publish an llms.txt file and update robots.txt to explicitly allow AI answer-engine crawlers (GPTBot, ClaudeBot, PerplexityBot).',
+            : 'Publish an llms.txt file and update robots.txt to explicitly allow AI answer-engine crawlers (OAI-SearchBot, Claude-SearchBot, PerplexityBot).',
           generatorId: 'llms-txt',
           params: { priorityPages: prioritized.slice(0, 8).map((p) => p.page), start, end },
           effort: effortForGenerator('llms-txt'),

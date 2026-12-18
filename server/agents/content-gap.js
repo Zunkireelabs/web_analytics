@@ -6,7 +6,7 @@ import { listCompetitorProfiles } from '../store/competitor-profiles.js';
 import { getSeoPolicy } from '../store/site-seo-policy.js';
 import { getSiteProfile } from '../store/data-analyst.js';
 import { tenantIndustries } from './lib/seo-tenant-context.js';
-import { loadBusinessContext } from '../lib/tenant-context.js';
+import { loadBusinessContext, degradedContext } from '../lib/tenant-context.js';
 import { contentFocusLine } from '../lib/business-profile.js';
 import { callLLM } from '../llm.js';
 
@@ -133,6 +133,13 @@ async function suggestMissingEntities(bodyText, queryText, seoPolicy, siteProfil
   }
 }
 
+export const AI_SUGGESTION_DEADLINE_MS = Number(process.env.CONTENT_GAP_AI_DEADLINE_MS) || 120_000;
+export const withDeadline = (promise, ms) => {
+  let t;
+  const late = new Promise((resolve) => { t = setTimeout(() => resolve({ suggestions: [], error: 'timed-out' }), ms); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(t));
+};
+
 export async function run({ siteId, start, end, pageCache, params }) {
   // Falls back to a direct (uncached) fetch when run standalone, outside an
   // orchestrated run — keeps this agent independently runnable/testable
@@ -212,10 +219,11 @@ export async function run({ siteId, start, end, pageCache, params }) {
   const aiCandidates = analyzed.filter((r) => r.aiEligible)
     .sort((a, b) => b.impressions - a.impressions)
     .slice(0, MAX_AI_SUGGESTION_PAGES);
-  const businessContext = aiCandidates.length ? await loadBusinessContext(siteId, { agent: 'content' }).catch(() => null) : null;
+  const businessContext = aiCandidates.length ? await loadBusinessContext(siteId, { agent: 'content' }).catch(degradedContext('content-gap')) : null;
+  // Each page's AI call has its own deadline: one call that never answers (a worker that is not running) used to hold the whole agent run until the runner gave up on it.
   const aiResults = await Promise.all(aiCandidates.map(async (r) => ({
     page: r.page,
-    ...(await suggestMissingEntities(r._analysis.bodyText, r._topQuery, seoPolicy, siteProfile, businessContext)),
+    ...(await withDeadline(suggestMissingEntities(r._analysis.bodyText, r._topQuery, seoPolicy, siteProfile, businessContext), AI_SUGGESTION_DEADLINE_MS)),
   })));
   const aiByPage = new Map(aiResults.map((a) => [a.page, a]));
 

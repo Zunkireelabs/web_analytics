@@ -1,5 +1,7 @@
 # SuperRank six-client remediation plan — 2026-11-23
 
+> **SUPERSEDED (2026-12-17).** This was an audit and plan of 2026-11-23. Much of it has since been built, changed or decided differently (see the later audits in `docs/audits/2026-12-*` and the tickets in Plane, SRANK-49 onward). Kept as history; do not work from it, and re-verify any finding before acting on it.
+
 Status: AUDIT AND PLAN ONLY. Nothing here has been implemented. No commits, branches, PRs, production writes, client-repo edits or deploys were made for this report. Detail per client: `findings-1.md`, `findings-8862.md`, `findings-8864.md`, `findings-8871.md`, `findings-8874.md` (same folder). Zennly (8872) is deliberately EXCLUDED at the owner's request (see §1).
 
 Evidence base: audit runs of 2026-11-23 (sites 1, 8862, 8864 from a local run; 8871/8872/8874 from the production server's GitHub App), repo snapshots = local `origin/main` exports (NOT freshly fetched; may lag GitHub — every finding is needs-verification against live main/staging before a PR), and real engine code run against those snapshots. Audit counts are per action type, never unique files.

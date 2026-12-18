@@ -192,11 +192,20 @@ export function detectTechnology({ files = [], packageJsonRaw = null } = {}) {
   candidates.sort((a, b) => b.score - a.score);
   const [best, runnerUp] = candidates;
 
-  // Two frameworks scoring comparably is a genuine ambiguity, not something
-  // to resolve by picking the higher one — a repo really can be mid-migration.
-  // Surfacing it as unresolved (§11) is the honest outcome; silently choosing
-  // would produce confident-looking mappings against the wrong ecosystem.
-  const ambiguous = !!(best && runnerUp && best.score - runnerUp.score < 4);
+  // A monorepo keeps another framework's config in a subfolder (Zennly: Next.js app at the root,
+  // the public Eleventy site in marketing/). Reading only the root reported Next.js with high confidence
+  // and never saw the site's real generator. A nested config of a DIFFERENT framework is reported and
+  // makes the verdict ambiguous, so nothing writes a generator from the root alone.
+  const nested = [];
+  for (const fw of FRAMEWORKS) {
+    for (const cfg of fw.configFiles) {
+      for (const f of files) {
+        if (f.endsWith(`/${cfg}`) && f.split('/').length <= 3 && !f.startsWith('node_modules/') && fw.id !== best?.id) nested.push({ id: fw.id, name: fw.name, at: f.slice(0, -cfg.length - 1), source: f });
+      }
+    }
+  }
+  const nestedDifferent = nested.length > 0;
+  const ambiguous = nestedDifferent || !!(best && runnerUp && best.score - runnerUp.score < 4);
 
   const packageManager = PACKAGE_MANAGERS.find((pm) => fileSet.has(pm.lockFile)) || null;
   const deployment = DEPLOYMENT_TARGETS.filter((t) => t.files.some((f) => fileSet.has(f)));
@@ -226,6 +235,7 @@ export function detectTechnology({ files = [], packageJsonRaw = null } = {}) {
         // else the repository looked like.
         alternatives: candidates.slice(1, 3).map((c) => ({ id: c.id, name: c.name, score: c.score })),
         ambiguous,
+        nestedProjects: nested,
       }
       : null,
     packageManager: packageManager

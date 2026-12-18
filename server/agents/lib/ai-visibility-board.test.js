@@ -38,6 +38,7 @@ describe('buildBoard', () => {
     assert.equal(b.missing.length, 0);
     assert.equal(b.seen[0].hits, 2);
     assert.equal(b.seen[0].checks, 3);
+    assert.match(b.seen[0].checkedAt, /^\d{4}-\d{2}-\d{2}$/);
     assert.equal(b.seen[0].position, 2);
   });
 
@@ -94,4 +95,9 @@ describe('buildBoard', () => {
     assert.ok(!b.suggestions.includes('best seo analytics tool'), 'already-tracked prompt is not suggested again');
     assert.ok(b.suggestions.every((s) => s.startsWith('best ')));
   });
+});
+
+test('a pg DATE (a Date object) gives a real YYYY-MM-DD check date', () => {
+  const b = buildBoard({ prompts: [{ id: 1, prompt_text: 'best widgets', source: 'agent' }], runs: [{ prompt_id: 1, provider: 'openai', mentioned: true, run_date: new Date(2026, 11, 14), approximate_position: 1 }] });
+  assert.equal(b.seen[0].checkedAt, '2026-12-14');
 });

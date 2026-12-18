@@ -144,6 +144,7 @@ function fakeQuery(text, params = []) {
 mock.module(new URL('./db.js', import.meta.url).href, {
   namedExports: { query: (text, params) => fakeQuery(text, params) },
 });
+const { withAgentMemory } = await import('./agent-memory.js');
 const { findRelevantMemory, recordFixOutcome, findPortableRepairs, deprecateMemory, deprecateObsoleteMemories, sanitizeLessonText } = await import('./agent-memory.js');
 
 // Promotes a freshly-recorded row to the exact state findPortableRepairs
@@ -627,5 +628,30 @@ describe('deprecation — retiring obsolete lessons', () => {
     const id = await recordFixOutcome({ ...base, generatorId: 'faq', problemSignature: 'f' });
     assert.equal(await deprecateMemory(id, 'first'), id);
     assert.equal(await deprecateMemory(id, 'second'), null);
+  });
+});
+
+describe('cross-tenant lesson redaction', () => {
+  test('bare domains, client names and phone numbers are redacted', () => {
+    const out = sanitizeLessonText('Admizz Education (admizz.org, +977 980-1234567) and Admizz, acme.co.uk/contact, 020 7946 0958', ['Admizz Education']);
+    assert.doesNotMatch(out, /admizz|acme|980|7946/i);
+    assert.match(out, /<client>/);
+    assert.match(out, /<domain>/);
+    assert.match(out, /<phone>/);
+  });
+  test('ordinary lesson text is untouched', () => {
+    for (const t of ['Keep schema.org Article markup valid in base.njk and data.json', 'Titles of 50-60 characters work; dated 2026-12-16', 'index.html had 3 h1 tags']) assert.equal(sanitizeLessonText(t, ['Acme Ltd']), t);
+  });
+});
+
+describe('withAgentMemory ranks by the task in hand', () => {
+  test('a less confident lesson about this task comes before more confident unrelated ones', async () => {
+    resetStore();
+    const add = (symptoms, confidence) => store.push({ id: nextId++, category: 'content', scope: 'client', site_id: 7, generator_id: 'rank-test', status: 'trusted', execution_permission: 'requires_approval', problem_signature: symptoms, symptoms, root_cause: null, affected_pattern: '', fix_strategy: 's', fix_pattern: null, confidence, occurrence_count: 1, successful_reuse_count: 0, failed_reuse_count: 0 });
+    for (let i = 0; i < 5; i++) add(`unrelated heading spacing issue ${i}`, 0.9);
+    add('visa processing timelines were invented', 0.4);
+    const out = await withAgentMemory('SYS', 'rank-test', 7, 'Write an FAQ about visa processing timelines for students');
+    assert.match(out, /visa processing timelines were invented/);
+    assert.equal(out.match(/advisory/g).length, 5);
   });
 });

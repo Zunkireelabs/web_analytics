@@ -84,7 +84,9 @@ async function ensureDoc(site) {
 
 // Generate (or regenerate) the monthly section and insert it at the TOP of the doc.
 // `anchorYm` (YYYY-MM) picks which month; defaults to the previous complete calendar month.
-export async function runMonthlyDocReport(site, anchorYm) {
+// `finalAttempt`: the last try before the report is accepted without its written summary. Then the missing summary is stated in the report
+// itself instead of the paragraph silently disappearing. `summaryMissing` in the result tells the caller whether to mark the period done.
+export async function runMonthlyDocReport(site, anchorYm, { finalAttempt = false } = {}) {
   let year, month;
   if (anchorYm) {
     [year, month] = anchorYm.split('-').map(Number);
@@ -183,7 +185,7 @@ export async function runMonthlyDocReport(site, anchorYm) {
     marker: label,
     band: { kind: 'Monthly report', period: label, sub: brand.website || 'Search and AI visibility' },
     headline: headlineFor(cur, prev, 'this month', 'the prior month'),
-    summary: overview,
+    summary: overview || (finalAttempt ? 'The written summary could not be generated for this month. The numbers below are complete.' : null),
     tiles: tilesFor(cur, prev, 'prior month'),
     barsTitle: 'Clicks, week by week',
     bars: weekStats.map((w) => ({ label: w.label, value: w.s.clicks, valueText: fmt(w.s.clicks) })),
@@ -211,5 +213,5 @@ export async function runMonthlyDocReport(site, anchorYm) {
   if (overview) await saveMonthlyReportNarrative(site.id, ym, overview);
 
   console.log(`[monthly] wrote section for ${label} to doc ${docId}`);
-  return { docId, start, end, year, month, url: `https://docs.google.com/document/d/${docId}/edit` };
+  return { docId, start, end, year, month, url: `https://docs.google.com/document/d/${docId}/edit`, summaryMissing: !overview };
 }

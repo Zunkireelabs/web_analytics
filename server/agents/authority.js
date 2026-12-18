@@ -40,8 +40,9 @@ export async function run({ siteId, start, end }) {
 
 async function runWithDataForSeo({ siteId, domain, start, end }) {
   const since30d = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+  let summaryError = null;   // the reason a missing summary is missing, so the run says why instead of "returned nothing"
   const [summary, changes, anchors, topLinkedPages, prior] = await Promise.all([
-    fetchBacklinkSummary(domain).catch((err) => { console.warn('[agents] authority: backlink summary failed:', err.message); return null; }),
+    fetchBacklinkSummary(domain).catch((err) => { summaryError = err.message; console.warn('[agents] authority: backlink summary failed:', err.message); return null; }),
     fetchBacklinkChanges(domain, since30d).catch((err) => { console.warn('[agents] authority: backlink changes failed:', err.message); return null; }),
     fetchAnchorDistribution(domain).catch((err) => { console.warn('[agents] authority: anchor distribution failed:', err.message); return null; }),
     fetchTopLinkedPages(domain).catch((err) => { console.warn('[agents] authority: top linked pages failed:', err.message); return []; }),
@@ -52,7 +53,7 @@ async function runWithDataForSeo({ siteId, domain, start, end }) {
     return {
       meta, status: 'insufficient-data', facts: null, narrative: null,
       requiredDataSources: meta.dataSources,
-      message: `DataForSEO returned no backlink summary for ${domain} this run.`,
+      message: `DataForSEO returned no backlink summary for ${domain} this run${summaryError ? `: ${summaryError}` : ''}.`,
       generatedAt: new Date().toISOString(),
     };
   }

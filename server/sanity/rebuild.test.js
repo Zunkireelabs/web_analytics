@@ -9,6 +9,7 @@
 import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
+import http from 'node:http';
 
 import { rebuildConfig, triggerCmsRebuild } from './rebuild.js';
 
@@ -16,31 +17,40 @@ const SECRET_VAR = 'TEST_REBUILD_SECRET';
 const SECRET = 'test-rebuild-secret';
 
 const siteWith = (siteRoot) => ({ id: 7, url_file_map: { siteRoot } });
-const CONFIGURED = siteWith({ cmsRebuildWebhookUrl: 'https://example.test/webhook', cmsRebuildSecretEnvVar: SECRET_VAR });
+let CONFIGURED = siteWith({ cmsRebuildWebhookUrl: 'https://example.test/webhook', cmsRebuildSecretEnvVar: SECRET_VAR });
 
-let realFetch;
+// publicFetch (SSRF guard) talks through node:http, not global fetch, so the receiver is a real local server; the guard's loopback
+// exemption is open for test-runner processes only (see lib/public-fetch.js).
 let lastRequest;
+let reply = { status: 200, body: '' };
+let server;
+let url;
 
-beforeEach(() => {
-  realFetch = globalThis.fetch;
+beforeEach(async () => {
   lastRequest = null;
+  reply = { status: 200, body: '' };
   process.env[SECRET_VAR] = SECRET;
+  process.env.PUBLIC_FETCH_ALLOW_LOCAL = '1';
+  server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => { lastRequest = { url, init: { headers: req.headers, body } }; res.writeHead(reply.status); res.end(reply.body); });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  url = `http://127.0.0.1:${server.address().port}/webhook`;
+  CONFIGURED = siteWith({ cmsRebuildWebhookUrl: url, cmsRebuildSecretEnvVar: SECRET_VAR });
 });
-afterEach(() => {
-  globalThis.fetch = realFetch;
+afterEach(async () => {
+  await new Promise((r) => { server.close(r); server.closeAllConnections?.(); });
   delete process.env[SECRET_VAR];
+  delete process.env.PUBLIC_FETCH_ALLOW_LOCAL;
 });
 
-function stubFetch({ ok = true, status = 200, body = '' } = {}) {
-  globalThis.fetch = async (url, init) => {
-    lastRequest = { url, init };
-    return { ok, status, text: async () => body };
-  };
-}
+function stubFetch({ status = 200, body = '' } = {}) { reply = { status, body }; }
 
 describe('configuration', () => {
   test('reads the per-site config out of url_file_map.siteRoot', () => {
-    assert.deepEqual(rebuildConfig(CONFIGURED), { url: 'https://example.test/webhook', secretEnvVar: SECRET_VAR });
+    assert.deepEqual(rebuildConfig(CONFIGURED), { url, secretEnvVar: SECRET_VAR });
   });
 
   test('a site with no rebuild configured reports it, without erroring', async () => {
@@ -101,7 +111,7 @@ describe('signing', () => {
 
 describe('outcome reporting', () => {
   test('a non-2xx response is reported as not triggered, with the status', async () => {
-    stubFetch({ ok: false, status: 401, body: 'Invalid signature' });
+    stubFetch({ status: 401, body: 'Invalid signature' });
     const result = await triggerCmsRebuild(CONFIGURED);
     assert.equal(result.triggered, false);
     assert.equal(result.reason, 'rebuild-request-failed');
@@ -109,7 +119,7 @@ describe('outcome reporting', () => {
   });
 
   test('a network failure is reported honestly rather than swallowed', async () => {
-    globalThis.fetch = async () => { throw new Error('ECONNREFUSED'); };
+    await new Promise((r) => { server.close(r); server.closeAllConnections?.(); });
     const result = await triggerCmsRebuild(CONFIGURED);
     assert.equal(result.triggered, false);
     assert.match(result.error, /ECONNREFUSED/);

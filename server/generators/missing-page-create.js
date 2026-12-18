@@ -3,6 +3,7 @@ import { callLLMForJson } from '../llm.js';
 import { withDesignCorrections } from './lib/design-corrections.js';
 import { analyzePageUrl, hasSufficientGroundingContent } from '../agents/lib/page-content.js';
 import { llmFailure } from './lib/llm-error.js';
+import { untrustedPageText } from './lib/untrusted-text.js';
 
 // Writes the page a dead internal link was already pointing at, in the shape
 // the site's existing sibling pages already use.
@@ -117,7 +118,7 @@ export async function generate({ siteId, params }) {
     (linkedFrom.length ? `Linked to from: ${linkedFrom.join(', ')}\n` : '') +
     `\nExisting sibling page to match (${structureModel.url})\n` +
     `Its section headings: ${structureModel.headings.join(' | ') || '(none extracted)'}\n` +
-    `Its content:\n${structureModel.excerpt}`;
+    `Its content:\n${untrustedPageText(structureModel.excerpt)}`;
   const user = withDesignCorrections(userBase, params);
 
   let parsed;

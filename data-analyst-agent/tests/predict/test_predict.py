@@ -159,3 +159,30 @@ class TestBaselineOnlyReporting:
                 feature_row(np.array([100, 101, 99, 100, 102, 100.]), np.array([1000.] * 6), np.array([4.] * 6))] * 30
         r = train_and_select(rows, [1, 0] * 30, list(range(60)))
         assert r["champion"] == "baseline" and "errorPct" in r["metrics"]["baseline"] and "Needs about" in r["reason"]
+
+
+def test_page_level_split_scores_only_pages_the_models_never_trained_on(monkeypatch):
+    from app.predict import issues
+    from app.predict.features import FEATURES
+
+    seen: dict = {}
+
+    class Spy:
+        def fit(self, X, y):
+            seen["train"] = {int(v) for v in X[:, 0]}
+
+        def predict_proba(self, X):
+            seen["test"] = {int(v) for v in X[:, 0]}
+            return np.full((len(X), 2), 0.5)
+
+    monkeypatch.setattr(issues, "_candidates", lambda: {"spy": Spy()})
+    monkeypatch.setattr(issues, "baseline_likelihood", lambda f: 0.5)
+    n_pages, weeks = 20, 40
+    rows, labels, order, pages = [], [], [], []
+    for p in range(n_pages):
+        for w in range(weeks):
+            rows.append({k: float(p) for k in FEATURES})  # every feature carries the page id
+            labels.append((p + w) % 2); order.append(w); pages.append(f"page-{p}")
+    issues.train_and_select(rows, labels, order, pages)
+    assert seen["train"] and seen["test"]
+    assert not seen["train"] & seen["test"]

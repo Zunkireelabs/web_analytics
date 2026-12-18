@@ -1,3 +1,5 @@
+import { routeRateLimit } from '../lib/route-rate-limit.js';
+import { isIsoDate, isYearMonth, clampRangesToDataEnd, partialMonths } from '../lib/date-params.js';
 import { brandPayload } from '../report/brand.js';
 import { getGoogleConnection } from '../store/project-google.js';
 import { Router } from 'express';
@@ -12,6 +14,7 @@ import { requireAuth } from './login.js';
 import { ga4PagesHandler } from './ga4-pages-handler.js';
 import { countryName } from '../util/countries.js';
 import { previousWeek } from '../util/dates.js';
+import { gscDailyDataAsOf } from '../store/data-freshness.js';
 import { callLLM } from '../llm.js';
 import { translateQuery } from '../report/translate.js';
 import { buildReportSummary, buildCountryBreakdown } from '../report/summary.js';
@@ -27,6 +30,7 @@ function deltasAvsB(a, b, keys) {
 }
 
 const router = Router();
+const aiLimit = routeRateLimit({ max: Number(process.env.AI_ROUTE_RATE_MAX) || 20 });
 router.use(requireAuth);
 
 // The caller's own site only — never every row in the table. `site` is
@@ -229,7 +233,7 @@ router.get('/translate', async (req, res, next) => {
 });
 
 // AI action plan for a month-over-month comparison. POST { a, b }
-router.post('/ai-compare', async (req, res, next) => {
+router.post('/ai-compare', aiLimit, async (req, res, next) => {
   try {
     const { a, b } = req.body || {};
     if (!a || !b) return res.status(400).json({ error: 'Two months required.' });
@@ -267,32 +271,36 @@ router.get('/compare-range', async (req, res, next) => {
   try {
     const site = req.siteId;
     const { a_start, a_end, b_start, b_end } = req.query;
+    if (![a_start, a_end, b_start, b_end].every(isIsoDate)) return res.status(400).json({ error: 'a_start, a_end, b_start and b_end must be YYYY-MM-DD dates.' });
+    const fit = clampRangesToDataEnd({ start: a_start, end: a_end }, { start: b_start, end: b_end }, (await gscDailyDataAsOf(site)).as_of);
     const [a, b] = await Promise.all([
-      getRangeTotals(site, a_start, a_end),
-      getRangeTotals(site, b_start, b_end),
+      getRangeTotals(site, fit.a.start, fit.a.end),
+      getRangeTotals(site, fit.b.start, fit.b.end),
     ]);
-    res.json({ a: { start: a_start, end: a_end, ...a }, b: { start: b_start, end: b_end, ...b } });
+    res.json({ a: { ...fit.a, ...a }, b: { ...fit.b, ...b }, clamped: fit.clamped, empty: !!fit.empty, note: fit.note });
   } catch (e) { next(e); }
 });
 
 // AI action plan for a range comparison. POST { a_start, a_end, b_start, b_end }
-router.post('/ai-compare-range', async (req, res, next) => {
+router.post('/ai-compare-range', aiLimit, async (req, res, next) => {
   try {
     const { a_start, a_end, b_start, b_end } = req.body || {};
-    if (!a_start || !b_start) return res.status(400).json({ error: 'Two date ranges required.' });
+    if (![a_start, a_end, b_start, b_end].every(isIsoDate)) return res.status(400).json({ error: 'Two date ranges required (YYYY-MM-DD).' });
     const site = req.siteId;
+    const fit = clampRangesToDataEnd({ start: a_start, end: a_end }, { start: b_start, end: b_end }, (await gscDailyDataAsOf(site)).as_of);
+    if (fit.empty) return res.json({ plan: null, note: fit.note }); // nothing to compare, so no model call
     const [da, db] = await Promise.all([
-      getRangeTotals(site, a_start, a_end),
-      getRangeTotals(site, b_start, b_end),
+      getRangeTotals(site, fit.a.start, fit.a.end),
+      getRangeTotals(site, fit.b.start, fit.b.end),
     ]);
     const deltaKeys = ['clicks', 'impressions', 'users', 'sessions', 'conversions'];
     const vsAtoBPct = deltasAvsB(da, db, deltaKeys);
     const dataSignature = { a: da, b: db, vsAtoBPct };
-    const paramsKey = `${a_start}|${a_end}|${b_start}|${b_end}`;
+    const paramsKey = `${fit.a.start}|${fit.a.end}|${fit.b.start}|${fit.b.end}`;
 
     const cached = await getAiCompareCache(site, 'range', paramsKey);
     if (cached && JSON.stringify(cached.data_signature) === JSON.stringify(dataSignature)) {
-      return res.json({ plan: cached.plan });
+      return res.json({ plan: cached.plan, note: fit.note });
     }
 
     const system = 'You are an SEO & web-analytics strategist writing for a non-technical site owner. ' +
@@ -300,17 +308,17 @@ router.post('/ai-compare-range', async (req, res, next) => {
       '4–6 sentences of concrete actions, prioritising the biggest drops. A lower average Search position is BETTER. ' +
       'If you cite a percent change, use ONLY the precomputed vsAtoBPct values given (A→B, negative = drop) — ' +
       'never calculate your own percentage. null means no baseline to compare. Plain text, no markdown, no bullet symbols.';
-    const user = `Compare period ${a_start}–${a_end} (A) vs ${b_start}–${b_end} (B).\nA: ${JSON.stringify(da)}\nB: ${JSON.stringify(db)}\nvsAtoBPct: ${JSON.stringify(vsAtoBPct)}`;
+    const user = `Compare period ${fit.a.start}–${fit.a.end} (A) vs ${fit.b.start}–${fit.b.end} (B).\nA: ${JSON.stringify(da)}\nB: ${JSON.stringify(db)}\nvsAtoBPct: ${JSON.stringify(vsAtoBPct)}`;
     const plan = await callLLM(system, user, { maxTokens: 450 });
     await saveAiCompareCache(site, 'range', paramsKey, dataSignature, plan);
-    res.json({ plan });
+    res.json({ plan, note: fit.note });
   } catch (e) { next(e); }
 });
 
 // Month-over-month comparison. ?a=YYYY-MM&b=YYYY-MM
 router.get('/compare', async (req, res, next) => {
   try {
-    if (!req.query.a || !req.query.b) return res.status(400).json({ error: 'a and b month params required (YYYY-MM).' });
+    if (!isYearMonth(req.query.a) || !isYearMonth(req.query.b)) return res.status(400).json({ error: 'a and b month params required (YYYY-MM).' });
     const site = req.siteId;
     const [ay, am] = req.query.a.split('-').map(Number);
     const [by, bm] = req.query.b.split('-').map(Number);
@@ -318,7 +326,11 @@ router.get('/compare', async (req, res, next) => {
       getMonthlyTotals(site, ay, am),
       getMonthlyTotals(site, by, bm),
     ]);
-    res.json({ a: { month: req.query.a, ...a }, b: { month: req.query.b, ...b } });
+    // Monthly totals can't be cut to a day count, so a month the data hasn't finished is said to be partial instead.
+    const asOf = (await gscDailyDataAsOf(site)).as_of;
+    const partial = partialMonths([req.query.a, req.query.b], asOf);
+    const note = partial.length ? `Search Console data ends ${asOf}, so ${partial.join(' and ')} ${partial.length > 1 ? 'are' : 'is'} incomplete. Totals are not a like-for-like comparison.` : null;
+    res.json({ a: { month: req.query.a, ...a }, b: { month: req.query.b, ...b }, partial: partial.length > 0, note });
   } catch (e) { next(e); }
 });
 // GA4 "Views by page title" for the Overview's Visitors tab ("Top pages"). Contract and validation: ga4-pages-handler.js.

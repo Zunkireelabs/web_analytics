@@ -1,6 +1,7 @@
 // The site's own FAQ design, learned from its OTHER pages when its blog posts carry none. A site can have a well-designed FAQ on its pricing or home page and none in its
 // blog posts (SuperRank: `faq-x__h` "Frequently asked questions" on /pricing, nothing in its articles). Learning only from the blog posts then drew every blog FAQ as a plain
 // section, in no design of the site's. The pages come from the site's page inventory; the first one carrying a FAQ block the learner (html-faq-learn.js) can read wins.
+import { publicFetch } from '../../lib/public-fetch.js';
 import { faqBlockTemplate, learnHtmlFaqTemplate } from './html-faq-learn.js';
 
 const TTL_MS = 6 * 60 * 60 * 1000;
@@ -31,7 +32,7 @@ async function defaultListPages(siteId) {
   return rows.map((r) => r.page);
 }
 async function defaultFetchHtml(url) {
-  const res = await fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 (compatible; SuperRankBot/1.0)' }, signal: AbortSignal.timeout(15000), redirect: 'follow' });
+  const res = await publicFetch(url, { headers: { 'user-agent': 'Mozilla/5.0 (compatible; SuperRankBot/1.0)' }, signal: AbortSignal.timeout(15000), redirect: 'follow' });
   if (!res.ok || !/html/i.test(res.headers.get('content-type') || '')) return null;
   return res.text();
 }

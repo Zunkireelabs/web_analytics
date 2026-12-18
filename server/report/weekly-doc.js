@@ -45,7 +45,9 @@ async function ensureDoc(site) {
 
 // Generate (or regenerate) the weekly section and insert it at the TOP of the doc.
 // `anchorDate` (YYYY-MM-DD) picks which week; defaults to the previous full week.
-export async function runWeeklyDocReport(site, anchorDate) {
+// `finalAttempt`: the last try before the report is accepted without its written summary. Then the missing summary is stated in the report
+// itself instead of the paragraph silently disappearing. `summaryMissing` in the result tells the caller whether to mark the period done.
+export async function runWeeklyDocReport(site, anchorDate, { finalAttempt = false } = {}) {
   // Resolve the target Mon–Sun week: explicit anchor's week, else the previous full week.
   const { start, end } = anchorDate ? weekOf(anchorDate) : previousWeek(site.timezone);
 
@@ -129,7 +131,7 @@ export async function runWeeklyDocReport(site, anchorDate) {
     marker: `Week of ${label}`,
     band: { kind: 'Weekly report', period: `Week of ${label}`, sub: brand.website || 'Search and AI visibility' },
     headline: headlineFor(cur, prev, 'this week', 'the prior week'),
-    summary: overview,
+    summary: overview || (finalAttempt ? 'The written summary could not be generated for this week. The numbers below are complete.' : null),
     tiles: tilesFor(cur, prev, 'prior week'),
     barsTitle: 'Clicks by day',
     bars: series.map((r) => ({ label: dayName(String(r.date).slice(0, 10)), value: n(r.clicks), valueText: fmt(r.clicks) })),
@@ -151,5 +153,5 @@ export async function runWeeklyDocReport(site, anchorDate) {
   if (overview) await saveWeeklyReportNarrative(site.id, start, end, overview);
 
   console.log(`[weekly] wrote section for ${label} to doc ${docId}`);
-  return { docId, start, end, url: `https://docs.google.com/document/d/${docId}/edit` };
+  return { docId, start, end, url: `https://docs.google.com/document/d/${docId}/edit`, summaryMissing: !overview };
 }

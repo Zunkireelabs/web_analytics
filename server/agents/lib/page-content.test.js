@@ -13,8 +13,8 @@ import { robotsAllowsAiCrawlers, analyzePage, contentGapsFor, isCompressedEncodi
 describe('robotsAllowsAiCrawlers RFC 9309 rules (shared evaluator)', () => {
   test('honours Allow rules, own groups and longest match (the old line scan did not)', () => {
     assert.equal(robotsAllowsAiCrawlers('User-agent: *\nDisallow: /\nAllow: /'), true);
-    assert.equal(robotsAllowsAiCrawlers('User-agent: *\nDisallow: /\n\nUser-agent: GPTBot\nAllow: /'), false); // the other bots still fall under *
-    assert.equal(robotsAllowsAiCrawlers('User-agent: GPTBot\nDisallow: /\nAllow: /public/'), false); // root still closed
+    assert.equal(robotsAllowsAiCrawlers('User-agent: *\nDisallow: /\n\nUser-agent: OAI-SearchBot\nAllow: /'), false); // the other bots still fall under *
+    assert.equal(robotsAllowsAiCrawlers('User-agent: OAI-SearchBot\nDisallow: /\nAllow: /public/'), false); // root still closed
     assert.equal(robotsAllowsAiCrawlers('User-agent: GPTBot\nDisallow: /private/'), true);
   });
 });
@@ -47,8 +47,17 @@ describe('robotsAllowsAiCrawlers', () => {
   });
 
   test('false when a real answer-engine crawler is explicitly disallowed', () => {
-    const robotsTxt = ['User-agent: GPTBot', 'Disallow: /'].join('\n');
+    const robotsTxt = ['User-agent: PerplexityBot', 'Disallow: /'].join('\n');
     assert.equal(robotsAllowsAiCrawlers(robotsTxt), false);
+  });
+
+  test('blocking only training bots is not flagged', () => {
+    const robotsTxt = ['GPTBot', 'ClaudeBot', 'anthropic-ai', 'CCBot', 'Bytespider', 'Applebot-Extended', 'meta-externalagent'].map((b) => `User-agent: ${b}\nDisallow: /`).join('\n\n');
+    assert.equal(robotsAllowsAiCrawlers(robotsTxt), true);
+  });
+
+  test('blocking OAI-SearchBot is flagged, even with GPTBot allowed', () => {
+    assert.equal(robotsAllowsAiCrawlers('User-agent: GPTBot\nAllow: /\n\nUser-agent: OAI-SearchBot\nDisallow: /'), false);
   });
 
   test('false when the wildcard user-agent blocks everything site-wide', () => {
@@ -66,7 +75,7 @@ describe('robotsAllowsAiCrawlers', () => {
   });
 
   test('crawler token matching is case-insensitive', () => {
-    const robotsTxt = ['User-agent: gptbot', 'Disallow: /'].join('\n');
+    const robotsTxt = ['User-agent: oai-searchbot', 'Disallow: /'].join('\n');
     assert.equal(robotsAllowsAiCrawlers(robotsTxt), false);
   });
 });
@@ -1024,5 +1033,40 @@ describe('noindex pages are not flagged for a missing canonical', () => {
 
   test('a robots value that merely contains the letters does not count (nonindexable-ish strings)', () => {
     assert.equal(analyzePage(doc('max-snippet:-1'), PAGE_URL).isNoindex, false);
+  });
+});
+
+describe('fetchTextIfExists says WHY it found nothing (H6): a failed look is never read as "the file is missing"', () => {
+  const real = globalThis.fetch;
+  const serve = (res) => { globalThis.fetch = async () => { if (res instanceof Error) throw res; return res; }; };
+  const reply = (status, type = 'text/plain', body = 'x') => ({ ok: status >= 200 && status < 300, status, headers: { get: () => type }, text: async () => body });
+  test('404 and 410 are not-found, an HTML catch-all is wrong-type, everything else is fetch-error', async () => {
+    const { fetchTextIfExists } = await import('./page-content.js');
+    try {
+      serve(reply(404)); assert.deepEqual(await fetchTextIfExists('https://example.com/robots.txt'), { ok: false, status: 404, reason: 'not-found' });
+      serve(reply(410)); assert.equal((await fetchTextIfExists('https://example.com/robots.txt')).reason, 'not-found');
+      serve(reply(200, 'text/html; charset=utf-8')); assert.equal((await fetchTextIfExists('https://example.com/robots.txt')).reason, 'wrong-type');
+      for (const status of [403, 429, 500, 503]) { serve(reply(status)); assert.equal((await fetchTextIfExists('https://example.com/robots.txt')).reason, 'fetch-error', String(status)); }
+      serve(new Error('socket hang up')); assert.equal((await fetchTextIfExists('https://example.com/robots.txt')).reason, 'fetch-error');
+      assert.equal((await fetchTextIfExists('not a url')).reason, 'fetch-error');
+      serve(reply(200, 'text/plain', 'User-agent: *')); assert.deepEqual(await fetchTextIfExists('https://example.com/robots.txt'), { ok: true, text: 'User-agent: *' });
+    } finally { globalThis.fetch = real; }
+  });
+});
+
+describe('render-dependent pages', () => {
+  const shell = '<html><head><title>App</title></head><body><div id="root"></div><script type="module" src="/assets/index.js"></script></body></html>';
+  test('a JS shell is flagged and raises no content-absence gaps', () => {
+    const a = analyzePage(shell, 'https://example.com/pricing');
+    assert.equal(a.renderDependent, true);
+    assert.deepEqual(contentGapsFor(a, ['pricing']), []);
+  });
+  test('a short static page, or a server-rendered page with bundles, is not flagged', () => {
+    assert.equal(analyzePage('<body><h1>Coming soon</h1></body>', 'https://example.com/').renderDependent, false);
+    const ssr = `<body><div id="__next"><p>${'real words here '.repeat(20)}</p></div><script src="/a.js"></script></body>`;
+    assert.equal(analyzePage(ssr, 'https://example.com/').renderDependent, false);
+  });
+  test('Nepali title words are matched against the body', () => {
+    assert.equal(titleKeywordConsistency('\u0928\u0947\u092a\u093e\u0932 \u0936\u093f\u0915\u094d\u0937\u093e', '\u0928\u0947\u092a\u093e\u0932 \u092e\u093e \u0936\u093f\u0915\u094d\u0937\u093e').ratio, 1);
   });
 });

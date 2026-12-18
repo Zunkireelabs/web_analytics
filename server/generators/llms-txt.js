@@ -1,3 +1,4 @@
+import { ANSWER_CRAWLER_TOKENS } from '../ai-crawlers/bots.js';
 import { getSiteById, getSearchPerformanceRange } from '../store/read.js';
 import { analyzePageUrl, checkLlmsReadiness } from '../agents/lib/page-content.js';
 import { ownDomains, filterOwnDomainPages, siteOriginFor } from '../agents/lib/site-domain.js';
@@ -13,19 +14,14 @@ const KEY_PAGES_LIMIT = 8;
 const MIN_IMPRESSIONS = 5;
 const DEFAULT_WINDOW_DAYS = 90;
 
-// The exact answer-engine crawlers this tool advocates always allowing —
-// same list ai-visibility.js's robotsAllowsAiCrawlers check already
-// recognizes (page-content.js's ANSWER_ENGINE_CRAWLER_AGENTS), duplicated
-// here as the literal set of User-agent blocks a fresh/appended robots.txt
-// needs so a later check of the applied file actually passes.
-const AI_CRAWLER_AGENTS = ['GPTBot', 'ClaudeBot', 'PerplexityBot', 'Google-Extended', 'Applebot-Extended'];
+// One User-agent block per crawler whose block is flagged as a citation problem, so the applied file passes that same check.
 
 // Deterministically builds robots.txt directives — never asks an LLM to
 // invent robots rules, since (a) it has no way to know this site's real
 // existing crawl rules (per-path Allow/Disallow, sitemap references, etc.)
 // and a full-file overwrite from a model with no knowledge of that content
 // would silently destroy them, and (b) the actual policy (always allow
-// these 5 named answer-engine crawlers, disallow Bytespider) is fixed and
+// the named answer-engine crawlers, disallow Bytespider) is fixed and
 // fully known ahead of time — nothing here needs to be composed per-site.
 // Returns null when the site's real robots.txt already passes
 // robotsAllowsAiCrawlers (nothing to change — never fabricate a diff where
@@ -35,7 +31,7 @@ const AI_CRAWLER_AGENTS = ['GPTBot', 'ClaudeBot', 'PerplexityBot', 'Google-Exten
 // wildcard/blocking one is standard robots.txt matching behavior, so this
 // never has to parse or rewrite the existing rules to take effect.
 export function buildRobotsDirectives(llmsReadiness) {
-  const botBlocks = AI_CRAWLER_AGENTS.map((bot) => `User-agent: ${bot}\nAllow: /`).join('\n\n');
+  const botBlocks = ANSWER_CRAWLER_TOKENS.map((bot) => `User-agent: ${bot}\nAllow: /`).join('\n\n');
   const bytespiderBlock = 'User-agent: Bytespider\nDisallow: /';
 
   if (!llmsReadiness.hasRobotsTxt) {

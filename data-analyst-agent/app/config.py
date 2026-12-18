@@ -64,10 +64,17 @@ class Settings(BaseSettings):
     analysis_resume_max_attempts: int = 3
     analysis_resume_delay_seconds: int = 120
 
+    # Next-week predictions (app/predict/run.py::run_predictions: page-decline, keyword growth, weekly forecast). OFF until their client-facing
+    # label and gating are shipped and tested (Phase 0.5) and the owner approves turning them on: set PREDICTIONS_ENABLED=true to enable.
+    # Off, the pass skips them, the read routes return nothing, and no prediction-sourced alert is delivered. The pooled model still trains.
+    predictions_enabled: bool = False
+
     # A deadline for each nightly job (app/ingestion/deadline.py). The jobs run with max_instances=1, so a job that never finishes blocks every later night until the
     # container restarts (2026-11-26: five nights lost). 0 turns a deadline off. Analysis starts at 22:00 UTC and the Node app wants its findings by the morning.
     analysis_pass_timeout_seconds: int = 5 * 3600
     ingest_job_timeout_seconds: int = 90 * 60
+    # How many clients ingest at once. Measured 2026-12-07..12: one client's collectors take 0.7-1.2 hours, all six in sequence 4-5 hours.
+    ingest_client_concurrency: int = 6
     # Per-statement database timeout (app/db/session.py). The heaviest analysis queries are well under this. 0 turns it off.
     db_command_timeout_seconds: int = 600
 

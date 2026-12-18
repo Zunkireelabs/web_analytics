@@ -8,6 +8,7 @@ import { detectListingRoots, detectChildListings, crawlListing, pathOf } from '.
 import { getFileContent, getRepoTree, defaultBranchName } from '../github/client.js';
 import { detectTechnology } from '../discovery/detect-technology.js';
 import { recipeSupported } from '../generators/lib/pagination/recipes.js';
+import { ownerRulesFor } from '../lib/site-policy.js';
 
 // Is every blog post of this site reachable from its blog listing, and is that listing a sensible length? Works on ANY stack: it reads the
 // site's own sitemap paths (the page inventory) and the hrefs on the live listing pages, never its source code.
@@ -65,7 +66,7 @@ export async function assessListing({ root, inventoryPaths, fetchHrefs, isLive =
   };
 }
 
-export function buildFindings(assessments, { origin, recipeSupported = () => false, framework = null, urlFor = (root) => `${origin}${root}` } = {}) {
+export function buildFindings(assessments, { origin, recipeSupported = () => false, framework = null, urlFor = (root) => `${origin}${root}`, keepLoadMore = false } = {}) {
   const findings = [];
   for (const a of assessments) {
     if (a.status !== 'ok') continue;
@@ -80,7 +81,7 @@ export function buildFindings(assessments, { origin, recipeSupported = () => fal
         expectedImpact: { label: a.notLinked.length >= 10 ? 'High' : 'Medium', basis: 'computed', value: a.notLinked.length },
       }));
     }
-    if (a.tooLong) {
+    if (a.tooLong && !keepLoadMore) { // owner rule: a site that keeps its "Load more" listing is never told to paginate it
       const supported = recipeSupported(framework);
       findings.push(makeFinding({
         id: `blog-pagination:too-long:${a.root}`,
@@ -153,6 +154,6 @@ export async function run({ siteId, pageCache }) {
   const written = new Map(inventory.map((r) => [pathOf(r.page, origin), r.page]));
   // The repository is only read when there is a too-long listing to offer a fix for.
   const framework = assessments.some((a) => a.tooLong) ? await frameworkForSite(site) : null;
-  const findings = buildFindings(assessments, { origin, framework, recipeSupported, urlFor: (root) => written.get(root) || `${origin}${root}` });
+  const findings = buildFindings(assessments, { origin, framework, recipeSupported, keepLoadMore: ownerRulesFor(site).keepLoadMore, urlFor: (root) => written.get(root) || `${origin}${root}` });
   return { meta, status: 'ok', facts: { listings: assessments.map(({ notLinked, ...a }) => ({ ...a, notLinkedCount: notLinked?.length || 0 })), findings }, narrative: null, generatedAt: new Date().toISOString() };
 }

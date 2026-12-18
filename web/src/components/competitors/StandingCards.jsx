@@ -48,7 +48,7 @@ export default function StandingCards({ authority, authorityMeta, ownLinks, view
   return (
     <div className="tray mt-3 md:grid-cols-3 grid gap-3">
       <Card
-        title="Trust score" help="How much search engines trust your site, 0 to 100. Higher helps you rank."
+        title="Authority score" help="An estimate of how strong your site's link profile looks to search engines, 0 to 100. It is a third-party style estimate, not a Google metric."
         loading={loading} value={trust == null ? '—' : trust} unit={trust == null ? null : '/100'} color={trustColor} pill={trustPill}
         line={trust == null ? (authorityMeta?.hasRun ? 'No score was available yet.' : 'Not checked yet. This updates monthly.')
           : <>{authority.dataSource === 'commoncrawl' && <Badge tone="amber" className="mr-1.5">Estimated</Badge>}{authority.scoreDelta ? `${authority.scoreDelta > 0 ? 'Up' : 'Down'} ${Math.abs(authority.scoreDelta)} point${Math.abs(authority.scoreDelta) === 1 ? '' : 's'} since last check.` : 'Unchanged since last check.'}</>}
@@ -59,7 +59,7 @@ export default function StandingCards({ authority, authorityMeta, ownLinks, view
         color={gap ? STATUS.critical.color : ownLinks != null ? STATUS.good.color : undefined} pill={linksPill} line={linksLine}
       />
       <Card
-        title="Helpful content" help="How easy your pages are for Google and AI tools to read and quote."
+        title="Content readiness" help="How well your pages are structured for search engines and AI tools to read and quote. A structure check, not a measure of quality."
         loading={loading} value={view.ownScore == null ? '—' : view.ownScore} unit={view.ownScore == null ? null : '%'}
         color={view.ownScore == null ? undefined : view.ownScore >= 70 ? STATUS.good.color : view.ownScore >= 40 ? STATUS.warning.color : STATUS.critical.color}
         pill={contentPill}

@@ -86,7 +86,7 @@ test('FAQPage questions without answers are flagged', () => {
 test('rich-structured-data: complete passes full, incomplete scores 1 of 3, none is not applicable', () => {
   const good = structuredDataRich({ $: page(ld({ '@type': 'Article', headline: 'H', author: 'A' })) });
   assert.equal(good.score, 3);
-  const bad = structuredDataRich({ $: page(ld({ '@type': 'FAQPage' })) });
+  const bad = structuredDataRich({ $: page(ld({ '@type': 'Article' })) });
   assert.equal(bad.passed, false);
   assert.equal(bad.score, 1);
   assert.equal(bad.maxScore, 3);
@@ -156,7 +156,7 @@ const blockedProbe = { checked: true, baselineStatus: 200, bots: [
 test('bot probe: robots allows but the firewall blocks -> still passes, but warns by name', () => {
   const r = aiCrawlerAccess({ ...robots('User-agent: *\nAllow: /'), botProbe: blockedProbe });
   assert.equal(r.passed, true);
-  assert.equal(r.score, 5);
+  assert.equal(r.maxScore, 0); // not blocking is the default state: no points
   assert.match(r.message, /Firewall\/CDN signal/);
   assert.match(r.message, /OAI-SearchBot \(challenge page\)/);
   assert.match(r.recommendation, /CDN\/WAF/);
@@ -211,4 +211,13 @@ test('hreflang: a probe that could not fetch an alternate does not invent an err
   const r = hreflang({ $: hl(good), finalUrl: 'https://a.com/', hreflangProbe: probe });
   assert.equal(r.passed, true);
   assert.match(r.message, /could not be fetched/);
+});
+
+test('soft-404 check: silent for a normal page, informational (maxScore 0) for a "not found" page', async () => {
+  const cheerio = await import('cheerio');
+  const { default: soft404 } = await import('./checks/seo/soft404.js');
+  const words = Array.from({ length: 80 }, (_, i) => `w${i}`).join(' ');
+  assert.deepEqual(soft404({ $: cheerio.load(`<html><head><title>Pricing</title></head><body><h1>Pricing</h1><p>${words}</p></body></html>`), finalUrl: 'https://x.com/pricing' }), []);
+  const [r] = soft404({ $: cheerio.load(`<html><head><title>Page not found</title></head><body><h1>Oops</h1><p>${words}</p></body></html>`), finalUrl: 'https://x.com/gone' });
+  assert.equal(r.id, 'soft-404'); assert.equal(r.maxScore, 0); assert.equal(r.passed, false);
 });

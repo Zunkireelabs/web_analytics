@@ -4,6 +4,7 @@ import { resolveFile } from '../implementers/lib/url-file-map.js';
 import { detectTechnology } from '../discovery/detect-technology.js';
 import { RECIPES, recipeSupported, supportedFrameworks, pagerClassesFromDesignProfile } from './lib/pagination/recipes.js';
 import { DEFAULT_PAGE_SIZE } from './lib/pagination/eleventy-recipe.js';
+import { ownerRulesFor } from '../lib/site-policy.js';
 
 // Drafts the change that splits a long blog listing into numbered pages, using the recipe for the site's framework. Deterministic: no LLM,
 // nothing invented. The draft carries the listing file as it is now (`before`) and as it would be (`after`), and the implementer
@@ -28,6 +29,8 @@ export async function generate({ siteId, params }, deps = {}) {
   if (!listing) throw Object.assign(new Error('listing is required'), { status: 400 });
   const site = await loadSite(siteId);
   if (!site?.repo_owner || !site?.repo_name) throw refuse('no-repo', 'This site has no repository connected, so there is no listing template to change.');
+
+  if (ownerRulesFor(site).keepLoadMore) throw refuse('owner-rule-load-more', 'This site keeps its "Load more" listing by the owner\'s decision, so it is never split into numbered pages.');
 
   const sourcePath = resolveFile(site, listing);
   if (!sourcePath) throw refuse('no-file-mapping', `No source file is mapped for ${listing}, so the listing template cannot be found. Map it with connect-repo first.`);

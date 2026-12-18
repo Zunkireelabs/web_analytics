@@ -473,3 +473,26 @@ test('the public URL of a written post comes from its file, so an edited title c
   assert.equal(resolveNewContentUrlForFile({ url_file_map: { newContentTargets: { 'blog-outline': { dir: 'x' } } } }, 'blog-outline', 'x/a.md'), null);
   assert.equal(resolveNewContentUrlForFile(flat, 'blog-outline', 'marketing/src/blog/bad name!.njk'), null);
 });
+
+import { newPostUrlFor } from './url-file-map.js';
+const blogSite = (dir = 'src/blog', extra = {}) => ({ url_file_map: { newContentTargets: { 'blog-outline': { dir, extension: '.md', urlPattern: '/blog/{slug}/', ...extra } } } });
+test('a post file outside the configured target folder gets no public URL (no guess)', () => {
+  const site = blogSite();
+  assert.equal(resolveNewContentUrlForFile(site, 'blog-outline', 'src/blog/real-post.md'), '/blog/real-post/');
+  assert.equal(resolveNewContentUrlForFile(site, 'blog-outline', 'docs/real-post.md'), null);
+  assert.equal(resolveNewContentUrlForFile(site, 'blog-outline', 'src/blog-old/real-post.md'), null);
+  assert.equal(resolveNewContentUrlForFile(site, 'blog-outline', 'src/blog/nested/real-post.md'), null);
+  assert.equal(resolveNewContentUrlForFile(blogSite('src/blog/'), 'blog-outline', 'src/blog/real-post.md'), '/blog/real-post/');
+  const perPage = blogSite('src/app', { filename: 'page.tsx' });
+  assert.equal(resolveNewContentUrlForFile(perPage, 'blog-outline', 'src/app/guide/page.tsx'), '/blog/guide/');
+  assert.equal(resolveNewContentUrlForFile(perPage, 'blog-outline', 'src/app/guide/other.tsx'), null);
+  assert.equal(resolveNewContentUrlForFile(perPage, 'blog-outline', 'elsewhere/guide/page.tsx'), null);
+});
+test('newPostUrlFor: a recorded file decides alone; the title only stands in when no file was recorded', () => {
+  const site = blogSite();
+  assert.equal(newPostUrlFor(site, { target_file_path: 'src/blog/a-post.md', content: { title: 'Other Title' } }), '/blog/a-post/');
+  assert.equal(newPostUrlFor(site, { target_file_path: 'docs/a-post.md', content: { title: 'A Post' } }), null);
+  assert.equal(newPostUrlFor(site, { content: { appliedFiles: [{ filePath: 'docs/x.md' }], title: 'A Post' } }), null);
+  assert.equal(newPostUrlFor(site, { content: { title: 'A Post' } }), '/blog/a-post/');
+  assert.equal(newPostUrlFor(blogSite('src/blog', { urlPattern: undefined }), { target_file_path: 'src/blog/a.md', content: {} }), null);
+});

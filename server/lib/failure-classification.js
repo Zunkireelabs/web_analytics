@@ -82,6 +82,14 @@ export function classifyFailure({ stage, err, exitCode, timedOut } = {}) {
       'GitHub’s API rate limit was reached; this will be retried automatically.', err);
   }
 
+  // Every global browser slot stayed busy for the whole wait (lib/browser-slots.js). Capacity, not a
+  // broken page: a later attempt gets a slot. Without this it fell through to UNCLASSIFIED and the
+  // capture was never retried (Admizz, 2026-11-24).
+  if (err?.code === 'BROWSER_CAPACITY') {
+    return build(FAILURE_CLASS.EXTERNAL_SERVICE, 'BROWSER_CAPACITY', stage || 'live_capture',
+      'All browser slots were busy; this will be retried automatically.', err);
+  }
+
   // A failed spawn at the interpreter/binary boundary is definitionally our
   // deployment: the code asked for an executable this environment doesn't
   // have. This is the exact ENOENT that stalled every design-profile job.

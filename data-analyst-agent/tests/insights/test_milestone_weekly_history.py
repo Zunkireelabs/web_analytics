@@ -12,14 +12,16 @@ import os
 from datetime import date
 
 import pytest
+import pytest_asyncio
 
 DB_URL = os.environ.get("ANALYST_TEST_DATABASE_URL")
-pytestmark = pytest.mark.skipif(not DB_URL, reason="set ANALYST_TEST_DATABASE_URL to a Postgres with this service's schema")
+pytestmark = [pytest.mark.skipif(not DB_URL, reason="set ANALYST_TEST_DATABASE_URL to a Postgres with this service's schema"),
+              pytest.mark.asyncio(loop_scope="module")]
 
 CLIENT_ID = 990_001
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def session():
     from sqlalchemy import text
     from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine

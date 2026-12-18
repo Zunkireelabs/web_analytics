@@ -1,3 +1,4 @@
+import { fetchAllRows } from '../ingest/gsc.js';
 import { getSiteById } from '../store/read.js';
 import { getSearchConsole } from '../auth/google.js';
 import { ownDomains } from './lib/site-domain.js';
@@ -59,25 +60,24 @@ async function fetchIndexedPages(site) {
   const start = new Date(end);
   start.setDate(start.getDate() - LOOKBACK_DAYS);
 
-  const res = await sc.searchanalytics.query({
+  const { rows, truncated } = await fetchAllRows(sc, {
     siteUrl: site.gsc_property,
-    requestBody: {
-      startDate: fmtDate(start),
-      endDate: fmtDate(end),
-      dimensions: ['page'],
-      rowLimit: PAGE_ROW_LIMIT,
-      // 'all' rather than 'final': fresher data matters more than settled
-      // numbers here, because the question is "does this URL exist", not
-      // "exactly how many impressions did it get".
-      dataState: 'all',
-      // NOTE: no dimensionFilterGroups. See the invariant above — this is
-      // the one place that omission is correct. Do not "fix" this by adding
-      // pageFilterGroups(ownDomains(site)); it would make the
-      // unexpected-host half of this agent unable to ever fire.
-    },
-  });
+    startDate: fmtDate(start),
+    endDate: fmtDate(end),
+    dimensions: ['page'],
+    // 'all' rather than 'final': fresher data matters more than settled
+    // numbers here, because the question is "does this URL exist", not
+    // "exactly how many impressions did it get".
+    dataState: 'all',
+    // NOTE: no dimensionFilterGroups. See the invariant above — this is
+    // the one place that omission is correct. Do not "fix" this by adding
+    // pageFilterGroups(ownDomains(site)); it would make the
+    // unexpected-host half of this agent unable to ever fire.
+  }, PAGE_ROW_LIMIT);
+  // More URLs than the cap: the audit still runs on what it got, but says so instead of silently dropping the rest.
+  if (truncated) console.warn(`[gsc-url-audit] site ${site.id}: ${PAGE_ROW_LIMIT} URLs reached the row cap, so URLs beyond it were not audited.`);
 
-  return (res.data.rows || []).map((r) => ({
+  return rows.map((r) => ({
     url: r.keys[0],
     impressions: Number(r.impressions || 0),
     clicks: Number(r.clicks || 0),

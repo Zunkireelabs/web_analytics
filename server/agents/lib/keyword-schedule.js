@@ -1,5 +1,6 @@
 import { growthStageFor, ACCELERATION_DAYS } from '../../lib/growth-stage.js';
 import { topicsOnlyFor, topicsAsLandingFor } from './client-topics.js';
+import { blogGapDaysFor } from '../../lib/site-policy.js';
 
 // THE KEYWORD SCHEDULE (owner's plan, revised 2026-11-26). One queue and one calendar per project, run by the daily cron
 // (job.js runKeywordScheduleForAllSites). A FIXED WEEKLY CALENDAR (owner, 2026-11-27): Saturday the Claude worker gathers keywords and
@@ -54,10 +55,16 @@ export function cyclePhase({ growthStartedAt, lastCycleAt, now = new Date(), tim
   // The 14 days after a ship are its tracking window: a project that joined off the calendar must not ship again on the next calendar Sunday if that is
   // less than 14 days after its last ship, or the evaluation runs on a window that has not closed.
   const lastDay = lastCycleAt ? new Intl.DateTimeFormat('en-CA', { timeZone: timezone || 'UTC' }).format(new Date(lastCycleAt)) : null;
-  const daysSinceLast = lastDay ? Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${lastDay}T00:00:00Z`)) / MS_DAY) : null;
+  const isCalendarSunday = (fromAnchor) => fromAnchor >= 0 && fromAnchor % (CYCLE_DAYS - 1) === 0;
+  // A ship Sunday that was missed (system down) is made up on the Monday (owner, 2026-12-16). A Monday ship counts as its Sunday, or the next calendar Sunday would be 13 days out and skipped.
+  const lastFromAnchor = lastDay ? Math.round((Date.parse(`${lastDay}T00:00:00Z`) - Date.parse(`${anchor}T00:00:00Z`)) / MS_DAY) : null;
+  const lastSlot = lastDay && isCalendarSunday(lastFromAnchor - 1) ? addDays(lastDay, -1) : lastDay;
+  const daysSinceLast = lastSlot ? Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${lastSlot}T00:00:00Z`)) / MS_DAY) : null;
   // The anchor Sunday itself is the one exception (owner, 2026-11-27): everyone ships on it, even a project that shipped a few days before, so every client joins the same calendar.
   const windowClosed = daysSinceLast === null || daysSinceLast >= CYCLE_DAYS - 1 || daysFromAnchor === 0;
   if (sunday && !shippedToday && windowClosed && (onCalendar || !lastCycleAt)) return { phase: 'ship', day: g.day };
+  const missedYesterday = isCalendarSunday(daysFromAnchor - 1) && lastCycleAt && (daysSinceLast >= CYCLE_DAYS || daysFromAnchor === 1) && lastFromAnchor < daysFromAnchor - 1;
+  if (missedYesterday) return { phase: 'ship', day: g.day };
   // Days until the next ship Sunday: the next calendar Sunday that is also at least 14 days after the last ship.
   let toNext = daysFromAnchor < 0 ? -daysFromAnchor : (CYCLE_DAYS - 1) - (daysFromAnchor % (CYCLE_DAYS - 1));
   if (daysSinceLast !== null) while (daysSinceLast + toNext < CYCLE_DAYS - 1) toNext += CYCLE_DAYS - 1;
@@ -191,7 +198,7 @@ export async function assignBlogSlots(siteId, site, { now = new Date() } = {}) {
   if (topicsAsLandingFor(site)) return { booked: 0 }; // writes no blogs (client-topics.js retires any that are left)
   const query = await db();
   const tz = site?.timezone || 'UTC';
-  const gapDays = site?.blog_min_gap_days ?? BLOG_GAP_DEFAULT_DAYS;
+  const gapDays = blogGapDaysFor(site, BLOG_GAP_DEFAULT_DAYS);
   const { rows: open } = await query(
     `SELECT id, params FROM recommendations WHERE site_id = $1 AND recommendation_type = 'blog-outline' AND status = 'open'
         AND NOT EXISTS (SELECT 1 FROM unnest(finding_ids) f WHERE f LIKE 'ai-visibility:prompt:%') ORDER BY created_at, id`, [siteId]);
@@ -391,7 +398,8 @@ export async function measureKeywordImpressions(siteId, { now = new Date() } = {
     }
     await query(
       `UPDATE keyword_gaps SET impressions_14d = $2, clicks_14d = $3, position_14d = $4, evaluation = $5, evaluation_round = evaluation_round + 1,
-              evaluated_at = $6::timestamptz, impressions_measured_at = now(), followup_recommendation_id = COALESCE($7, followup_recommendation_id), followup_note = $8
+              evaluated_at = $6::timestamptz, impressions_measured_at = now(), followup_recommendation_id = COALESCE($7, followup_recommendation_id), followup_note = $8,
+              status = CASE WHEN $5 = 'replace' THEN 'dismissed' ELSE status END -- retire it: a dismissed topic is never re-discovered (saveKeywordGaps), so the replacement is a different keyword
         WHERE id = $1 AND site_id = $9`,
       [g.id, impressions, clicks, position == null ? null : Number(position.toFixed(2)), verdict.decision, now, followId, note, siteId]);
     out.measured++;

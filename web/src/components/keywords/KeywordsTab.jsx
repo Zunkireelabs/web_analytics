@@ -87,6 +87,7 @@ export default function KeywordsTab({ isProduct }) {
 
   return (
     <>
+      {data.coverage?.note && <p className="px-1 text-[12px] text-faint">{data.coverage.note}</p>}
       <KpiStrip items={[
         { label: 'Keywords on your site', value: num(s.keywords), sub: `across ${num(s.pages)} pages` },
         { label: 'Impressions', value: num(s.impressions), sub: 'last 28 days' },

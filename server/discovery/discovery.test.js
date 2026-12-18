@@ -238,3 +238,22 @@ describe('auto-configure projection', () => {
     assert.deepEqual(p.next.extensions['.jsx'], { markdown: false });
   });
 });
+
+describe('detectTechnology: monorepo (Zennly shape)', () => {
+  const files = ['package.json', 'next.config.ts', 'src/app/page.tsx', 'marketing/package.json', 'marketing/.eleventy.js', 'marketing/src/_includes/base.njk'];
+  const packageJsonRaw = JSON.stringify({ dependencies: { next: '^16.0.0' } });
+
+  test('a different framework nested in a subfolder makes the verdict ambiguous and is named', () => {
+    const { framework } = detectTechnology({ files, packageJsonRaw });
+    assert.equal(framework.id, 'nextjs');
+    assert.equal(framework.ambiguous, true);
+    assert.deepEqual(framework.nestedProjects.map((n) => [n.id, n.at]), [['eleventy', 'marketing']]);
+    assert.ok(framework.confidence.value < 0.7, 'confidence must drop so no generator is written from the root alone');
+  });
+
+  test('a plain single-framework repo is unchanged', () => {
+    const { framework } = detectTechnology({ files: files.slice(0, 3), packageJsonRaw });
+    assert.equal(framework.ambiguous, false);
+    assert.deepEqual(framework.nestedProjects, []);
+  });
+});

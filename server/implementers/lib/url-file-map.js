@@ -668,12 +668,25 @@ export function resolveNewContentUrl(site, actionType, title) {
 export function resolveNewContentUrlForFile(site, actionType, filePath) {
   const cfg = site?.url_file_map?.newContentTargets?.[actionType];
   if (!cfg?.urlPattern || !String(cfg.urlPattern).includes('{slug}') || typeof filePath !== 'string' || !filePath) return null;
+  // The file must sit inside the configured target folder, in the shape that target writes (<dir>/<slug><ext> or <dir>/<slug>/<filename>). A file anywhere else is not
+  // a published page of this target, and a URL derived from its name would be a guess that checks a page that never existed.
+  const dir = String(cfg.dir || '').replace(/\/+$/, '');
+  const rest = dir && filePath.startsWith(dir + '/') ? filePath.slice(dir.length + 1).split('/').filter(Boolean) : null;
+  if (!rest || rest.length !== (cfg.filename ? 2 : 1) || (cfg.filename && rest[1] !== cfg.filename)) return null;
   const parts = filePath.split('/').filter(Boolean);
   // A directory-per-page target (blog/<slug>/page.tsx) names the page by its folder; a flat target (blog/<slug>.md) by the file.
   const raw = cfg.filename ? parts[parts.length - 2] : (parts[parts.length - 1] || '').replace(/\.[^.]+$/, '');
   if (!raw || !/^[a-z0-9][a-z0-9-_]*$/i.test(raw)) return null;
   const url = String(cfg.urlPattern).replace('{slug}', raw);
   return url.startsWith('/') && !url.includes('..') && !url.includes('//') ? url : null;
+}
+
+// Where a merged blog post is live. When the draft recorded the file it wrote, ONLY that file decides (and a file outside the target folder gives null: no guess);
+// the title-derived URL is the fallback solely for a draft that recorded no file at all.
+export function newPostUrlFor(site, draft) {
+  const file = draft.target_file_path || draft.content?.appliedFiles?.[0]?.filePath;
+  if (file) return resolveNewContentUrlForFile(site, 'blog-outline', file);
+  return resolveNewContentUrl(site, 'blog-outline', draft.content?.title || draft.content?.topic);
 }
 
 // Where a page that SHOULD exist at `href` would have to be written, derived

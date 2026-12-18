@@ -210,7 +210,8 @@ export async function run({ siteId, start, end }) {
     }));
 
   const homepage = topPages[0] ? await analyzePageUrl(topPages[0]).catch(() => ({ ok: false })) : { ok: false };
-  const businessCtx = await (await import('../lib/tenant-context.js')).loadBusinessContext(siteId, { agent: 'keyword' }).catch(() => null);
+  const tenant = await import('../lib/tenant-context.js'); // the handler is attached in the same expression: an await between the call and .catch() leaves a fast rejection unhandled
+  const businessCtx = await tenant.loadBusinessContext(siteId, { agent: 'keyword' }).catch(tenant.degradedContext('growth-queries'));
   const { proposed, specificityByText } = await expandAndClassify({
     businessDescription: businessCtx?.canonical ? businessCtx.description : '',
     companyName: site?.name || 'This company',

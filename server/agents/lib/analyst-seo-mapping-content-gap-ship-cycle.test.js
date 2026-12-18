@@ -87,7 +87,7 @@ function baseGap(overrides = {}) {
 
 // Every call pins `now` so these tests describe a fixed Monday rather than
 // silently changing behavior depending on the day the suite happens to run.
-const dry = () => qualifyAndShipContentGaps(1, { id: 1 }, { dryRun: true, now: THIS_MONDAY });
+const dry = () => qualifyAndShipContentGaps(1, { id: 1 }, { judgeTopics: async (_s, ts) => new Map(ts.map((t) => [t, { topic: t, verdict: 'accept', reasons: [] }])), dryRun: true, now: THIS_MONDAY });
 
 beforeEach(() => { pendingGaps = []; });
 
@@ -259,5 +259,25 @@ describe('isoWeekStart — must agree with Postgres date_trunc and the Python co
 
   test('a late-evening UTC timestamp does not leak into the next week', () => {
     assert.equal(isoWeekStart(new Date('2026-09-06T23:59:59Z')), '2026-08-31');
+  });
+});
+
+describe('qualifyAndShipContentGaps — the relevance judge (Chayce: "warehouse cleaning services" shipped for a later-life moving company)', () => {
+  const judgeWith = (verdictFor) => async (_s, ts) => new Map(ts.map((t) => [t, { topic: t, ...verdictFor(t) }]));
+  const run = (judgeTopics) => qualifyAndShipContentGaps(1, { id: 1 }, { judgeTopics, dryRun: true, now: THIS_MONDAY });
+
+  test('a gap the classifier called "supporting" is NOT shipped when the judge rejects or cannot judge it, and says why', async () => {
+    pendingGaps = [baseGap({ id: 1, topic: 'warehouse cleaning services', product_relevance: 'supporting' }), baseGap({ id: 2, topic: 'moving and handling scenarios', product_relevance: 'supporting' })];
+    const r = await run(judgeWith((t) => (t.startsWith('warehouse') ? { verdict: 'reject', reasons: ['not about what the company sells'] } : { verdict: 'unknown', reasons: [] })));
+    assert.equal(r.candidates, 0);
+    assert.equal(r.shipped, 0);
+    assert.match(JSON.stringify(r.results), /relevance-reject: not about what the company sells/);
+    assert.match(JSON.stringify(r.results), /relevance-unknown/);
+  });
+
+  test('a gap the judge accepts still qualifies, so valid research is not switched off', async () => {
+    pendingGaps = [baseGap({ id: 3, topic: 'declutter before moving', product_relevance: 'supporting', search_intent: 'informational' })];
+    const r = await run(judgeWith(() => ({ verdict: 'accept', reasons: ['relevant'] })));
+    assert.equal(r.candidates, 1);
   });
 });

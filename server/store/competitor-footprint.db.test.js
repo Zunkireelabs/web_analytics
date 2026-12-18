@@ -174,7 +174,9 @@ describe('competitor footprint (real DB)', () => {
 
   test('newly gained keywords are the emerging-topic signal, and need two snapshots', async () => {
     const siteId = await makeSite('gained');
-    await saveCompetitorKeywords(siteId, 'rival.com', [kw('first only')]);
+    // Explicit, distinct stamps: two saves with the default `new Date()` can land in the same millisecond on a fast machine and collapse into ONE snapshot.
+    const earlier = new Date(Date.now() - 86400000);
+    await saveCompetitorKeywords(siteId, 'rival.com', [kw('first only')], { capturedAt: earlier });
     assert.deepEqual(await getNewlyGainedKeywords(siteId, 'rival.com'), []);
     await saveCompetitorKeywords(siteId, 'rival.com', [kw('first only'), kw('brand new', { searchVolume: 900 })]);
     assert.deepEqual((await getNewlyGainedKeywords(siteId, 'rival.com')).map((r) => r.keyword), ['brand new']);

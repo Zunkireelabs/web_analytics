@@ -3,7 +3,10 @@ import { callLLM, callLLMForJson } from '../llm.js';
 import { getSiteById } from '../store/read.js';
 import { searchClaimsFor, titleClaimBansFor, neverSayPhrasesFor, findBannedPhrases } from './lib/visible-claim-guard.js';
 import { llmFailure } from './lib/llm-error.js';
+import { withDesignCorrections } from './lib/design-corrections.js';
+import { groundingTextOf } from './lib/claim-grounding-guard.js';
 import { resolveContentType, isArticleClassification } from './lib/content-type.js';
+import { untrustedPageText } from './lib/untrusted-text.js';
 
 export const meta = {
   id: 'meta-title',
@@ -106,7 +109,7 @@ export async function generate({ siteId, params }) {
     '— but ground every claim ONLY in the page content given; never invent a feature, price, credential, or fact ' +
     'not present in the excerpt.' + searchClaimNote + titleBanNote + ' If no page content is given, write generically around the query only. Respond ' +
     'with ONLY a JSON object: {"titles": ["...", "...", "..."], "metaDescription": "..."}';
-  const user = `Query: ${query}\n${pageContext ? `Current title: ${pageContext.currentTitle}\nPage text: ${pageContext.bodyExcerpt}` : 'No existing page — new content.'}`;
+  const user = withDesignCorrections(`Query: ${query}\n${pageContext ? `Current title: ${pageContext.currentTitle}\nPage text: ${untrustedPageText(pageContext.bodyExcerpt)}` : 'No existing page — new content.'}`, params);
   const attempt = async (extraSystem = '') => {
     let parsed;
     try {
@@ -147,7 +150,8 @@ export async function generate({ siteId, params }) {
   }
   const { titles, metaDescription } = result;
 
-  const content = { query, page: page || null, titles, metaDescription, ...(previous ? { previous } : {}) };
+  const groundingContext = groundingTextOf(query, searchClaims.join('\n'), pageAnalysisForType?.title, pageAnalysisForType?.metaDescription, pageAnalysisForType?.bodyText);
+  const content = { query, page: page || null, titles, metaDescription, groundingContext, ...(previous ? { previous } : {}) };
   return { content, summary: `${content.titles.length} title option(s) + meta description for "${query}"${pageTypeUnknown ? ' — page type could not be identified, so words this site does not allow were avoided' : ''}` };
 }
 

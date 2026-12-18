@@ -2,6 +2,7 @@ import titleTag from './seo/titleTag.js';
 import metaDescription from './seo/metaDescription.js';
 import headings from './seo/headings.js';
 import canonical from './seo/canonical.js';
+import soft404 from './seo/soft404.js';
 import hreflang from './seo/hreflang.js';
 import langAttribute from './seo/langAttribute.js';
 import viewport from './seo/viewport.js';
@@ -61,6 +62,7 @@ const seoChecks = [
   metaDescription,
   headings,
   canonical,
+  soft404,
   hreflang,
   langAttribute,
   viewport,

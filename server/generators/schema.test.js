@@ -1,6 +1,7 @@
+import { analyzePage } from '../agents/lib/page-content.js';
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { resolvePlaceholders, dropUnverifiableOptionalFields, needsArticleFallback, meta, generate, verifyCurrentState } from './schema.js';
+import { applyPublishedDate, resolvePlaceholders, dropUnverifiableOptionalFields, needsArticleFallback, meta, generate, verifyCurrentState } from './schema.js';
 
 // Stubs global fetch (the only thing page-content.js's fetchHtml calls) so
 // generate()'s pre-LLM guards (requireGroundedContent, the duplicate-schema
@@ -100,6 +101,19 @@ describe('schema verifyCurrentState (pre-flight)', () => {
   });
 });
 
+describe('applyPublishedDate', () => {
+  test('uses the old date stated in the page meta, only on articles', () => {
+    const { publishedDate } = analyzePage('<meta property="article:published_time" content="2023-05-04T10:00:00Z">', 'https://example.com/blog/a');
+    const article = { datePublished: '2026-12-16' };
+    applyPublishedDate(article, 'BlogPosting', publishedDate);
+    assert.equal(article.datePublished, '2023-05-04');
+    const product = {};
+    applyPublishedDate(product, 'Product', publishedDate);
+    assert.deepEqual(product, {});
+    assert.equal(analyzePage('<time datetime="2027-01-01">event</time>', 'https://example.com/e').publishedDate, null);
+  });
+});
+
 describe('resolvePlaceholders', () => {
   const PLACEHOLDER = '[NEEDS INPUT — not found on the page]';
 
@@ -113,11 +127,10 @@ describe('resolvePlaceholders', () => {
     assert.deepEqual(fields.sort(), ['author.name', 'reviewRating.ratingValue']);
   });
 
-  test('auto-fills date fields in place instead of flagging them', () => {
-    const jsonLd = { '@type': 'Article', datePublished: PLACEHOLDER };
-    const fields = resolvePlaceholders(jsonLd);
-    assert.deepEqual(fields, []);
-    assert.match(jsonLd.datePublished, /^\d{4}-\d{2}-\d{2}$/);
+  test('a date the page does not state is left out, never set to today, and a real one is kept', () => {
+    const jsonLd = { '@type': 'Article', datePublished: PLACEHOLDER, dateModified: '2024-03-01', review: { dateCreated: PLACEHOLDER } };
+    assert.deepEqual(resolvePlaceholders(jsonLd), []);
+    assert.deepEqual(jsonLd, { '@type': 'Article', dateModified: '2024-03-01', review: {} });
   });
 
   test('no placeholders when every field is real', () => {

@@ -2,6 +2,7 @@ import { analyzePageUrl, requireGroundedContent } from '../agents/lib/page-conte
 import { callLLMForJson } from '../llm.js';
 import { withDesignCorrections } from './lib/design-corrections.js';
 import { llmFailure } from './lib/llm-error.js';
+import { untrustedPageText } from './lib/untrusted-text.js';
 
 // A standalone CTA: its own action type, its own marker (CTA), no prose section or other block needed beside it.
 export const meta = {
@@ -39,7 +40,7 @@ export async function generate({ siteId, params }) {
   const fetched = await analyzePageUrl(page);
   if (!fetched.ok) throw Object.assign(new Error(`Could not fetch page: ${fetched.error}`), { status: 400 });
   requireGroundedContent(fetched.analysis, { generatorId: meta.id });
-  const user = withDesignCorrections(`Query: ${query || ''}\nLink goes to: ${linkUrl}\nPage title: ${fetched.analysis.title}\nPage text: ${fetched.analysis.bodyText.slice(0, 3000)}`, params);
+  const user = withDesignCorrections(`Query: ${query || ''}\nLink goes to: ${linkUrl}\nPage title: ${fetched.analysis.title}\nPage text: ${untrustedPageText(fetched.analysis.bodyText.slice(0, 3000))}`, params);
   let raw;
   try { raw = await callLLMForJson(SYSTEM, user, { task: 'content', maxTokens: 500, generatorId: meta.id, siteId, pageUrl: page }); } catch (err) {
     throw llmFailure(err, 'CTA generation failed: model did not return valid JSON', { status: 400 });

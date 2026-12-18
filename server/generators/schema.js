@@ -3,6 +3,7 @@ import { callLLMForJson } from '../llm.js';
 import { getSiteById } from '../store/read.js';
 import { hasAuthorProfile, authorJsonLd } from './lib/author-profile.js';
 import { llmFailure } from './lib/llm-error.js';
+import { untrustedPageText } from './lib/untrusted-text.js';
 
 export const meta = {
   id: 'schema',
@@ -29,34 +30,33 @@ const ARTICLE_LIKE_TYPES = new Set(['Article', 'BlogPosting', 'NewsArticle']);
 const SCHEMA_TYPE_RE = /^[A-Za-z][A-Za-z0-9]*$/;
 const PLACEHOLDER_NOTE = '[NEEDS INPUT — not found on the page]';
 
-// Unlike price/rating/other facts (which stay blocked as genuinely
-// unverifiable — guessing those would be fabrication), a missing
-// datePublished/dateModified is safe to default to today: it's the actual,
-// true date this schema is being published, not a guess about the page's
-// real history. Same convention as sitemap.js/newpage-render.js's own
-// date defaults. Matched by trailing field name so it also catches nested
-// paths like "review.datePublished".
+// This schema describes a page that already exists, so today is not its
+// publish date: a date the page does not state is left out, never filled in.
+// Matched by trailing field name so it also catches nested paths like
+// "review.datePublished".
 const DATE_FIELD_RE = /(?:^|\.)(datePublished|dateModified|dateCreated)$/i;
 
 // Recursive placeholder scan — pure, shared by the two generation attempts
 // below (initial type, and the Article fallback if that type turns out
 // unusable). Placeholders land inside nested objects (e.g. author.name,
-// reviewRating.ratingValue), not just top-level fields. Date fields get
-// auto-filled in place (today's real publish date, not a guess about page
-// history) rather than counted as a placeholder — same convention as
-// sitemap.js/newpage-render.js's own date defaults.
+// reviewRating.ratingValue), not just top-level fields. An unknown date field
+// is removed rather than counted as a placeholder.
 export function resolvePlaceholders(jsonLd) {
-  const today = new Date().toISOString().slice(0, 10);
   const placeholderFields = [];
   (function scan(node, path, parent, key) {
     if (node && typeof node === 'object') {
       for (const [k, v] of Object.entries(node)) scan(v, path ? `${path}.${k}` : k, node, k);
     } else if (node === PLACEHOLDER_NOTE) {
-      if (DATE_FIELD_RE.test(path)) parent[key] = today;
+      if (DATE_FIELD_RE.test(path)) delete parent[key];
       else placeholderFields.push(path);
     }
   })(jsonLd, '', null, null);
   return placeholderFields;
+}
+
+/** Pure. An existing article keeps its own old publish date, whatever the model wrote. */
+export function applyPublishedDate(jsonLd, schemaType, publishedDate) {
+  if (publishedDate && ARTICLE_LIKE_TYPES.has(schemaType)) jsonLd.datePublished = publishedDate;
 }
 
 // Optional, recommended-not-required properties. When the model could not confirm one from the page it is LEFT OUT, never invented and never the reason to hold the whole
@@ -65,7 +65,7 @@ export function resolvePlaceholders(jsonLd) {
 const OPTIONAL_SCHEMA_FIELDS = new Set(['author', 'image', 'url', 'logo', 'publisher', 'thumbnailUrl', 'sameAs', 'mainEntityOfPage', 'datePublished', 'dateModified']);
 const holdsPlaceholder = (node) => node === PLACEHOLDER_NOTE || (node && typeof node === 'object' && Object.values(node).some(holdsPlaceholder));
 
-/** Pure. Removes top-level optional properties that carry an unverified placeholder; returns the names removed. Dates are filled by resolvePlaceholders, so they are skipped here. */
+/** Pure. Removes top-level optional properties that carry an unverified placeholder; returns the names removed. Dates are removed by resolvePlaceholders, so they are skipped here. */
 export function dropUnverifiableOptionalFields(jsonLd) {
   const dropped = [];
   for (const k of Object.keys(jsonLd || {})) {
@@ -100,7 +100,7 @@ async function draftJsonLd(schemaType, title, bodyText, siteId) {
     `value to the exact literal string "${PLACEHOLDER_NOTE}" — never invent a plausible-looking price, rating, ` +
     'date, or other fact that is not actually in the text. Respond with ONLY the JSON-LD object (include ' +
     '"@context": "https://schema.org" and the correct "@type").';
-  const user = `Page title: ${title}\nPage text: ${bodyText.slice(0, 3000)}`;
+  const user = `Page title: ${title}\nPage text: ${untrustedPageText(bodyText.slice(0, 3000))}`;
   try {
     return await callLLMForJson(system, user, { task: 'content', maxTokens: 800, generatorId: meta.id, siteId });
   } catch (err) {
@@ -180,6 +180,7 @@ export async function generate({ siteId, params }) {
   let effectiveType = schemaType;
   let jsonLd = await draftJsonLd(effectiveType, title, bodyText, siteId);
   if (ARTICLE_LIKE_TYPES.has(effectiveType) && hasAuthorProfile(site)) jsonLd.author = authorJsonLd(site);
+  applyPublishedDate(jsonLd, effectiveType, fetched.analysis.publishedDate);
   const droppedFields = dropUnverifiableOptionalFields(jsonLd);
   let placeholderFields = resolvePlaceholders(jsonLd);
 
@@ -193,6 +194,7 @@ export async function generate({ siteId, params }) {
     effectiveType = 'Article';
     jsonLd = await draftJsonLd(effectiveType, title, bodyText, siteId);
     if (hasAuthorProfile(site)) jsonLd.author = authorJsonLd(site);
+    applyPublishedDate(jsonLd, effectiveType, fetched.analysis.publishedDate);
     droppedFields.length = 0;
     droppedFields.push(...dropUnverifiableOptionalFields(jsonLd));
     placeholderFields = resolvePlaceholders(jsonLd);

@@ -57,7 +57,8 @@ mock.module(resolve('../store/read.js'), {
   namedExports: { getSiteById: async () => siteById, getSiteStatus: async () => null, getQueryPageMetrics: async () => queryPageRows },
 });
 let gscAsOf = '2026-10-25';
-mock.module(resolve('../store/data-freshness.js'), { namedExports: { gscDailyDataAsOf: async () => ({ as_of: gscAsOf, rows_total: gscAsOf ? 10 : 0 }) } });
+let siteClicks = 0; // the site's real total clicks in the window (gscDailyClicks)
+mock.module(resolve('../store/data-freshness.js'), { namedExports: { gscDailyDataAsOf: async () => ({ as_of: gscAsOf, rows_total: gscAsOf ? 10 : 0 }), gscDailyClicks: async () => siteClicks } });
 let inventoryRows = [];
 mock.module(resolve('../store/page-inventory.js'), { namedExports: { listPageInventory: async () => inventoryRows } });
 
@@ -347,6 +348,14 @@ describe('GET /internal/keywords/:siteId/overview', () => {
     assert.deepEqual(body.notYet.map((r) => r.keyword), ['llms.txt generator']);
     assert.equal(body.notYet[0].potential, 180);
     assert.deepEqual(body.window, { start: '2026-09-28', end: '2026-10-25' });
+  });
+  test('coverage: the keyword rows are compared with the site\'s real clicks, and a note says so when they explain less than 95%', async () => {
+    queryPageRows = [{ query: 'ai seo agent', page: 'https://x.test/', clicks: 10, impressions: 500, avgPosition: 9 }];
+    siteClicks = 40;
+    const low = await overview();
+    assert.equal(low.coverage.pct, 25); assert.match(low.coverage.note, /25% of your clicks/);
+    siteClicks = 10; assert.equal((await overview()).coverage.note, null, 'fully explained: no note');
+    siteClicks = 0; assert.equal((await overview()).coverage, null, 'no clicks to compare with: no claim');
   });
   test('a project with no Search Console data yet gets empty lists, not an error', async () => {
     gscAsOf = null;

@@ -100,4 +100,27 @@ describe('findUngroundedClaims', () => {
     assert.deepEqual(findUngroundedClaims({}), []);
     assert.deepEqual(findUngroundedClaims(draft([])), []);
   });
+
+  test('flags an invented price in pounds, euros and Nepali rupees', () => {
+    for (const price of ['£1,200', '€30', 'NPR 5,000', 'Rs. 500', '5,000 NPR']) {
+      const issues = findUngroundedClaims(draft([{ heading: 'Pricing', body: `Plans start at ${price} a month.` }], 'A web design studio in Kathmandu.'));
+      assert.equal(issues.length, 1, price);
+      assert.match(issues[0].detail, /Pricing claim/, price);
+    }
+  });
+
+  test('does NOT flag a non-dollar price that the supporting data gives', () => {
+    const issues = findUngroundedClaims(draft([{ heading: 'Pricing', body: 'Plans start at £1,200 a month.' }], 'Packages from £1,200 per month.'));
+    assert.equal(issues.length, 0);
+  });
+
+  test('"15 years" is not backed by "2015" or "150" in the supporting data, but is by a standalone 15', () => {
+    const body = 'We bring 15 years of experience.';
+    assert.equal(findUngroundedClaims(draft([{ heading: 'About', body }], 'Founded in 2015 with 150 projects.')).length, 1);
+    assert.equal(findUngroundedClaims(draft([{ heading: 'About', body }], 'The founder has 15 years in the industry.')).length, 0);
+  });
+
+  test('"$49" is not backed by "$499"', () => {
+    assert.equal(findUngroundedClaims(draft([{ heading: 'Pricing', body: 'Just $49 a month.' }], 'The premium plan is $499.')).length, 1);
+  });
 });

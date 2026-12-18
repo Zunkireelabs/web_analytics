@@ -34,23 +34,23 @@ async function ensureDoc(site) {
   return id;
 }
 
-// Parses the model's JSON response into the 7 fixed sections. Falls back to
-// putting the raw text under the first section rather than losing it
-// silently if the model didn't return valid JSON.
-function parseSections(raw) {
-  try {
-    const parsed = JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/g, ''));
-    const out = {};
-    for (const key of SECTION_KEYS) {
-      out[key] = typeof parsed[key] === 'string' && parsed[key].trim() ? parsed[key].trim() : 'Not available this week.';
-    }
-    return out;
-  } catch {
-    return SECTION_KEYS.reduce((acc, key, i) => {
-      acc[key] = i === 0 ? (raw || 'Report generation failed.') : 'Not available this week.';
-      return acc;
-    }, {});
+// Parses the model's JSON response into the 7 fixed sections. A response that is not JSON, or that fills fewer than MIN_REAL_SECTIONS of the
+// seven, is REJECTED (throws) before anything is written: it used to become a "report" whose first section was the raw junk and whose other six
+// said "Not available this week", and the week was then marked done. Nothing written means nothing to duplicate on the retry.
+export const MIN_REAL_SECTIONS = 4;
+export function parseSections(raw) {
+  let parsed;
+  try { parsed = JSON.parse(String(raw || '').trim().replace(/^```(?:json)?\s*|\s*```$/g, '')); }
+  catch { throw new Error('executive report: the model did not return valid JSON, so nothing was written'); }
+  const out = {};
+  let real = 0;
+  for (const key of SECTION_KEYS) {
+    const ok = typeof parsed?.[key] === 'string' && parsed[key].trim();
+    if (ok) real++;
+    out[key] = ok ? parsed[key].trim() : 'Not available this week.';
   }
+  if (real < MIN_REAL_SECTIONS) throw new Error(`executive report: only ${real} of ${SECTION_KEYS.length} sections had content, so nothing was written`);
+  return out;
 }
 
 function buildSection(label, sections) {

@@ -1,10 +1,36 @@
-import { query } from '../db.js';
+import { query, pool } from '../db.js';
 import { replaceGa4PagesForDay } from './ga4-pages.js';
 
 // All upserts use ON CONFLICT DO UPDATE keyed on the primary key, so re-running
 // the ingest for the same day overwrites with fresh values (never duplicates).
 
-export async function upsertGsc(siteId, { date, totals, queries, pages, devices = [], countries = [], queryPages = [] }) {
+// ONE transaction per day. It used to be a series of separate statements, so a failure part-way left the day with totals but no (or
+// partial) breakdown rows, and the DELETE-then-INSERT left a gap a reader could see. Now a failure rolls the whole day back and the
+// previous day's rows stay as they were.
+//
+// An EMPTY API answer (`meta.empty`: no totals row, no rows at all) never overwrites a day that already has traffic: Search Console
+// returning nothing is not a measurement of zero. A day with nothing stored yet still gets its zero row, as before. Returns { skipped }.
+export async function upsertGsc(siteId, { date, totals, queries, pages, devices = [], countries = [], queryPages = [], meta = null }) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const out = await upsertGscDay(client, siteId, { date, totals, queries, pages, devices, countries, queryPages, meta });
+    await client.query(out.skipped ? 'ROLLBACK' : 'COMMIT');
+    return out;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function upsertGscDay(db, siteId, { date, totals, queries, pages, devices, countries, queryPages, meta }) {
+  const query = (sql, params) => db.query(sql, params);
+  if (meta?.empty) {
+    const { rows } = await query('SELECT impressions, clicks FROM gsc_daily WHERE site_id = $1 AND date = $2', [siteId, date]);
+    if (rows[0] && (Number(rows[0].impressions) > 0 || Number(rows[0].clicks) > 0)) return { skipped: 'empty-response' };
+  }
   await query(
     `INSERT INTO gsc_daily (site_id, date, clicks, impressions, ctr, position)
      VALUES ($1, $2, $3, $4, $5, $6)
@@ -46,6 +72,7 @@ export async function upsertGsc(siteId, { date, totals, queries, pages, devices 
       [siteId, date, r.query, r.page, r.device, r.country, r.clicks, r.impressions, r.ctr, r.position]
     );
   }
+  return { skipped: null };
 }
 
 export async function upsertGa4(siteId, { date, totals, channels, devices = [], countries = [], cities = [], languages = [], browsers = [], dataQuality = null, sourceMediums = [], pages = null }) {

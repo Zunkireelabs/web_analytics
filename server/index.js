@@ -57,6 +57,7 @@ import { runStartupCatchup, reconcileBlockedRecommendationsOnStartup } from './j
 import { reapStaleAuditRuns, countAuditRunsByTrigger } from './store/audit-runs.js';
 import { startFullSiteAudit } from './agents/lib/bulk-audit.js';
 import { pool } from './db.js';
+import { healthHandler } from './lib/health.js';
 import { serveDist } from './lib/static-assets.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -102,7 +103,7 @@ app.use(
   })
 );
 
-app.get('/api/health', (req, res) => res.json({ ok: true }));
+app.get('/api/health', healthHandler(pool)); // ?deep=1 also pings the database
 // Public: PostHog's servers fetch this with no session to learn who SuperRank is. It must sit before every router with a
 // blanket requireAuth below, or it answers 401 and "Connect with PostHog" fails (routes/projects.js explains).
 app.get('/api/posthog/oauth-client', posthogOauthClientDocument);

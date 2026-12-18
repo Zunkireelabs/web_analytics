@@ -5,7 +5,9 @@ import { findSchemaIssues } from './schema-structure-guard.js';
 import { findEmptySections } from './empty-section-guard.js';
 import { checkPositioning } from './positioning-guard.js';
 import { findUnverifiedLegalClaims } from './legal-fact-guard.js';
-import { findUngroundedClaims } from './claim-grounding-guard.js';
+import { findUngroundedClaims, findGeneratedClaims } from './claim-grounding-guard.js';
+import { findTranslationIssues } from './translation-guard.js';
+import { findReadabilityIssues } from './readability-guard.js';
 import { checkDesignConsistency } from './design-consistency-gate.js';
 import { checkPlaceholders } from './placeholder-guard.js';
 import { findCompetitorLinks } from './outbound-link-guard.js';
@@ -13,6 +15,8 @@ import { findCompetitorProminenceIssues } from './competitor-prominence.js';
 import { findDesignIntegrityIssues } from './design-integrity-guard.js';
 import { findBlogImageIssues } from './blog-image-guard.js';
 import { findBlogCycleIssues } from '../../lib/blog-cycle/article-gate.js';
+import { findContentFitIssues } from './content-fit-guard.js';
+import { findAudienceIssues } from '../../lib/audience-fit.js';
 import { findBareMarkupIssues, findBareNewPageMarkupIssues } from './rendered-markup-guard.js';
 import { findContentIssues } from './output-guard.js';
 import { findVisibleClaimIssues, findNeverSayIssues, findBannedWordIssues, findAgencyMentionIssues, neverSayPhrasesFor, visibleClaimBansFor } from './visible-claim-guard.js';
@@ -89,6 +93,9 @@ const LEGAL_FACT_CHECKED_GENERATOR_IDS = new Set(['cookie-policy', 'privacy-poli
 // `content.groundingContext` with the real supporting text they gave the
 // model, which is what claim-grounding-guard.js checks against.
 const CLAIM_GROUNDED_GENERATOR_IDS = new Set(['landing-page', 'blog-outline', 'direct-answer']);
+// The same check for output that is not sections (findGeneratedClaims). Their groundingContext is the client's own page text, so it is kept away
+// from every other check here: those judge what was written, and page text would trip them (nav wording, competitor names, placeholders).
+const GENERATED_CLAIM_IDS = new Set(['faq', 'qa-content', 'expand-content', 'meta-title', 'translation']);
 
 // siteId is optional and only used by the positioning check — every
 // existing caller that doesn't pass one (there are none left after this
@@ -109,6 +116,11 @@ const CLAIM_GROUNDED_GENERATOR_IDS = new Set(['landing-page', 'blog-outline', 'd
 // same template the generator was actually given. A caller with no site
 // simply skips the check, exactly as before it existed.
 export async function runQualityGate(content, generatorId, siteId, { site = null, enforceDesignIntegrity, page = null, pageType = null, pageClassification = null } = {}) {
+  const contentWithGrounding = content;
+  if (GENERATED_CLAIM_IDS.has(generatorId) && content?.groundingContext != null) {
+    const { groundingContext: _grounding, ...written } = content;
+    content = written;
+  }
   // Only looked up when this site has a visible-claim ban list. A draft normally arrives with the classification generateDraft stored on it, so
   // nothing is re-derived; a draft made before that existed (or a direct call) is resolved here by the same shared function.
   const isArticlePage = (visibleClaimBansFor(site).length || neverSayPhrasesFor(site).length)
@@ -141,6 +153,10 @@ export async function runQualityGate(content, generatorId, siteId, { site = null
     ...(needsPositioningCheck ? await checkPositioning(content, siteId) : []),
     ...(needsLegalFactCheck ? findUnverifiedLegalClaims(content) : []),
     ...(needsClaimGroundingCheck ? findUngroundedClaims(content) : []),
+    ...findGeneratedClaims(generatorId, contentWithGrounding),
+    ...(generatorId === 'translation' ? findTranslationIssues(contentWithGrounding) : []),
+    // Reported, never blocking.
+    ...findReadabilityIssues(generatorId, content),
     // Pages made in bulk from one template (landing-page): a draft that is mostly the wording of the site's other such pages fails with
     // a correction, so generateDraft regenerates it. Skipped for every other generator, and on any read failure. See programmatic-guard.js.
     ...(await findProgrammaticIssues(content, generatorId, siteId)),
@@ -175,6 +191,10 @@ export async function runQualityGate(content, generatorId, siteId, { site = null
     // SEO / AEO / internal-link basics. Blog posts only; BLOG_ARTICLE_GATE='log' (default) reports without blocking. Its issues carry a `correction`, so a
     // failure gets this loop's bounded regeneration, and a final failure refuses THIS article only.
     ...(await findBlogCycleIssues(generatorId, content, siteId)),
+    // Performance figures with no verified source, or already repeated across this site's recent posts. Blog posts only, always blocking.
+    ...(await findContentFitIssues(generatorId, content, siteId)),
+    // Wrong-audience wording, mixed messaging or a CTA for the other reader, on a site whose policy declares audiences (lib/audience-fit.js). No-op for every other site.
+    ...findAudienceIssues(generatorId, content, site),
     // Did the generator actually FOLLOW the structural guidance it was
     // given? Everything above checks the content in isolation; this is the
     // only check that compares it against this site's own canonical page

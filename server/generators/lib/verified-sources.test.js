@@ -48,6 +48,12 @@ describe('verifySource', () => {
   });
 });
 
+test('a verified source records only the claim percentages its own page states', async () => {
+  const claim = 'Stamp duty land tax applies to residential property purchases above the nil rate threshold in England at 5% and 71%';
+  const r = await verifySource({ url: 'https://www.gov.uk/x', claim }, { fetchPage: page('Rates', `${TEXT} The rate is 5% on the first band.`) });
+  assert.deepEqual(r.source.figures, ['5%']);
+});
+
 describe('buildVerifiedSources', () => {
   const sections = [{ heading: 'Tax', body: CLAIM + '.' }];
   const fetchPage = async (url) => (url.includes('good') ? { ok: true, analysis: { title: 'Good page', bodyText: TEXT, wasRedirected: false } } : { ok: false, error: 'HTTP 404' });

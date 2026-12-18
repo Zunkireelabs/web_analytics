@@ -22,6 +22,10 @@ import { providerFailureCount } from '../lib/provider-health.js';
 // for the whole wait. It is the one error the runner treats as "try again later" and not as a failed run.
 export const isBrowserBusyError = (err) => err?.code === 'BROWSER_CAPACITY' || err?.name === 'BrowserCapacityError';
 
+// An insufficient-data run stores why in `error` (readers key off `status`, so this is not read as a failure).
+export const insufficientDataReason = (output) =>
+  output?.status === 'insufficient-data' ? (output.message || 'insufficient data, no reason given') : null;
+
 export async function runAgent(id, input, { persist = true, dryRun = false } = {}) {
   const agent = await getAgent(id);
   if (!agent) {
@@ -99,7 +103,7 @@ export async function runAgent(id, input, { persist = true, dryRun = false } = {
     await saveAgentRun({
       siteId: input.siteId, agentId: agent.meta.id, agentVersion: agent.meta.version,
       input, status: output.status || 'ok', facts: output.facts ?? null,
-      narrative: output.narrative ?? null, error: null, tookMs,
+      narrative: output.narrative ?? null, error: insufficientDataReason(output), tookMs,
     }).catch((e) => console.error(`[agents] failed to persist run for "${id}":`, e.message));
   }
 

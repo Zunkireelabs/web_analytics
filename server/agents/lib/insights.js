@@ -115,7 +115,7 @@ async function statFor(agentId, facts) {
     return facts.authorityScore != null ? `${facts.authorityScore}/100 authority` : null;
   }
   if (agentId === 'ai-recommendation') {
-    return facts.aiVisibilityPct != null ? `${facts.aiVisibilityPct}% AI recommendation rate` : null;
+    return facts.aiVisibilityPct != null ? `${facts.aiVisibilityPct}% AI recommendation rate${facts.promptsChecked ? ` (n=${facts.promptsChecked} answers)` : ''}` : null;
   }
   return null;
 }

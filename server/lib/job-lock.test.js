@@ -9,18 +9,18 @@ let table;
 function fakeQuery(sql, params) {
   const norm = sql.replace(/\s+/g, ' ').trim();
   if (norm.startsWith('INSERT INTO job_locks')) {
-    const [jobKey, ownerId] = params;
+    const [jobKey, ownerId, leaseMs] = params;
     const existing = table.get(jobKey);
     if (!existing || existing.expiresAt < Date.now()) {
-      table.set(jobKey, { ownerId, expiresAt: Date.now() + 999999 });
+      table.set(jobKey, { ownerId, expiresAt: Date.now() + (Number(leaseMs) || 999999) });
       return { rows: [{ owner_id: ownerId }] };
     }
     return { rows: [] };
   }
   if (norm.startsWith('UPDATE job_locks SET heartbeat_at')) {
-    const [jobKey, ownerId] = params;
+    const [jobKey, ownerId, leaseMs] = params;
     const row = table.get(jobKey);
-    if (row && row.ownerId === ownerId) row.expiresAt = Date.now() + 999999;
+    if (row && row.ownerId === ownerId) row.expiresAt = Date.now() + (Number(leaseMs) || 999999);
     return { rows: [] };
   }
   if (norm.startsWith('DELETE FROM job_locks')) {
@@ -84,4 +84,14 @@ describe('withJobLock', () => {
     assert.equal(jobKeyFor('daily-job', 'all-sites'), 'daily-job:all-sites');
     assert.notEqual(jobKeyFor('daily-job', 'all-sites'), jobKeyFor('auto-remediation-ship', 'all-sites'));
   });
+});
+
+test('a holder that is still pending after maxHoldMs stops renewing, so its lease expires and the work can run again', async () => {
+  const key = `hung-${Date.now()}`; let release; const hung = new Promise((r) => { release = r; });
+  const first = withJobLock(key, () => hung, { leaseMs: 300, heartbeatMs: 50, maxHoldMs: 200 });
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal((await withJobLock(key, async () => 1, { leaseMs: 300 })).ran, false, 'still held while inside maxHoldMs');
+  await new Promise((r) => setTimeout(r, 700));
+  assert.equal((await withJobLock(key, async () => 1, { leaseMs: 300 })).ran, true, 'free after the lease lapsed');
+  release(); await first;
 });

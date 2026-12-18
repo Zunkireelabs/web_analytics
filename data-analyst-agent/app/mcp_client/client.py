@@ -1,5 +1,6 @@
 import itertools
 import json
+import os
 
 import httpx
 
@@ -7,6 +8,15 @@ from app.config import settings
 from app.security.secrets import decrypt_token
 
 _id_counter = itertools.count(1)
+
+# 30 s was too short for the heavy reads (keyword_clustering's 2000-row query breakdown timed out 20 times). Reads (get_*) get a longer
+# limit and one retry on a timeout; writes are never retried, so a slow save cannot be applied twice.
+DEFAULT_TIMEOUT_S = float(os.environ.get("MCP_TIMEOUT_SECONDS", "30"))
+READ_TIMEOUT_S = float(os.environ.get("MCP_READ_TIMEOUT_SECONDS", "90"))
+
+
+def timeout_for(tool_name: str) -> float:
+    return READ_TIMEOUT_S if tool_name.startswith("get_") else DEFAULT_TIMEOUT_S
 
 
 class McpToolError(Exception):
@@ -51,8 +61,15 @@ class McpClient:
             "Accept": "application/json, text/event-stream",
             "Authorization": f"Bearer {self._token}",
         }
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(settings.mcp_base_url, json=payload, headers=headers)
+        attempts = 2 if tool_name.startswith("get_") else 1
+        for attempt in range(attempts):
+            try:
+                async with httpx.AsyncClient(timeout=timeout_for(tool_name)) as client:
+                    resp = await client.post(settings.mcp_base_url, json=payload, headers=headers)
+                break
+            except httpx.TimeoutException:
+                if attempt == attempts - 1:
+                    raise
 
         if resp.status_code in (401, 403):
             raise McpAuthError(f"{tool_name}: {resp.status_code} — token revoked or site suspended")

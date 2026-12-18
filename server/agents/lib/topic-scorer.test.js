@@ -261,3 +261,20 @@ describe('isTopicScorerEnabled', () => {
     assert.equal(isTopicScorerEnabled({ TOPIC_SCORER_ENABLED: 'true' }), true);
   });
 });
+
+describe('scoreTopicCandidate: the gap classifier vocabulary (direct / supporting / unrelated)', () => {
+  const score = (productRelevance) => scoreTopicCandidate({ topic: 'a', demand: measured(1000), coverageStatus: 'opportunity', relevance: { productRelevance, confidence: 'high' } });
+  test('direct scores as core, supporting as adjacent, unrelated as unrelated: direct > supporting > unknown > unrelated', () => {
+    const [d, s, u, un] = ['direct', 'supporting', 'unknown', 'unrelated'].map(score);
+    assert.equal(d.components.relevanceMultiplier, 1.5);
+    assert.equal(s.components.relevanceMultiplier, 1.15);
+    assert.equal(un.components.relevanceMultiplier, 0.3);
+    assert.ok(d.score > s.score && s.score > u.score && u.score > un.score);
+  });
+  test('a label in neither vocabulary is scored neutral and flagged as not recognised', () => {
+    const x = score('somewhat');
+    assert.equal(x.components.relevanceMultiplier, 1);
+    assert.equal(x.components.relevanceRecognized, false);
+    assert.equal(score('direct').components.relevanceRecognized, true);
+  });
+});

@@ -387,7 +387,7 @@ async function promoteOccurrence(id) {
 // which is exactly the shape this guards against now that it describes edits
 // instead.
 //
-// Three layers, in order of specificity:
+// Layers, in order of specificity:
 //   1. sanitizeForCustomer (lib/errors.js) — the existing whole-string
 //      redaction for provider errors, HTTP statuses and stack frames. Reused
 //      rather than reimplemented so this can never drift from the leak
@@ -396,19 +396,45 @@ async function promoteOccurrence(id) {
 //      identifying thing a lesson can carry, and migration 097's own column
 //      comment already requires affected_pattern to be "a generalized
 //      description, never a literal URL/file/client".
-//   3. Long quoted runs -> <quoted-content>. A quoted span over ~80 chars is
+//   3. Bare domains ("acme.co.uk"), phone numbers, and the names of this
+//      platform's own clients (`clientNames`) -> placeholders.
+//   4. Long quoted runs -> <quoted-content>. A quoted span over ~80 chars is
 //      almost always reproduced client copy rather than a described pattern.
 //
 // Redacts rather than rejects: a lesson with its URL stripped is still a
 // useful pattern, whereas dropping the write loses the learning entirely. The
 // NOT NULL columns therefore always receive a non-empty string.
-export function sanitizeLessonText(text) {
+// shortcut: a fixed list of common TLDs (so "base.njk" and "data.json" survive); add one when a client's domain uses another.
+const BARE_DOMAIN_RE = /\b(?!schema\.org\b)(?:[a-z0-9-]+\.)+(?:com|co|io|ai|net|org|agency|uk|np|au|in|us|ca|de|fr|si|app|dev|edu|gov|info|biz|travel|online|site|store|tech)\b(?:\/\S*)?/gi;
+const PHONE_RE = /(?<![\w/.-])(?:\+\d[\d\s().-]{6,}\d|\(?\d{2,5}\)?[\s.-]?\d{3,4}[\s.-]?\d{3,6})(?![\w-])/g;
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+export function sanitizeLessonText(text, clientNames = []) {
   if (typeof text !== 'string' || !text) return text;
-  const deLeaked = sanitizeForCustomer(text, '(redacted — contained internal error detail)');
-  return deLeaked
+  let out = sanitizeForCustomer(text, '(redacted — contained internal error detail)')
     .replace(/\bhttps?:\/\/\S+/gi, '<url>')
     .replace(/\b[\w.+-]+@[\w-]+\.[\w.-]+\b/g, '<email>')
-    .replace(/"([^"]{80,})"/g, '"<quoted-content>"');
+    .replace(BARE_DOMAIN_RE, '<domain>')
+    .replace(PHONE_RE, (m) => (m.replace(/\D/g, '').length >= (m.startsWith('+') ? 8 : 9) ? '<phone>' : m));
+  for (const name of clientNames) {
+    const full = String(name || '').trim();
+    if (full.length < 4) continue;
+    out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(full).replace(/\s+/g, '\\s*')}(?![\\p{L}\\p{N}])`, 'giu'), '<client>');
+    // The distinctive first word on its own ("Admizz" from "Admizz Education"), case-sensitive so an ordinary word is left alone.
+    const first = full.split(/\s+/)[0];
+    if (first !== full && first.length >= 6) out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(first)}(?![\\p{L}\\p{N}])`, 'gu'), '<client>');
+  }
+  return out.replace(/"([^"]{80,})"/g, '"<quoted-content>"');
+}
+
+async function clientNamesForRedaction() {
+  try {
+    const { rows } = await query('SELECT name FROM sites WHERE name IS NOT NULL');
+    return rows.map((r) => r.name);
+  } catch (err) {
+    console.warn(`[agent-memory] client names unavailable for lesson redaction: ${err.message}`);
+    return [];
+  }
 }
 
 export async function recordFixOutcome({
@@ -456,6 +482,8 @@ export async function recordFixOutcome({
   if (dup.length) return promoteOccurrence(dup[0].id);
 
   const executionPermission = category === 'code' ? 'informational' : 'requires_approval';
+  const names = await clientNamesForRedaction();
+  const clean = (t) => sanitizeLessonText(t, names);
   const { rows } = await query(
     `INSERT INTO agent_fix_memory
        (category, scope, execution_permission, site_id, generator_id, problem_signature, symptoms, root_cause,
@@ -468,8 +496,8 @@ export async function recordFixOutcome({
     // reader match on, and it is already a generated slug
     // (`${generatorId}:${tags}`), never free prose.
     [category, scope, executionPermission, siteId, generatorId, problemSignature,
-      sanitizeLessonText(symptoms), sanitizeLessonText(rootCause),
-      sanitizeLessonText(affectedPattern), sanitizeLessonText(fixStrategy), sanitizeLessonText(fixPattern),
+      clean(symptoms), clean(rootCause),
+      clean(affectedPattern), clean(fixStrategy), clean(fixPattern),
 
       validationRuleId, sourceType, sourceRef,
       siteFingerprint ? JSON.stringify(siteFingerprint) : null,
@@ -636,7 +664,7 @@ function cacheKey(generatorId, siteId) {
 // reuse outright. That's the concrete difference between "safe to
 // auto-apply" and "advisory-only", enforced in code, not just in prompt
 // wording.
-export async function withAgentMemory(system, generatorId, siteId) {
+export async function withAgentMemory(system, generatorId, siteId, taskText = '') {
   if (!generatorId) return system;
   const key = cacheKey(generatorId, siteId);
   const hit = cache.get(key);
@@ -645,7 +673,7 @@ export async function withAgentMemory(system, generatorId, siteId) {
     rows = hit.rows;
   } else {
     try {
-      rows = await findRelevantMemory({ scope: 'client', siteId, generatorId, clientFacing: true, limit: 5 });
+      rows = await findRelevantMemory({ scope: 'client', siteId, generatorId, clientFacing: true, limit: 20 });
     } catch (err) {
       console.warn(`[agent-memory] lookup failed for "${generatorId}", continuing without it: ${err.message}`);
       return system;
@@ -653,6 +681,10 @@ export async function withAgentMemory(system, generatorId, siteId) {
     cache.set(key, { rows, expiresAt: Date.now() + CACHE_TTL_MS });
   }
   if (!rows.length) return system;
+  // The cached pool is per generator and site; which five apply depends on this task. A stable sort keeps confidence order on a tie.
+  rows = rows
+    .map((row) => ({ row, n: taskText ? keywordOverlap(taskText, `${row.symptoms} ${row.affectedPattern || ''}`) : 0 }))
+    .sort((a, b) => b.n - a.n).slice(0, 5).map(({ row }) => row);
 
   const block = rows.map((r) => {
     if (r.executionPermission === 'auto' && r.fixPattern) {

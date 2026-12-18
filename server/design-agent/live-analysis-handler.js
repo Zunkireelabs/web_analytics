@@ -81,7 +81,9 @@ export function createLiveDesignAnalysisHandler({
 
     const capture = await captureSiteFn(pageUrl, { knownUrls, propertyType: site?.property_type, inScope: (u) => urlInScope(site, u) }).catch((err) => {
       const { message } = safeMessage('live-analysis-handler.capture', err, 'Could not load the live site to analyze its design');
-      throw taggedError(message, 'live_capture');
+      const tagged = taggedError(message, 'live_capture');
+      if (err?.code === 'BROWSER_CAPACITY') tagged.code = err.code; // keeps it retryable (failure-classification.js)
+      throw tagged;
     });
     if (!capture.pages?.length) {
       throw taggedError('Could not load any page of the live site — it may be unreachable or blocking automated requests.', 'live_capture');

@@ -20,6 +20,10 @@ let recordedImpact;
 let searchTotalsByWindow;
 let siteTotalsByWindow;
 let deploymentById;
+let overlappingIds;
+let pageControl;
+let suppressed;
+let notified;
 
 function reset() {
   recordedOutcomes = [];
@@ -27,6 +31,10 @@ function reset() {
   searchTotalsByWindow = new Map(); // 'start:end' -> totals | null
   siteTotalsByWindow = new Map(); // same keys, the whole-site control
   deploymentById = null;
+  overlappingIds = [];
+  pageControl = null;
+  suppressed = [];
+  notified = [];
 }
 reset();
 
@@ -36,8 +44,20 @@ mock.module(resolve('../../store/fix-impact.js'), {
     recordImpactOutcome: async (id, payload) => { recordedImpact.push({ id, ...payload }); return { id, ...payload }; },
     getPageSearchTotals: async (siteId, page, start, end) => searchTotalsByWindow.get(`${start}:${end}`) ?? null,
     getSiteSearchTotals: async (siteId, start, end) => siteTotalsByWindow.get(`${start}:${end}`) ?? null,
+    getOverlappingDraftIds: async () => overlappingIds,
+    getControlSearchTotals: async () => pageControl,
     IMPACT_WINDOW_DAYS: 28,
   },
+});
+const realSuppressions = await import('../../store/fix-suppressions.js');
+mock.module(resolve('../../store/fix-suppressions.js'), {
+  namedExports: { ...realSuppressions, suppressFix: async (siteId, opts) => { suppressed.push(opts); } },
+});
+mock.module(resolve('../../store/drafts.js'), {
+  namedExports: { getDraft: async () => ({ finding_id: 'f1', rollback_snapshot: { files: [{}] } }) },
+});
+mock.module(resolve('../../store/notifications.js'), {
+  namedExports: { saveNotification: async (siteId, n) => { notified.push(n); } },
 });
 mock.module(resolve('./generator-learning.js'), {
   namedExports: {
@@ -327,5 +347,57 @@ describe('measureOne — deployment gate (2026-09 lifecycle-gap audit finding #2
     await measureOne(rowWithDeployment);
 
     assert.equal(recordedImpact[0].status, 'measured');
+  });
+});
+
+
+describe('measureOne — per-page control, overlapping changes, revert for review (H5, C7)', () => {
+  const drop = () => {
+    reset();
+    flatSite();
+    searchTotalsByWindow.set(BEFORE_KEY, before);
+    searchTotalsByWindow.set(AFTER_KEY, { ...before, clicks: 40 });
+  };
+  const withFlag = async (fn) => {
+    process.env.FIX_REGRESSION_REVERT_QUEUE = 'true';
+    try { await fn(); } finally { delete process.env.FIX_REGRESSION_REVERT_QUEUE; }
+  };
+
+  test('a clean regression is attributed: negative, suppressed, nothing queued while the flag is off', async () => {
+    drop();
+    await measureOne(row);
+    assert.equal(recordedOutcomes[0].outcome, 'impact-negative');
+    assert.equal(suppressed.length, 1);
+    assert.equal(notified.length, 0);
+  });
+
+  test('another draft merged on the page in the same windows: flagged, neutral, no suppression, no revert', async () => {
+    drop();
+    overlappingIds = [10, 11];
+    await withFlag(() => measureOne(row));
+    const { delta } = recordedImpact[0];
+    assert.equal(delta.verdictReason, 'overlapping-changes');
+    assert.deepEqual(delta.overlap, { draftIds: [10, 11] });
+    assert.equal(recordedOutcomes[0].outcome, 'impact-neutral');
+    assert.equal(suppressed.length, 0);
+    assert.equal(notified.length, 0);
+  });
+
+  test('the unchanged pages fell just as far, even though the whole-site series did not: not counted against the generator', async () => {
+    drop();
+    pageControl = { before: { clicks: 1000, impressions: 90_000 }, after: { clicks: 420, impressions: 90_000 } };
+    await withFlag(() => measureOne(row));
+    assert.equal(recordedImpact[0].delta.verdictReason, 'moved-with-site');
+    assert.equal(recordedImpact[0].delta.evidence.controlBasis, 'unchanged-pages');
+    assert.equal(suppressed.length, 0);
+    assert.equal(notified.length, 0);
+  });
+
+  test('flag on + confirmed regression: one review notification pointing at the draft', async () => {
+    drop();
+    await withFlag(() => measureOne(row));
+    assert.equal(notified.length, 1);
+    assert.equal(notified[0].type, 'revert-review');
+    assert.deepEqual(notified[0].findingIds, ['f1']);
   });
 });

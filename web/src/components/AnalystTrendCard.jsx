@@ -227,7 +227,7 @@ export default function AnalystTrendCard({ clientId, metrics, selectedMetricKey,
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-3 text-xs text-faint">
             <span>Model: <span className="text-text">{data.forecast.model}</span></span>
             {data.forecast.horizon_periods && <span>Horizon: <span className="text-text">{data.forecast.horizon_periods}{horizonUnit(metric)}</span></span>}
-            {data.forecast.confidence != null && <span>Confidence: <span className="text-text">{Math.round(data.forecast.confidence * 100)}%</span></span>}
+            {data.forecast.confidence != null && <span>Forecast score: <span className="text-text">{Math.round(data.forecast.confidence * 100)}%</span></span>}
             <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full" style={{ background: STATUS.critical.color }} /> High anomaly</span>
             <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full" style={{ background: SERIES[1] }} /> Low anomaly</span>
             <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rotate-45" style={{ background: STATUS.good.color }} /> Trend shift</span>

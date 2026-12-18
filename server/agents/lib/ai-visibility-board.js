@@ -18,7 +18,7 @@ export function keyPhrase(promptText) {
   return words.length >= 2 ? words.join(' ') : '';
 }
 
-const tokens = (s) => new Set(String(s).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2));
+const tokens = (s) => new Set(String(s).toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter((w) => w.length > 2));
 
 // Best existing page for a phrase by shared words with the page path; null when nothing
 // overlaps, which the page shows as "new page".
@@ -36,6 +36,9 @@ export function bestPageFor(phrase, pages = []) {
   return best;
 }
 
+// pg hands a DATE column back as a local-midnight Date; String(date).slice(0, 10) of that is "Mon Dec 14", not a date.
+const day = (d) => (d instanceof Date ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : String(d).slice(0, 10));
+
 export function buildBoard({ prompts, runs, pages = [] }) {
   const byPrompt = new Map();
   for (const r of runs) {
@@ -49,10 +52,10 @@ export function buildBoard({ prompts, runs, pages = [] }) {
     const all = byPrompt.get(p.id) || [];
     if (!all.length) continue; // never checked yet — nothing honest to show
     // Distinct check dates, newest first, capped to the window.
-    const dates = [...new Set(all.map((r) => String(r.run_date).slice(0, 10)))].slice(0, CHECK_WINDOW);
-    const inWindow = all.filter((r) => dates.includes(String(r.run_date).slice(0, 10)));
-    const hitDates = new Set(inWindow.filter((r) => r.mentioned).map((r) => String(r.run_date).slice(0, 10)));
-    const latestRuns = all.filter((r) => String(r.run_date).slice(0, 10) === dates[0]);
+    const dates = [...new Set(all.map((r) => day(r.run_date)))].slice(0, CHECK_WINDOW);
+    const inWindow = all.filter((r) => dates.includes(day(r.run_date)));
+    const hitDates = new Set(inWindow.filter((r) => r.mentioned).map((r) => day(r.run_date)));
+    const latestRuns = all.filter((r) => day(r.run_date) === dates[0]);
     const mentionedNow = latestRuns.filter((r) => r.mentioned);
     const positions = mentionedNow.map((r) => r.approximate_position).filter((n) => n != null);
     const competitors = [...new Set(latestRuns.flatMap((r) => (Array.isArray(r.competitors_mentioned) ? r.competitors_mentioned : [])))];
@@ -62,6 +65,7 @@ export function buildBoard({ prompts, runs, pages = [] }) {
       promptText: p.prompt_text,
       source: p.source,
       checks: dates.length,
+      checkedAt: dates[0], // newest check date (YYYY-MM-DD): rows are checked on a rotation, so ages differ
       hits: hitDates.size,
       engines: [...new Set(latestRuns.map((r) => r.provider))],
       seenOn: [...new Set(mentionedNow.map((r) => r.provider))],

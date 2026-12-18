@@ -2,13 +2,14 @@
 //
 // Root cause being fixed: each process limited its own headless browsers, so N workers could run
 // N x the limit at once and exhaust memory on the shared host. Each running browser now holds one of
-// BROWSER_GLOBAL_SLOTS Postgres advisory locks for its whole lifetime. Advisory locks are owned by a
-// database session, so a worker that crashes or is killed loses its connection and its slot is freed
-// by the database itself — a slot can never leak.
+// BROWSER_GLOBAL_SLOTS job_locks leases for its whole lifetime (not Postgres session advisory locks, which break behind
+// the transaction pooler: "you don't own a lock of type ExclusiveLock", and the slot leaked). A lease is renewed while
+// held and expires on its own if the worker crashes, so a slot is freed within leaseMs.
 //
 // If the database cannot be reached, launches fall back to a per-process limit (logged once) rather
 // than stopping all browser work.
-const LOCK_NAMESPACE = 72001;
+import { acquireLease } from './job-lock.js';
+const LOCK_KEY = 'browser-slot';
 const num = (v, d) => (Number.isFinite(Number(v)) && v !== undefined && v !== '' ? Number(v) : d);
 
 export class BrowserCapacityError extends Error {
@@ -28,10 +29,11 @@ function localLimiter(max) {
 }
 
 export function createBrowserSlots({
-  getPool = async () => (await import('../db.js')).pool,
+  run = null, // (text, params) => rows; defaults to the app's pooled query
   slots = num(process.env.BROWSER_GLOBAL_SLOTS, 3),
   waitMs = num(process.env.BROWSER_SLOT_WAIT_MS, 120_000),
   pollMs = 400,
+  leaseMs = 2 * 60 * 1000,
   log = console,
 } = {}) {
   const fallback = localLimiter(slots);
@@ -40,41 +42,19 @@ export function createBrowserSlots({
     slots,
     /** Resolves to an async release() once a global slot is held; rejects with BrowserCapacityError after waitMs. */
     async acquire() {
-      let client;
-      try { client = await (await getPool()).connect(); } catch (err) {
-        if (!warned) { warned = true; log.warn?.(`[browser-slots] database unavailable (${err.message}) — limiting browsers per process only`); }
-        return fallback.acquire();
-      }
-      // A held session can die under us (database restart, admin terminate). Without a listener the
-      // checked-out client's 'error' event would crash the whole worker; the database has already freed
-      // the lock, so the only correct reaction is to note it.
-      let sessionLost = false;
-      const onError = (err) => { sessionLost = true; log.warn?.(`[browser-slots] slot session lost (${err.message}); the database released the slot`); };
-      client.on('error', onError);
       const deadline = Date.now() + waitMs;
-      try {
-        for (;;) {
-          for (let s = 0; s < slots; s++) {
-            // eslint-disable-next-line no-await-in-loop
-            const { rows } = await client.query('SELECT pg_try_advisory_lock($1, $2) AS ok', [LOCK_NAMESPACE, s]);
-            if (rows[0].ok) {
-              let released = false;
-              return async () => {
-                if (released) return; released = true;
-                if (!sessionLost) { try { await client.query('SELECT pg_advisory_unlock($1, $2)', [LOCK_NAMESPACE, s]); } catch { /* session gone: the database already freed it */ } }
-                client.removeListener('error', onError);
-                client.release(sessionLost ? true : undefined); // a dead session is discarded, never returned to the pool
-              };
-            }
+      for (;;) {
+        for (let s = 0; s < slots; s++) {
+          let release;
+          try { release = await acquireLease(`${LOCK_KEY}:${s}`, { leaseMs, heartbeatMs: Math.max(1000, Math.floor(leaseMs / 4)), ...(run ? { run } : {}) }); } catch (err) {
+            if (!warned) { warned = true; log.warn?.(`[browser-slots] database unavailable (${err.message}) — limiting browsers per process only`); }
+            return fallback.acquire();
           }
-          if (Date.now() >= deadline) throw new BrowserCapacityError(`All ${slots} browser slots are busy across workers; try again shortly.`);
-          // eslint-disable-next-line no-await-in-loop
-          await new Promise((r) => setTimeout(r, pollMs + Math.floor(Math.random() * pollMs)));
+          if (release) return release;
         }
-      } catch (err) {
-        client.removeListener('error', onError);
-        client.release(sessionLost ? true : undefined);
-        throw err;
+        if (Date.now() >= deadline) throw new BrowserCapacityError(`All ${slots} browser slots are busy across workers; try again shortly.`);
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((r) => setTimeout(r, pollMs + Math.floor(Math.random() * pollMs)));
       }
     },
   };

@@ -19,28 +19,25 @@ import {
 } from './live-design-validation.js';
 import { createReviewStore, reviewStateOf, lookupMemo } from './design-review-store.js';
 import { safeMessage } from '../../lib/errors.js';
+import { acquireLease } from '../../lib/job-lock.js';
 
 export const SITE_KEY = '/__site__';
 
-// Serializes validation of ONE page across workers (Postgres advisory lock), so two workers never
-// capture the same page at once; the second re-reads the first one's result instead. Falls back to
-// no lock (per-process de-duplication still applies) if the database is unavailable.
-export async function defaultPageLock(siteId, pagePath, { waitMs = 90_000 } = {}) {
-  let client;
-  try { client = await (await import('../../db.js')).pool.connect(); } catch { return async () => {}; }
-  client.on('error', () => {});
+// Serializes validation of ONE page across workers (a job_locks lease, not a Postgres session advisory lock, which
+// breaks behind the transaction pooler), so two workers never capture the same page at once; the second re-reads the
+// first one's result instead. Falls back to no lock (per-process de-duplication still applies) if the database is
+// unavailable or the wait runs out.
+export async function defaultPageLock(siteId, pagePath, { waitMs = 90_000, run = undefined } = {}) {
+  const key = `page-validate:${siteId}|${pagePath}`;
   const deadline = Date.now() + waitMs;
-  try {
-    for (;;) {
-      // eslint-disable-next-line no-await-in-loop
-      const { rows } = await client.query('SELECT pg_try_advisory_lock(72002, hashtext($1)) AS ok', [`${siteId}|${pagePath}`]);
-      if (rows[0].ok) break;
-      if (Date.now() >= deadline) { client.release(); return async () => {}; }
-      // eslint-disable-next-line no-await-in-loop
-      await new Promise((r) => setTimeout(r, 300));
-    }
-  } catch { client.release(true); return async () => {}; }
-  return async () => { try { await client.query('SELECT pg_advisory_unlock(72002, hashtext($1))', [`${siteId}|${pagePath}`]); } catch { /* session gone */ } client.release(); };
+  for (;;) {
+    let release;
+    try { release = await acquireLease(key, run ? { run } : {}); } catch { return async () => {}; }
+    if (release) return release;
+    if (Date.now() >= deadline) return async () => {};
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((r) => setTimeout(r, 300));
+  }
 }
 
 // Generators whose output changes what a visitor SEES on an existing page. Everything else

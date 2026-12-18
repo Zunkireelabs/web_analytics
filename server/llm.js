@@ -184,7 +184,7 @@ export const MODEL_DEFAULTS = {
 // the platform-wide learning loop: every generator gets it for free just by
 // passing its own id, with no separate opt-in per generator.
 async function callLLMUntracked(system, user, { model, maxTokens = 500, tier = 'daily', generatorId, siteId, pageUrl, modelRole, task, workerWaitMs = null, webSearch = false } = {}) {
-  system = await withAgentMemory(system, generatorId, siteId);
+  system = await withAgentMemory(system, generatorId, siteId, user);
   // Shared design-intelligence layer (server/implementers/lib/design-drift.js) —
   // real site design/voice grounding for every website-facing generator, the
   // same automatic-by-generatorId shape as withAgentMemory just above. A
@@ -281,7 +281,7 @@ async function callLLMWithImagesUntracked(system, user, images, { model, maxToke
   // request and Claude Code looks at them. With the worker offline it is refused as "provider unavailable" (its caller treats that as "no result this run"), never a paid vision
   // call. LLM_WORKER_FALLBACK=api restores the paid call.
   const viaWorker = workerOn && String(process.env.LLM_WORKER_FALLBACK || '').toLowerCase() !== 'api';
-  system = await withAgentMemory(system, generatorId, siteId);
+  system = await withAgentMemory(system, generatorId, siteId, user);
   system = await withDesignContext(system, generatorId, siteId);
   if (viaWorker) {
     const { routeCall, callViaWorker } = await import('./lib/claude-worker-provider.js');

@@ -250,8 +250,9 @@ export async function refreshBusinessProfile(siteId, { reason = 'refresh', deps 
     return { ok: true, insufficient: true, reason: detected.reason, saved: { unchanged: true, version: current.version } };
   }
 
-  const { profile, pending, changed } = mergeDetected(current?.profile || emptyProfile(), detected.profile, { now });
-  const saved = await d.save(siteId, { profile, pending, changed, usage: detected.usage, source: 'system', reason });
+  const dismissed = current?.changeSummary?.dismissed || [];
+  const { profile, pending, changed } = mergeDetected(current?.profile || emptyProfile(), detected.profile, { now, dismissed, previousPending: current?.pending || [] });
+  const saved = await d.save(siteId, { profile, pending, changed, dismissed, usage: detected.usage, source: 'system', reason });
   return { ok: true, insufficient: false, state: profileState(profile), changed, pending, usage: detected.usage, saved };
 }
 
@@ -279,4 +280,34 @@ async function resolveDeps(deps) {
     getCurrent: deps.getCurrent || bp.getCurrentBusinessProfile,
     save: deps.save || bp.insertBusinessProfileVersion,
   };
+}
+
+// ── the weekly read of every project ─────────────────────────────────────────────────────────────────────────────────────
+// Projects left out of the weekly read (MOBILISE, 8874, for now). PROFILE_REFRESH_EXCLUDED_SITE_IDS (comma list) replaces the default; '' lifts it.
+export function profileRefreshExcluded(env = process.env) {
+  const raw = env.PROFILE_REFRESH_EXCLUDED_SITE_IDS;
+  return new Set(String(raw === undefined ? '8874' : raw).split(',').map((s) => s.trim()).filter(Boolean).map(Number).filter(Number.isInteger));
+}
+
+// Reads every eligible project's website again and records what differs. Never changes a confirmed field (mergeDetected), never stops at one
+// project's failure, and says so in the project's own in-app notifications when NEW findings are waiting for review. Eligible: active, has a
+// domain, not excluded. Dependencies are injectable so the loop is testable without a database or a model.
+export async function refreshAllBusinessProfiles({ listSites, refresh = refreshBusinessProfile, notify, excluded = profileRefreshExcluded(), getPendingCount = async () => 0, log = console } = {}) {
+  const sites = await listSites();
+  const out = { checked: 0, changed: 0, failed: 0, skipped: 0, notified: 0 };
+  for (const site of sites) {
+    if (excluded.has(Number(site.id)) || site.status === 'soft_deleted' || site.status === 'suspended' || !site.website_domain) { out.skipped++; continue; }
+    out.checked++;
+    try {
+      const before = await getPendingCount(site.id);
+      const r = await refresh(site.id, { reason: 'weekly' });
+      if (r?.saved && !r.saved.unchanged && !r.saved.skipped) out.changed++;
+      const after = Array.isArray(r?.pending) ? r.pending.length : before;
+      if (notify && after > before) { await notify(site, after - before); out.notified++; }
+    } catch (err) {
+      out.failed++;
+      log.error(`[business-profile] weekly read failed for site ${site.id}: ${err.message}`);
+    }
+  }
+  return out;
 }

@@ -71,6 +71,30 @@ async function defaultJudge(profile, topics, { siteId = null, tier = 'daily' } =
   return callLLMForJson(JUDGE_SYSTEM, user, { maxTokens: 2500, tier, siteId, validate: validJudge });
 }
 
+// Noise: strings that are not a topic anyone would write about, whatever the business. Rejected before any judge or fallback sees them.
+export function noiseReason(topic) {
+  const t = String(topic || '').trim();
+  if (!/\p{L}{3}/u.test(t)) return 'not a real phrase (no word of three letters)';
+  if (/https?:\/\/|www\.|@|\.(com|net|org|io|co|uk|np|in)(\/|\b)/i.test(t)) return 'a web address or email, not a topic';
+  if (t.split(/\s+/).length > 14) return 'a sentence or title, not a keyword or topic';
+  if (t.split(/\s+/).some((w) => /^\p{L}{6,}$/u.test(w) && !/[aeiouy]/i.test(w))) return 'contains a word that is not a real word';
+  if (/^(login|log in|sign ?in|sign ?up|password|download|free download|pdf|www)\b/i.test(t)) return 'a navigational or utility search, not a topic';
+  return null;
+}
+
+// A topic framed as a news event ("X launches Y", "What the latest ... means"). Only a project with news switched on may publish these.
+// Deliberately narrow: an evergreen "how to launch ..." or "... in 2026" does not match.
+const NEWS_HOOK_RES = [
+  /\b(announces|announced|unveils|unveiled|acquires|acquired)\b/i,
+  /^(?!how\b|when\b|why\b|should\b).{3,}\b(launches|launched|rolls out|rolled out)\b/i,
+  /\braises?\s+[$£€]\s?\d/i,
+  /\b(breaking news|latest news|in the news|this week|just (released|launched|announced))\b/i,
+  /^what\b.+\b(latest|new)\b.+\bmeans? for\b/i,
+];
+export function newsHookReason(topic) {
+  return NEWS_HOOK_RES.some((re) => re.test(String(topic || '').trim())) ? 'framed around a news event, and news posts are not switched on for this project' : null;
+}
+
 // The decision rule, from the criteria alone.
 export function decide(criteria) {
   const reasons = [];
@@ -95,11 +119,22 @@ export async function validateTopics(topics, context, { judge = defaultJudge, si
   const list = (Array.isArray(topics) ? topics : []).map((t) => (typeof t === 'string' ? t : t?.topic)).map((t) => String(t || '').trim());
   const profile = context?.profile;
   const usable = !!profile && ['canonical', 'partial'].includes(context?.status);
+  const noise = list.map(noiseReason);
   if (!usable) {
-    return list.map((topic) => ({ topic, verdict: 'unknown', reasons: ['no verified business profile yet, so relevance cannot be judged'], anchors: [], source: 'no-profile' }));
+    return list.map((topic, i) => noise[i]
+      ? { topic, verdict: 'reject', reasons: [noise[i]], anchors: [], source: 'noise' }
+      : { topic, verdict: 'unknown', reasons: ['no verified business profile yet, so relevance cannot be judged'], anchors: [], source: 'no-profile' });
+  }
+  // A profile the judge cannot read anything from (every field empty) makes the model reject everything as "profile is empty". That is a missing
+  // input, not a verdict on the topic: hold the topic for review instead (Chayce, 2026-12, before describeCompany read the description).
+  if (!describeCompany(profile).trim()) {
+    return list.map((topic, i) => noise[i]
+      ? { topic, verdict: 'reject', reasons: [noise[i]], anchors: [], source: 'noise' }
+      : { topic, verdict: 'unknown', reasons: ['the business profile has no readable content, so relevance cannot be judged'], anchors: [], source: 'empty-profile' });
   }
   const out = list.map((topic) => ({ topic, verdict: 'unknown', reasons: [], anchors: anchorHits(topic, profile).labels, source: 'deterministic' }));
-  const todo = list.map((t, i) => i).filter((i) => list[i]);
+  list.forEach((topic, i) => { if (noise[i]) out[i] = { topic, verdict: 'reject', reasons: [noise[i]], anchors: [], source: 'noise' }; });
+  const todo = list.map((t, i) => i).filter((i) => list[i] && !noise[i]);
   for (let start = 0; start < todo.length; start += MAX_BATCH) {
     const idx = todo.slice(start, start + MAX_BATCH);
     let results = null;
@@ -123,6 +158,24 @@ export async function validateTopics(topics, context, { judge = defaultJudge, si
     });
   }
   return out;
+}
+
+// No-model gate for bulk keyword ideas (DataForSEO returns every phrase near a seed, relevant or not). Drops noise, then, when the business profile is usable,
+// anything that shares no strong anchor (what the company sells or the problem it solves) and fewer than two supporting ones. Without a profile only noise is dropped.
+export function gateIdeasByRelevance(ideas, context) {
+  const profile = context?.profile;
+  const usable = !!profile && ['canonical', 'partial'].includes(context?.status) && describeCompany(profile).trim();
+  const kept = []; const dropped = [];
+  for (const idea of ideas) {
+    const noise = noiseReason(idea.keyword);
+    if (noise) { dropped.push({ keyword: idea.keyword, reason: noise }); continue; }
+    if (usable) {
+      const h = anchorHits(idea.keyword, profile);
+      if (h.strong.length === 0 && h.supporting.length < 2) { dropped.push({ keyword: idea.keyword, reason: 'shares nothing with what the company sells or the problems it solves' }); continue; }
+    }
+    kept.push(idea);
+  }
+  return { kept, dropped };
 }
 
 export const acceptedOnly = (verdicts) => verdicts.filter((v) => v.verdict === 'accept');

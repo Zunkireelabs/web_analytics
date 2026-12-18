@@ -1,3 +1,4 @@
+import { routeRateLimit } from '../lib/route-rate-limit.js';
 import { Router } from 'express';
 import { requireAuth } from './login.js';
 import { startFullSiteAudit } from '../agents/lib/bulk-audit.js';
@@ -7,19 +8,23 @@ import { getAuditRun, listAuditRuns, getAuditPageFindings, requestAuditRunCancel
 // Intelligence plan, Phase 6). Internal-only, same gate as Action Center/
 // Command Center: this is a company-only capability, not part of the
 // client-facing product.
+const MAX_PAGES_CAP = 2000; // same as bulk-audit's default ceiling
 const router = Router();
+const auditLimit = routeRateLimit({ max: Number(process.env.SITE_AUDIT_RATE_MAX) || 5 });
 router.use(requireAuth);
 
 // Kicks off a Full Site Audit in the background and returns immediately with
 // the new audit_runs id — a full audit can take from seconds to over an
 // hour depending on site size, far longer than an HTTP request should block
 // for. The frontend polls GET /site-audit/runs/:id for completion.
-router.post('/site-audit/run', async (req, res, next) => {
+router.post('/site-audit/run', auditLimit, async (req, res, next) => {
   try {
     const { maxPages } = req.body || {};
+    // Clamp: an unbounded or NaN value would crawl without limit (or slice(0, NaN) to nothing).
+    const pages = Math.min(Math.max(Math.floor(Number(maxPages)), 1), MAX_PAGES_CAP);
     const auditRunId = await startFullSiteAudit(req.siteId, {
       triggeredBy: 'manual',
-      ...(maxPages ? { maxPages: Number(maxPages) } : {}),
+      ...(Number.isFinite(pages) ? { maxPages: pages } : {}),
     });
     res.json({ auditRunId, status: 'running' });
   } catch (e) { next(e); }

@@ -53,7 +53,10 @@ describe('self-repair across six clients', { skip: !LOCAL }, () => {
   after(async () => { await cleanup(); });
 
   const contract = { unknown: false, sampled: 8, requiredKeys: ['author', 'category', 'cover', 'date', 'excerpt', 'title'], siblingConstants: { author: 'Team', category: 'SEO', cover: { kind: 'agent' } } };
-  const run = () => sr.runSelfRepairForAllSites({ sites: Object.values(id).map((i) => ({ id: i })), readContract: async (site) => (site.id === id.superrank ? contract : { unknown: true }) });
+  // cron_step_errors is platform-wide (a crashed step is reported for EVERY project), so rows other tests or runs left in a shared database would show up as extra findings here.
+  // This file is about per-project findings, so that one table reads empty; every other query is the real database.
+  const noStepErrors = (sql, params) => (/FROM cron_step_errors/.test(sql) ? Promise.resolve({ rows: [] }) : db.query(sql, params));
+  const run = () => sr.runSelfRepairForAllSites({ sites: Object.values(id).map((i) => ({ id: i })), query: noStepErrors, readContract: async (site) => (site.id === id.superrank ? contract : { unknown: true }) });
 
   test('each client gets exactly the findings its own situation calls for', async () => {
     await run();

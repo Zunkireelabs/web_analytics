@@ -1,3 +1,6 @@
+// A social profile link is in most site templates and cites nothing.
+const SOCIAL_HOSTS = /(^|\.)(facebook|instagram|linkedin|twitter|x|youtube|tiktok|pinterest|threads)\.(com|net)$|(^|\.)(wa\.me|t\.me|youtu\.be)$/i;
+
 export default function externalCitations({ $, finalUrl }) {
   let ownHostname;
   try {
@@ -10,9 +13,10 @@ export default function externalCitations({ $, finalUrl }) {
   $('article a[href], main a[href], body a[href]').each((i, el) => {
     const href = ($(el).attr('href') || '').trim();
     if (!/^https?:\/\//i.test(href)) return;
+    if ($(el).closest('nav, header, footer').length) return;
     try {
       const hostname = new URL(href).hostname.replace(/^www\./, '');
-      if (ownHostname && hostname !== ownHostname) externalDomains.add(hostname);
+      if (ownHostname && hostname !== ownHostname && !SOCIAL_HOSTS.test(hostname)) externalDomains.add(hostname);
     } catch {
       // ignore malformed hrefs
     }
