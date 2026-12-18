@@ -88,19 +88,13 @@ describe('Zennly business blog: approval writes a JSON post the site accepts', (
       assert.equal(r.ok, false, label); assert.match(String(r.err?.message), why, label); assert.equal(pushes.length, 0, label); assert.equal(prs.length, 0, label);
     }
   });
-
-  test('a marketplace post is still held and sends nothing', async () => {
-    const r = await attempt(await draftFor(bizPost({ audience: { id: 'marketplace' }, title: 'Find a salon near you', topic: 'Find a salon near you' })));
-    assert.equal(r.ok, false); assert.equal(pushes.length, 0);
-  });
 });
 
-describe('Zennly marketplace blog: the whole workflow works, and the real roster still holds it', () => {
-  const RUN = Date.now() + 1; let site; let held;
-  const mktPolicy = (() => { const p = structuredClone(policy); const a = p.audiences.find((x) => x.id === 'marketplace'); delete a.blogTarget.holdReason; return p; })();
+describe('Zennly marketplace blog: the whole workflow works with the real roster (no hold)', () => {
+  const RUN = Date.now() + 1; let site;
   const make = async (pol, n) => (await query(`INSERT INTO sites (name, gsc_property, ga4_property_id, repo_owner, repo_name, url_file_map) VALUES ($1, $2, 'test-ga4', 'acme', 'web', $3) RETURNING *`, [`Zennly Mkt ${RUN} ${n}`, `sc-domain:zennly-mkt-${RUN}-${n}.example`, JSON.stringify({ sitePolicy: { ...pol, gateModes: { designProtection: 'off', designGate: 'off' } }, siteRoot: { inlineProse: 'layout' }, newContentTargets: { 'blog-outline': { dir: 'src/content/blog', extension: '.json', urlPattern: '/blogs/{slug}' } } })])).rows[0];
-  before(async () => { site = await make(mktPolicy, 'open'); held = await make(policy, 'held'); });
-  after(async () => { for (const x of [site, held]) { await query('DELETE FROM drafts WHERE site_id = $1', [x.id]); await query('DELETE FROM sites WHERE id = $1', [x.id]).catch(() => {}); } });
+  before(async () => { site = await make(policy, 'open'); });
+  after(async () => { for (const x of [site]) { await query('DELETE FROM drafts WHERE site_id = $1', [x.id]); await query('DELETE FROM sites WHERE id = $1', [x.id]).catch(() => {}); } });
   const draft = async (st, c) => (await query(`INSERT INTO drafts (site_id, action_type, status, input, content) VALUES ($1, 'blog-outline', 'submitted_for_approval', '{}', $2) RETURNING *`, [st.id, JSON.stringify(c)])).rows[0];
   const post = (extra = {}) => ({
     title: 'Lash lift aftercare in Kathmandu', topic: 'Lash lift aftercare in Kathmandu', categories: [{ title: 'Lashes & Brows', slug: 'lashes-brows' }],
@@ -111,7 +105,7 @@ describe('Zennly marketplace blog: the whole workflow works, and the real roster
     featuredImage: { url: 'https://images.pexels.com/photos/1/a.jpg', alt: 'A lash lift' }, audience: { id: 'marketplace' }, ...extra,
   });
 
-  test('with its hold lifted, an approved marketplace draft pushes one valid .json file in the site\'s own shape and opens the PR', async () => {
+  test('an approved marketplace draft pushes one valid .json file in the site\'s own shape and opens the PR', async () => {
     pushes.length = 0; prs.length = 0;
     await approveAndPublishDraft(site.id, (await draft(site, post())).id, { userId: null });
     assert.equal(pushes.length, 1); assert.equal(prs.length, 1);
@@ -128,12 +122,6 @@ describe('Zennly marketplace blog: the whole workflow works, and the real roster
       await assert.rejects(approveAndPublishDraft(site.id, (await draft(site, c)).id, { userId: null }), why);
       assert.equal(pushes.length, 0); assert.equal(prs.length, 0);
     }
-  });
-
-  test('the REAL roster still holds marketplace posts: nothing is sent', async () => {
-    pushes.length = 0; prs.length = 0;
-    await assert.rejects(approveAndPublishDraft(held.id, (await draft(held, post())).id, { userId: null }));
-    assert.equal(pushes.length, 0); assert.equal(prs.length, 0);
   });
 });
 

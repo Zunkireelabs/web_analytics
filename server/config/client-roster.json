@@ -66,8 +66,9 @@
               "dir": "src/content/blog",
               "extension": ".json",
               "urlPattern": "/blogs/{slug}",
-              "categoriesSource": { "fromPosts": true },
-              "holdReason": "The publisher now writes this blog's post files, but the site only lists a file once its src/lib/blog/posts.ts import exists. Held until Zennly's build-time index change (scripts/generate-blog-index.mjs, run by prebuild) is merged to Zennly main and the first generated post has been seen live."
+              "categoriesSource": {
+                "fromPosts": true
+              }
             }
           },
           {
@@ -114,7 +115,9 @@
               "dir": "src/content/business-blog",
               "extension": ".json",
               "urlPattern": "/businesses/blog/{slug}",
-              "categoriesSource": { "fromPosts": true }
+              "categoriesSource": {
+                "fromPosts": true
+              }
             }
           }
         ]

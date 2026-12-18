@@ -16,13 +16,13 @@ test('Zennly: business section is /businesses with its own blog target; marketpl
   const z = loadRoster().clients.find((c) => c.siteId === 8872);
   const [market, biz] = [z.sitePolicy.audiences.find((a) => a.id === 'marketplace'), z.sitePolicy.audiences.find((a) => a.id === 'business')];
   assert.equal(biz.pathPrefix, '/businesses');
-  const { holdReason: marketHold, ...marketTarget } = market.blogTarget;
+  const marketTarget = market.blogTarget;
   assert.deepEqual(biz.blogTarget, { dir: 'src/content/business-blog', extension: '.json', urlPattern: '/businesses/blog/{slug}', categoriesSource: { fromPosts: true } });
   assert.deepEqual(marketTarget, { dir: 'src/content/blog', extension: '.json', urlPattern: '/blogs/{slug}', categoriesSource: { fromPosts: true } });
   // Business posts are one JSON file each, found by the site by itself, and the publisher writes that format (implementers/lib/json-post.js): no hold.
-  // The marketplace blog also needs a hand-written import in src/lib/blog/posts.ts, which the publisher does not write: held until Zennly's prebuild index change is live (the publisher itself is built and tested).
+  // The marketplace blog is no longer held: Zennly's main lists a post file by itself (scripts/generate-blog-index.mjs, run by prebuild), so the publisher only writes the one JSON file (implementers/lib/marketplace-post.js).
   assert.equal(biz.blogTarget.holdReason, undefined);
-  assert.match(marketHold, /posts\.ts/);
+  assert.equal(market.blogTarget.holdReason, undefined);
   assert.equal(z.renderCapabilities.generator, 'nextjs');
 });
 test('validator rejects duplicates, missing names, unknown keys and bad policy', () => {
