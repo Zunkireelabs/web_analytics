@@ -19,7 +19,7 @@ import { MISLABELED_OUTAGE_DETAIL } from './generator-learning.js';
 import { operatorDetail } from '../../lib/errors.js';
 
 export const DEMOTED_ATTEMPTS_PER_DAY = Number(process.env.WORKER_DEMOTED_ATTEMPTS_PER_GENERATOR) || 3;
-export const CAPPED_RETRIES_PER_DAY = Number(process.env.WORKER_CAPPED_RETRIES_PER_SITE) || 8;
+export const CAPPED_RETRIES_PER_DAY = Number(process.env.WORKER_CAPPED_RETRIES_PER_SITE) || 60;
 export const RETRY_COOLDOWN_MS = 20 * 3_600_000;
 export const BLOCKED_RESOLVE_LIMIT = Number(process.env.WORKER_BLOCKED_RESOLVE_LIMIT) || 60;
 
@@ -107,8 +107,8 @@ export function pickControlledRetries(before, after, attemptSummary, { now = Dat
  * Called per recommendation from the eligibility filter; counters live in `state`.
  */
 export function reviewOnlyDecision(rec, classified, { protectedHeld, isDemoted, state }) {
-  if (protectedHeld) return { take: false, why: 'protected page' };
   if (rec.blocked_reason) return { take: false, why: 'still blocked' }; // the blocker did not clear: nothing to write to, so nothing to draft
+  if (protectedHeld) return { take: true, reviewOnly: true, needsApproval: true }; // a page that earns clicks: drafted for a person to approve, never shipped unattended
   if (isDemoted) {
     const n = state.demoted.get(rec.recommendation_type) || 0;
     if (n >= DEMOTED_ATTEMPTS_PER_DAY) return { take: false, why: 'demoted generator, today\'s attempts used' };

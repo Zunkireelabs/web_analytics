@@ -44,19 +44,39 @@ export function captureInPage(classedTags) {
   if (!region) return null;
   const classFor = {};
   for (const tag of classedTags) {
-    const pool = [...region.querySelectorAll(tag)].filter((el) => (String(el.className || '').trim() || el.getAttribute('style')) && (tag !== 'p' || (el.textContent || '').trim().length > 40));
-    if (pool.length) classFor[tag] = { cls: String(pool[0].className || '').trim(), style: pool[0].getAttribute('style') || '' };
+    let pool = [...region.querySelectorAll(tag)];
+    const styled = (el) => String(el.className || '').trim() || el.getAttribute('style');
+    if (tag === 'p') {
+      // The MOST COMMON style of real paragraphs, plain included: a one-off classed paragraph (a card summary the site's script adds and hides) must not be copied onto all.
+      pool = pool.filter((el) => (el.textContent || '').trim().length > 40);
+      const key = (el) => `${String(el.className || '').trim()}|${el.getAttribute('style') || ''}`;
+      const n = new Map(); pool.forEach((el) => n.set(key(el), (n.get(key(el)) || 0) + 1));
+      pool.sort((x, y) => n.get(key(y)) - n.get(key(x)));
+    } else pool = pool.filter(styled);
+    if (pool.length && styled(pool[0])) classFor[tag] = { cls: String(pool[0].className || '').trim(), style: pool[0].getAttribute('style') || '' };
   }
   const refTitle = String((document.querySelector('h1') || {}).textContent || '').trim();
   const regionHtml = region.innerHTML;
+  // A site that shows the short answer in its own box keeps that box's design; only its words are replaced by the draft's.
+  const quickHtml = region.querySelector('[aria-label="Quick answer" i]')?.outerHTML || null;
   region.removeAttribute('data-gate-region');
-  region.innerHTML = '<div id="__draft_body__"></div>';
-  // A static picture of the page: scripts would re-run the site's own rendering over the draft.
-  document.querySelectorAll('script, noscript').forEach((el) => el.remove());
+  const article = region.closest('article');
+  const bodyStyles = [...region.querySelectorAll('style')].map((el) => el.outerHTML).join('');
+  region.innerHTML = `${bodyStyles}<div id="__draft_body__"></div>`;
+  // Site scripts would re-run its own rendering over the draft. The one exception: an inline script inside the article that lays out the body (collapsible sections), which the
+  // published post runs too. The body's own <style> stays with it. Both only ever run inside the preview's sandboxed frame (no same-origin).
+  document.querySelectorAll('script, noscript').forEach((el) => {
+    if (el.tagName === 'SCRIPT' && article?.contains(el) && !region.contains(el) && !el.src && ['', 'text/javascript'].includes(el.type)) return;
+    el.remove();
+  });
   const base = document.createElement('base');
   base.href = location.href;
   document.head.insertBefore(base, document.head.firstChild);
-  return { shellHtml: `<!DOCTYPE html>${document.documentElement.outerHTML}`, regionHtml, classFor, refTitle };
+  // The cover above the text and the "At a Glance" card, when the article body carries them.
+  const tpl = document.createElement('div'); tpl.innerHTML = regionHtml;
+  const coverHtml = tpl.firstElementChild?.matches('img') ? tpl.firstElementChild.outerHTML : null;
+  const factsHtml = [...tpl.children].find((el) => el.querySelector('.quick-facts'))?.outerHTML || null;
+  return { shellHtml: `<!DOCTYPE html>${document.documentElement.outerHTML}`, regionHtml, classFor, refTitle, quickHtml, coverHtml, factsHtml };
 }
 
 /** Runs in the page BEFORE anything is changed: the page's own @font-face files, fetched from the site and returned as embedded (data:) fonts. A preview shown inside the dashboard
@@ -111,7 +131,7 @@ export async function captureArticleShell({ referenceUrl, launchBrowserFn = null
     const shell = await bounded(page.evaluate(captureInPage, CLASSED_TAGS), 15000, 'Capturing the page');
     if (!shell) return { ok: false, reason: 'no-body-region-on-reference', error: 'The reference article has no body region the draft can be placed into.' };
     const faq = faqBlockTemplate(shell.regionHtml) || (faqFallback ? await faqFallback().catch(() => null) : null);
-    return { ok: true, referenceUrl, shellHtml: fontCss ? shell.shellHtml.replace('</head>', `<style id="__inlined_fonts__">${fontCss}</style></head>`) : shell.shellHtml, fonts: fontCss ? fontCss.split('@font-face').length - 1 : 0, refTitle: shell.refTitle || '', classFor: shell.classFor, faq };
+    return { ok: true, referenceUrl, shellHtml: fontCss ? shell.shellHtml.replace('</head>', `<style id="__inlined_fonts__">${fontCss}</style></head>`) : shell.shellHtml, fonts: fontCss ? fontCss.split('@font-face').length - 1 : 0, refTitle: shell.refTitle || '', classFor: shell.classFor, quickHtml: shell.quickHtml, coverHtml: shell.coverHtml, factsHtml: shell.factsHtml, faq };
   } catch (err) {
     return { ok: false, reason: 'unreachable', error: err.message };
   } finally {
@@ -186,8 +206,29 @@ export function blocksOf(content) {
 
 const wrap = (id, kind, inner, extra = '') => `<div data-block-id="${esc(id)}" data-block-kind="${kind}"${extra}>${inner}</div>`;
 
+/** The reference article's "At a Glance" card with THIS draft's facts. Null when the card holds a fact we cannot work out from the draft: another post's facts are never shown. */
+function factsCard(content, template, now) {
+  const $ = cheerio.load(template, null, false);
+  const words = (content?.sections || []).map((s) => sectionBody(s)).join(' ').split(/\s+/).filter(Boolean).length;
+  const category = content?.categories?.[0];
+  const values = {
+    topic: typeof category === 'string' ? category : category?.title,
+    published: new Date(content?.publishedAt || now).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }),
+    'reading time': `${Math.max(2, Math.round(words / 220))} min read`,
+  };
+  let unknown = false;
+  $('.fact-item').each((_, el) => {
+    const label = $(el).find('.fact-label').text().trim().toLowerCase();
+    if (label === 'written by') return; // the site's own name, the same on every post
+    if (!(label in values)) unknown = true;
+    else if (values[label]) $(el).find('.fact-value').text(values[label]);
+    else $(el).remove();
+  });
+  return unknown ? null : `<div data-native="1" style="display:contents">${$.html()}</div>`;
+}
+
 /** The draft's body as HTML in the site's own markup: classes copied from the real article's own elements, the FAQ in the site's learned FAQ design. */
-export function renderBodyHtml(content, shell) {
+export function renderBodyHtml(content, shell, { now = Date.now() } = {}) {
   const blocks = blocksOf(content);
   const parts = [];
   let faqRows = [];
@@ -203,7 +244,12 @@ export function renderBodyHtml(content, shell) {
     faqRows = [];
   };
   for (const b of blocks) {
-    if (b.kind === 'quick') parts.push(wrap(b.id, 'quick', `<p>${esc(b.value)}</p>`, ' style="border-left:4px solid currentColor;padding:4px 0 4px 16px;margin:0 0 28px"'));
+    if (b.kind === 'quick' && shell?.quickHtml) {
+      const $q = cheerio.load(shell.quickHtml, null, false);
+      $q('p').last().text(b.value);
+      $q.root().children().first().attr({ 'data-block-id': b.id, 'data-block-kind': 'quick', 'data-native': '1' });
+      parts.push($q.html());
+    } else if (b.kind === 'quick') parts.push(wrap(b.id, 'quick', `<p>${esc(b.value)}</p>`, ' style="border-left:4px solid currentColor;padding:4px 0 4px 16px;margin:0 0 28px"'));
     else if (b.kind === 'section') parts.push(wrap(b.id, 'section', `${b.value.heading ? `<h2>${esc(b.value.heading)}</h2>` : ''}${md(b.value.body)}`));
     else if (b.kind === 'faq') faqRows.push(faqRow(b));
     else if (b.kind === 'sources') {
@@ -212,6 +258,14 @@ export function renderBodyHtml(content, shell) {
     }
   }
   flushFaq();
+  const facts = shell?.factsHtml ? factsCard(content, shell.factsHtml, now) : null;
+  if (facts) parts.splice(blocks[0]?.kind === 'quick' ? 1 : 0, 0, facts);
+  if (shell?.coverHtml && content?.featuredImage?.url) {
+    const $c = cheerio.load(shell.coverHtml, null, false);
+    let src = content.featuredImage.url; try { src = new URL(src, shell.referenceUrl || undefined).href; } catch { /* keep as given */ }
+    $c('img').attr({ src, alt: content.featuredImage.alt || '', 'data-native': '1' }).removeAttr('srcset').removeAttr('sizes');
+    parts.unshift($c.html());
+  }
   return applySiteClasses(parts.join(''), shell);
 }
 

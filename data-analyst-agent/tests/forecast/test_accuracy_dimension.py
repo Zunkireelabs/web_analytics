@@ -55,7 +55,7 @@ def test_a_page_dimension_forecast_point_is_evaluated_into_forecast_accuracy(mon
     session = _FakeSession([
         _PlainAll([]),                 # already_evaluated forecast_point_ids
         _PlainAll([(point, run)]),     # ForecastPoint JOIN ForecastRun for this client
-        9.0,                           # the realized MetricObservation.value for that (page) target_period
+        _PlainAll([("gsc_clicks", "page", "https://x.com/p", date(2026, 8, 1), 9.0)]),  # the actuals, loaded together
     ])
 
     asyncio.run(accuracy_mod._evaluate_client(session, client_id=1))

@@ -18,6 +18,8 @@ import { workerMode } from '../../lib/claude-worker-provider.js';
 import { restoreGeneratorIfValidated } from './generator-learning.js';
 import { resolveBlockedRows, pickControlledRetries, reviewOnlyDecision, diagnoseDemotedGenerator } from './worker-led.js';
 import { query } from '../../db.js';
+import { withWorkerContext } from '../../lib/worker-context.js';
+import { itemContext } from './design-shots.js';
 import { settleCasesForRecommendation } from '../../store/recovery-cases.js';
 import { applyPacing, applyConvergenceCap, applyRefusalCap } from './ship-pacing.js';
 import { getLastKnownRateLimit, RATE_LIMIT_RESERVE, getFileContent } from '../../github/client.js';
@@ -325,6 +327,7 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
           .catch((err) => console.error(`[auto-remediation] ${clientLabel}: diagnosing demoted generator ${r.recommendation_type} failed: ${err.message}`));
       }
       // Owner, 2026-12-08: not being in the safe tier no longer means review-only. It ships in the day's PR like any other fix; a person still merges that PR.
+      if (d.needsApproval) reviewOnlyIds.add(r.id);
       if (d.take) return true;
       return false; // held: a protected page, a blocker that did not clear, or a demoted generator's attempts for today are used (the one-off probation probe is replaced by this)
     }
@@ -385,6 +388,10 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
       console.log(`[auto-remediation] ${clientLabel}: worker-led — ${retries.length} item(s) held by the failure/refusal caps get one controlled retry today: ${retries.map((r) => `#${r.id}`).join(', ')}.`);
     }
   }
+
+  // Each item's last attempt: the worker is told why it was refused, and what was tried today goes behind what was not.
+  const attempts = workerLed ? await attemptSummaryByFinding(siteId).catch(() => new Map()) : new Map();
+  const triedToday = (r) => Number(Date.now() - new Date(attempts.get(r.finding_ids?.[0])?.lastAt || 0).getTime() < 86_400_000);
 
   // Daily budget. `remaining` can go negative if the limit was lowered
   // mid-day after work was already done — Math.max keeps that a clean "no
@@ -571,7 +578,7 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
   const queuedIds = new Set(scoredQueue.map((item) => item.rec.id));
   const extraHigh = applyBlogDay(urgentCandidates, blogDayMode(), promptDayMode()).filter((r) => !queuedIds.has(r.id)).map((rec) => ({ rec, factors: ['done today'] }));
   // Internal links first, then FAQs, then the analyst's findings and high priority, then the rest by growth score (sort is stable).
-  const queue = [...scoredQueue, ...extraHigh].sort((a, b) => rankOf(a.rec) - rankOf(b.rec));
+  const queue = [...scoredQueue, ...extraHigh].sort((a, b) => rankOf(a.rec) - rankOf(b.rec) || triedToday(a.rec) - triedToday(b.rec));
   const budgeted = queue.map((item) => item.rec);
   if (extraHigh.length) console.log(`[auto-remediation] ${clientLabel}: ${extraHigh.length} item(s) added past today's budget — internal links, FAQs, analyst findings and high priority are always done the same day.`);
   const scoreById = new Map(queue.map((item) => [item.rec.id, item]));
@@ -589,7 +596,7 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
     console.log(`[auto-remediation] ${clientLabel}: ${candidates.length} eligible, taking ${budgeted.length} within today's budget (${spentToday}/${dailyLimit} already used); ${candidates.length - budgeted.length} deferred to tomorrow.`);
   }
 
-  return { ctx: { urgentIds, reviewOnlyIds, titleAllowance, budgeted, candidates, ceiling, dailyLimit, eligible, fileEditsQueueItems, learnedRepairQueueItems, now, preconditionsEnforced, queue, remaining, rows, selection, selectionDeferred, spentToday, surge } };
+  return { ctx: { metricRows, attempts, urgentIds, reviewOnlyIds, titleAllowance, budgeted, candidates, ceiling, dailyLimit, eligible, fileEditsQueueItems, learnedRepairQueueItems, now, preconditionsEnforced, queue, remaining, rows, selection, selectionDeferred, spentToday, surge } };
 }
 
 export async function autoRemediateSafeRecommendations(siteId, {
@@ -626,7 +633,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
 
   const selection_ = await selectRemediationCandidates(site, siteId, { globalRemaining, onboardingAnalysisPending, finish, clientLabel });
   if (selection_.done) return selection_.done;
-  const { urgentIds, reviewOnlyIds, titleAllowance, budgeted, candidates, ceiling, dailyLimit, eligible, fileEditsQueueItems, learnedRepairQueueItems, now, preconditionsEnforced, queue: selectedQueue, remaining, rows, selection, selectionDeferred: selectedDeferred, spentToday, surge } = selection_.ctx;
+  const { urgentIds, metricRows, attempts, reviewOnlyIds, titleAllowance, budgeted, candidates, ceiling, dailyLimit, eligible, fileEditsQueueItems, learnedRepairQueueItems, now, preconditionsEnforced, queue: selectedQueue, remaining, rows, selection, selectionDeferred: selectedDeferred, spentToday, surge } = selection_.ctx;
   const queue = drainOnly ? [] : selectedQueue;
   const selectionDeferred = drainOnly ? [] : selectedDeferred;
 
@@ -932,7 +939,8 @@ export async function autoRemediateSafeRecommendations(siteId, {
       // second pass's real outcome overwrote the first's — caught by this
       // session's own test suite expecting exactly one generateDraft call
       // per shipped recommendation and observing two.
-      const approved = await shipDraftForRecommendation(siteId, {
+      const forItem = workerMode() ? (fn) => withWorkerContext(itemContext(site, rec, attempts.get(rec.finding_ids[0]), metricRows), fn) : (fn) => fn();
+      const approved = await forItem(() => shipDraftForRecommendation(siteId, {
         generatorId: rec.recommendation_type, params: rec.params,
         findingId: rec.finding_ids[0], source: SOURCE, findingOrigin: rec.detecting_agents?.[0] || null,
         // Unattended cron pass, not a user's click — worth waiting out a
@@ -947,7 +955,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
         reviewFirst: reviewFirst || reviewOnlyIds.has(rec.id),
         holdUnknownPageType: true,
         site,
-      });
+      }));
 
       // A review-first site's draft is waiting for its client: it used one slot of today's budget (so the daily limit still means
       // the number of fixes prepared), but it is not shipped, must not join the batch, and has no outcome to learn from yet.

@@ -7,6 +7,8 @@ services:
     networks:
       - hosting
     restart: unless-stopped
+    # Peak seen 1.35 GB (2026-12-20); the cap keeps a runaway run from starving the other apps on this server.
+    mem_limit: 2g
     env_file:
       - .env
     environment:

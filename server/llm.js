@@ -1,4 +1,5 @@
 import { activeModelFor } from './lib/model-override.js';
+import { workerContext } from './lib/worker-context.js';
 import { recordUsage, withUsageContext } from './store/llm-usage.js';
 import { assertWithinUsageCap } from './lib/usage-gate.js';
 import Anthropic from '@anthropic-ai/sdk';
@@ -200,7 +201,10 @@ async function callLLMUntracked(system, user, { model, maxTokens = 500, tier = '
   // the mode is off, uses the API providers below exactly as before.
   // Loaded on demand: the worker module reaches the database layer, whose import loads .env, and llm.js must not do that at import time.
   const { workerMode, routeCall, callViaWorker } = String(process.env.LLM_WORKER_MODE || '').toLowerCase() === 'on' ? await import('./lib/claude-worker-provider.js') : {};
-  if (workerMode && await routeCall({ generatorId }) === 'worker') return callViaWorker({ system, user, generatorId, siteId, maxTokens, tier, pageUrl, waitMs: workerWaitMs, webSearch });
+  if (workerMode && await routeCall({ generatorId }) === 'worker') {
+    const item = task === 'content' ? workerContext() : null; // screenshots and the last refusal reason for the item being written
+    return callViaWorker({ system: item ? `${system}${item.note}` : system, user, generatorId, siteId, maxTokens, tier, pageUrl, waitMs: workerWaitMs, webSearch, images: item ? await item.images() : null });
+  }
   // A model promoted through the evaluated registry for this call's ROLE (only decision-engine calls pass one; a model tuned to
   // decide is never used to write page content). Used only when it belongs to the provider in use and no model was forced.
   const promoted = !model && modelRole ? await activeModelFor(modelRole) : null;

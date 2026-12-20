@@ -42,9 +42,9 @@ test('capped items get a controlled retry: highest priority first, not within 20
   assert.deepEqual(picked.map((r) => r.id), [3, 4], '#2 was tried 2h ago so it waits; the rest by priority up to the limit');
 });
 
-test('review-only decision: protected and still-blocked are never taken; a demoted generator is limited per day; the rest are prepared for approval', () => {
+test('review-only decision: protected is taken for approval only, still-blocked never; a demoted generator is limited per day; the rest are prepared for approval', () => {
   const state = { demoted: new Map() };
-  assert.equal(reviewOnlyDecision(rec(1, 'meta-title'), null, { protectedHeld: true, isDemoted: false, state }).take, false);
+  assert.deepEqual(reviewOnlyDecision(rec(1, 'meta-title'), null, { protectedHeld: true, isDemoted: false, state }), { take: true, reviewOnly: true, needsApproval: true });
   assert.equal(reviewOnlyDecision(rec(2, 'faq', 'medium', { blocked_reason: 'x' }), null, { protectedHeld: false, isDemoted: false, state }).take, false);
   const manual = reviewOnlyDecision(rec(3, 'translation'), { reason: "tier 'manual'" }, { protectedHeld: false, isDemoted: false, state });
   assert.deepEqual({ take: manual.take, reviewOnly: manual.reviewOnly }, { take: true, reviewOnly: true });

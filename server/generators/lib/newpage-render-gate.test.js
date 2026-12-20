@@ -73,6 +73,19 @@ describe('checkNewPageRender', () => {
     const r = await checkNewPageRender({ referenceUrl: 'u', newPageHtml: 'x', launchBrowserFn: fakeBrowser({ ref: { found: false }, draft: {} }) });
     assert.deepEqual([r.ok, r.skip, r.reason], [true, true, 'no-body-region-on-reference']);
   });
+  test('the reference is measured without scripts, and with them only if the body needs them', async () => {
+    const run = async (found) => {
+      const modes = [];
+      let js;
+      await checkNewPageRender({ referenceUrl: 'u', newPageHtml: 'x', launchBrowserFn: async () => ({
+        newContext: async (o) => { js = o.javaScriptEnabled; modes.push(js); return { newPage: async () => ({ goto: async () => {}, setViewportSize: async () => {}, evaluate: async () => (found(js) ? meas(28) : { found: false }) }) }; },
+        close: async () => {},
+      }) });
+      return modes;
+    };
+    assert.deepEqual(await run(() => true), [false]);
+    assert.deepEqual(await run((js) => js), [false, true]);
+  });
   test('an unreachable reference is infrastructure, reported as such', async () => {
     const r = await checkNewPageRender({ referenceUrl: 'u', newPageHtml: 'x', launchBrowserFn: fakeBrowser({ gotoFails: true }) });
     assert.deepEqual([r.ok, r.reason], [false, 'unreachable']);

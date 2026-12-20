@@ -389,6 +389,9 @@ jobs:
               fi
             done
 
+            # Build cache unused for 7 days piles up on the disk. Cleanup only: it must never fail a deploy.
+            docker builder prune -f --filter until=168h || true
+
       - name: Verify Health
         run: |
           HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "https://${{ vars.PROD_DOMAIN }}")

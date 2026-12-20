@@ -604,3 +604,21 @@ test('a stored .tsx post body is reported as jsx, never markdown (Admizz: the re
   const md = await resolveTargetAndBody({ id: 1, url_file_map: {} }, { action_type: 'blog-outline', rendered_body: '## Hi', target_file_path: 'src/blog/a.md' });
   assert.equal(md.contentFormat, 'markdown'); // everything else is unchanged
 });
+
+describe('resolveTargetAndBody — Admizz publish bugs, 2026-12-20', () => {
+  const site = { id: 990001, website_domain: 'example.com', url_file_map: { newContentTargets: { 'blog-outline': { dir: 'src/app', extension: '.tsx', filename: 'page.tsx' } } } };
+  const deps = { loadSiteStyleRules: async () => ({ american: true, swaps: [] }) };
+
+  test('a prepared body missing the draft\'s sources is rebuilt with them', async () => {
+    const draft = { action_type: 'blog-outline', rendered_body: 'old body', target_file_path: 'src/app/x/page.tsx',
+      content: { title: 'Guide', sections: [{ heading: 'A', body: 'b' }], sources: [{ label: 'S', url: 'https://example.org/s' }] } };
+    const r = await resolveTargetAndBody(site, draft, deps);
+    assert.match(r.body, /"heading": "Sources"/);
+  });
+
+  test('the content handed to the listing entry carries the same spelling as the page', async () => {
+    const r = await resolveTargetAndBody(site, { action_type: 'blog-outline', content: { title: 'Career Counselling', sections: [] } }, deps);
+    assert.equal(r.content.title, 'Career Counseling');
+    assert.match(r.filePath, /career-counseling/);
+  });
+});
