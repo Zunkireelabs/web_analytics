@@ -1,3 +1,4 @@
+import { relatedEntries } from '../../implementers/lib/related-front-matter.js';
 // Pure matchers for "did this change actually land?", used both BEFORE approval (against the file the draft is about to write)
 // and AFTER deploy (against the live HTML). Every one of them checks the thing the generator really ships:
 //   internal-links  -> a link to the target URL whose text is the anchor (NOT the model's rationale sentence)
@@ -67,10 +68,12 @@ export function matchLinksPresent(content, expected) {
   const wanted = (expected?.links || []).filter((l) => l?.href && l?.anchor);
   if (!wanted.length) return { present: null, evidence: { error: 'no link target and anchor were recorded for this change' } };
   const have = extractLinks(content);
+  // Links listed in a post's `related:` front matter are drawn by the blog's layout: the target alone is the proof.
   // A card in our own block is titled with the target page's title, not the suggested anchor: there the target alone is the proof.
   const cards = extractLinks((String(content ?? '').match(/<!-- SEOAI:INTERNALLINKS:START -->[\s\S]*?<!-- SEOAI:INTERNALLINKS:END -->/g) || []).join('\n'));
   const to = (h, w) => normHref(h.href, expected.origin) === normHref(w.href, expected.origin);
-  const hits = wanted.filter((w) => have.some((h) => to(h, w) && h.text.includes(normalizeForMatch(w.anchor))) || cards.some((h) => to(h, w)));
+  const listed = (relatedEntries(content) || []).map((href) => ({ href }));
+  const hits = wanted.filter((w) => listed.some((h) => to(h, w)) || have.some((h) => to(h, w) && h.text.includes(normalizeForMatch(w.anchor))) || cards.some((h) => to(h, w)));
   return { present: hits.length > 0, evidence: { suggested: wanted.length, found: hits.length, missing: wanted.filter((w) => !hits.includes(w)).map((w) => ({ href: w.href, anchor: w.anchor })).slice(0, 5) } };
 }
 

@@ -89,6 +89,11 @@ export function extractRelatedGuidesCard(html, { anyGrid = false } = {}) {
   return failure || { ok: false, reason: 'no-card-block' };
 }
 
+// Inside an article the site's text styles (Tailwind `prose`) restyle the card's heading and picture; `not-prose` is the opt-out, and does nothing elsewhere.
+export function outOfProse(html) {
+  return html.replace(/^\s*<[a-z][\w-]*[^>]*>/i, (tag) => (/\bnot-prose\b/.test(tag) ? tag : /\sclass="/.test(tag) ? tag.replace(/\sclass="/, ' class="not-prose ') : tag.replace(/^(\s*<[\w-]+)/, '$1 class="not-prose"')));
+}
+
 export function renderRelatedGuides(template, items) {
   if (!template?.card || !template?.section) return { ok: false, reason: 'no-template' };
   const list = (items || []).filter((i) => i && i.url && i.title);
@@ -99,7 +104,7 @@ export function renderRelatedGuides(template, items) {
     html = i.image ? html.replaceAll('{{IMAGE}}', esc(i.image)) : dropElementWith(html, '{{IMAGE}}');
     return dropEmptySlots(html);
   }).join('\n');
-  return { ok: true, html: template.section.replace('{{CARDS}}', cards) };
+  return { ok: true, html: outOfProse(template.section.replace('{{CARDS}}', cards)) };
 }
 
 // A slot the site's own cards fill with data that was not captured (SuperRank's `<div class="post__foot"></div>`) renders as nothing, and the output guard rightly refuses an

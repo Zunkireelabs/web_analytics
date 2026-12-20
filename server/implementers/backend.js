@@ -20,6 +20,7 @@ import { planSecurityHeaders } from './lib/host-headers-writer.js';
 import { HEADER_BY_KEY } from '../generators/security-headers.js';
 import { buildMergeValues, spliceMarkers, getMarkerContent, ANALYTICS_PROVIDER_FIELDS, findMarkerCorruption, findUnbalancedBlockHtml } from './lib/marker-merge.js';
 import { resolveInsertion, buildUnresolvedInsertionFailure } from './lib/insertion-engine.js';
+import { addRelated, relatedEntries } from './lib/related-front-matter.js';
 import { validatePageDesignIntegrity } from './lib/page-design-integrity-gate.js';
 import { pageDesignIntegrityMode } from '../design-agent/lib/live-design-validation.js';
 import { layoutSlotsContent, layoutTitleKeysFor } from './lib/layout-slot.js';
@@ -1472,6 +1473,14 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
       return { ok: false, reason: 'already-linked', error: 'This page already links to every suggested target, so nothing was added.' };
     }
     if (missing.length !== draft.content.suggestions.length) draft = { ...draft, content: { ...draft.content, suggestions: missing } };
+  }
+
+  // A blog that lists related posts in front matter gets the links there, where its layout draws them as its own cards; never a second related block.
+  if (draft.action_type === 'internal-links' && isMarkdownFile(filePath) && draft.content?.suggestions?.length) {
+    const usesRelated = relatedEntries(file.content) !== null
+      || ((await loadSiblingMarkdown(site, filePath, { getRepoTree, getFileContent, ref: branch }).catch(() => null)) || []).some((s) => relatedEntries(s) !== null);
+    const added = usesRelated ? addRelated(file.content, draft.content.suggestions.map((s) => s.targetUrl)) : null;
+    if (added && added !== file.content) return { ok: true, filePath, oldContent: file.content, newContent: added, changedRegions: [{ field: 'related', markerName: 'front matter', before: (relatedEntries(file.content) || []).join(', '), after: relatedEntries(added).join(', ') }] };
   }
 
   // A Markdown/MDX page is written in the site's own Markdown, learned from its sibling pages (markdown-native.js),

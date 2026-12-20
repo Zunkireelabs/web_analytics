@@ -82,3 +82,14 @@ describe('an added content block must carry classes (unstyled-block)', () => {
     assert.equal((await run(BASE.replace('Body', 'Body, reworded.'))).r.ok, true);
   });
 });
+
+test('a Markdown FAQ in the style of the blog\'s other posts and the live page is not refused', async () => {
+  const faq = '<!-- SEOAI:FAQ:START --><div class="faq-box"><p class="faq-q">Q?</p></div><!-- SEOAI:FAQ:END -->';
+  const fetchFile = async (_s, p) => ({ content: p === 'blog/new.md' ? '# New' : `# Old\n${faq}` });
+  const args = [{ id: 'md-faq' }, { action_type: 'faq', input: { page: 'https://x.test/blog/new/' } }, [{ path: 'blog/new.md', content: `# New\n${faq.replace('faq-q', 'faq-q live-only')}` }]];
+  const opts = { mode: 'enforce', fetchFile, fetchPage: async () => '<p class="live-only">x</p>' };
+  const ok = await validatePageDesignIntegrity(...args, { ...opts, listTree: async () => ({ files: ['blog/old.md'] }) });
+  assert.equal(ok.ok, true, ok.error);
+  const refused = await validatePageDesignIntegrity({ id: 'md-faq-2' }, args[1], args[2], { ...opts, listTree: async () => ({ files: [] }) });
+  assert.equal(refused.ok, false);
+});

@@ -662,6 +662,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
   let consecutiveSystemicFailures = 0;
   let stoppedReason = null;
   let attempted = 0;
+  let lost = 0; // attempts that produced nothing: the day's budget is for fixes that get through, so these give their slot back
   let highAttempted = 0; // high-priority attempts, outside the budget
 
   // FAILURE HANDLING. Two independent mechanisms, not one all-purpose
@@ -787,7 +788,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
       quarantined++;
       settled.add(rec.id);
       await recordItemOutcome(siteId, { recommendationId: rec.id, findingId: null, generatorId: rec.recommendation_type, page: rec.page, skipReason: 'generator-quarantined', reason: `${rec.recommendation_type} was quarantined for the rest of this run after repeated failures: ${quarantinedGenerators.get(rec.recommendation_type) || 'see the run summary'}` }, { timezone: workerSessionTimezone() }).catch(() => {});
-      if (attempted < remaining) {
+      if (attempted - lost < remaining) {
         const backfill = nextBackfillCandidate();
         if (backfill) workQueue.push(backfill);
       }
@@ -810,7 +811,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
       settled.add(rec.id);
       resolved++;
       console.log(`[auto-remediation] ${clientLabel}: rec ${rec.id} (${rec.recommendation_type}) closed before drafting — already resolved (${preflight.reason})`);
-      if (attempted < remaining) {
+      if (attempted - lost < remaining) {
         const backfill = nextBackfillCandidate();
         if (backfill) workQueue.push(backfill);
       }
@@ -833,7 +834,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
       conflicted++;
       settled.add(rec.id);
       console.log(`[auto-remediation] ${clientLabel}: rec ${rec.id} (${rec.recommendation_type}) blocked before drafting — conflict (${preflight.reason})`);
-      if (attempted < remaining) {
+      if (attempted - lost < remaining) {
         const backfill = nextBackfillCandidate();
         if (backfill) workQueue.push(backfill);
       }
@@ -849,7 +850,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
       needsInput++;
       settled.add(rec.id);
       console.log(`[auto-remediation] ${clientLabel}: rec ${rec.id} (${rec.recommendation_type}) parked before drafting — needs a person (${preflight.reason})`);
-      if (attempted < remaining) {
+      if (attempted - lost < remaining) {
         const backfill = nextBackfillCandidate();
         if (backfill) workQueue.push(backfill);
       }
@@ -886,7 +887,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
         conflicted++;
         settled.add(rec.id);
         console.log(`[auto-remediation] ${clientLabel}: rec ${rec.id} (${rec.recommendation_type}) blocked before drafting — precondition ${pre.failures.map((f) => f.reason).join(', ')}`);
-        if (attempted < remaining) {
+        if (attempted - lost < remaining) {
           const backfill = nextBackfillCandidate();
           if (backfill) workQueue.push(backfill);
         }
@@ -922,7 +923,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
       break;
     }
     // High priority never counts against the budget: it is all done today, and medium/low still get the full budget after it.
-    if (!urgentIds.has(rec.id) && attempted - highAttempted >= remaining) break; // backfill can grow workQueue past the budget's raw length
+    if (!urgentIds.has(rec.id) && attempted - highAttempted - lost >= remaining) break; // backfill can grow workQueue past the budget's raw length
     attempted++;
     if (urgentIds.has(rec.id)) highAttempted++;
     settled.add(rec.id);
@@ -1017,7 +1018,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
         // Kept on the project's day record: this skip used to leave nothing but a console line, and the console was lost on every restart.
         await recordItemOutcome(siteId, { recommendationId: rec.id, findingId: null, generatorId: rec.recommendation_type, page: rec.page, skipReason: err.exhausted ? 'needs-design-decision' : 'design-pending', reason: err.message || err.pendingReason || 'design not confirmed' }, { timezone: workerSessionTimezone() }).catch(() => {});
         console.warn(`[auto-remediation] ${clientLabel}: rec ${rec.id} (${rec.recommendation_type}) skipped for now — ${err.pendingReason || 'design not confirmed'}${err.exhausted ? ' (waiting for a design review)' : ''}; nothing counted against it.`);
-        if (attempted < remaining) {
+        if (attempted - lost < remaining) {
           const backfill = nextBackfillCandidate();
           if (backfill) workQueue.push(backfill);
         }
@@ -1151,6 +1152,10 @@ export async function autoRemediateSafeRecommendations(siteId, {
           }
         }
       }
+      // The next-best item takes the failed one's slot, so a full backlog still ships the full day.
+      if (!urgentIds.has(rec.id)) lost++;
+      const replacement = nextBackfillCandidate();
+      if (replacement) workQueue.push(replacement);
       console.warn(`[auto-remediation] ${clientLabel} ${isRefusal ? 'declined to draft' : 'could not auto-fix'} recommendation ${rec.id} (${rec.recommendation_type}), leaving it open:`, err.message, ...(!isRefusal && err instanceof TypeError ? [`\n${String(err.stack || '').split('\n').slice(1, 5).join('\n')}`] : []));
     }
   }
@@ -1168,7 +1173,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
   // is computed here, not before the loop, because backfill can consume
   // budget unpredictably up to `remaining` — only after the loop finishes is
   // "how much is actually left today" a real number.
-  let queueHeadroom = Math.max(0, remaining - attempted);
+  let queueHeadroom = Math.max(0, remaining - (attempted - lost));
 
   // learned-repair: a queued INTENT, not yet generated. This run doubles as
   // both preparation and shipping for this lane (see learned-repair.js's own
@@ -1722,13 +1727,13 @@ export async function shipDraftForRecommendation(siteId, { generatorId, params, 
       err.reason = 'design-integrity-failed';
     }
     // The worker REPAIRS a draft the final design check refused instead of sending it back, where tomorrow's regeneration met the same refusal:
-    // one rewrite in this same pass, with the check's own complaint as the correction. The rewrite clears every gate again; refused twice, it goes back as before.
-    if (DESIGN_REPAIRABLE_REASONS.has(err.reason) && CORRECTION_READING_GENERATORS.has(generatorId) && !params?.designRepairOf) {
+    // rewritten in this same pass, with the check's own complaint as the correction. Every rewrite clears every gate again; still refused after DESIGN_REPAIR_ROUNDS, it goes back.
+    if (DESIGN_REPAIRABLE_REASONS.has(err.reason) && CORRECTION_READING_GENERATORS.has(generatorId) && (params?.designRepairs || 0) < DESIGN_REPAIR_ROUNDS) {
       await markDraftAbandoned(siteId, draft.id, `Refused by the design check, rewritten with its correction: ${message}`.slice(0, 500), null).catch(() => {});
-      console.log(`[auto-remediation] site ${siteId} draft ${draft.id} (${generatorId}): ${err.reason} — rewriting once with the correction`);
+      console.log(`[auto-remediation] site ${siteId} draft ${draft.id} (${generatorId}): ${err.reason} — rewriting with the correction (${(params?.designRepairs || 0) + 1}/${DESIGN_REPAIR_ROUNDS})`);
       return shipDraftForRecommendation(siteId, {
         generatorId, findingId, source, findingOrigin, memoryRefId, waitForDesignAgent, deferPr, batchBranch, reviewFirst, holdUnknownPageType, site,
-        params: { ...(params || {}), designRepairOf: draft.id, designCorrections: designRepairCorrection(message) },
+        params: { ...(params || {}), designRepairOf: draft.id, designRepairs: (params?.designRepairs || 0) + 1, designCorrections: designRepairCorrection(message) },
       });
     }
     // A refusal because the block brought design the page does not have means the site's captured design has no component of its own for it (a standard one was built).
@@ -1754,6 +1759,7 @@ export function urgencyRank(r, analystIds = new Set()) {
   return URGENCY_OTHER;
 }
 
+const DESIGN_REPAIR_ROUNDS = 3;
 // Push-time design refusals a rewrite can fix: the content brought classes, inline styles or markup the page does not use.
 const DESIGN_REPAIRABLE_REASONS = new Set(['page-design-integrity-failed', 'design-integrity-failed', 'style-fidelity-failed']);
 // Generators whose prompt carries params.designCorrections (generators/lib/design-corrections.js). Others (internal-links, schema) build their markup

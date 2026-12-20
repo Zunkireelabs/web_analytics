@@ -1,4 +1,6 @@
-import { getFileContent } from '../../github/client.js';
+import { getFileContent, getRepoTree } from '../../github/client.js';
+import { loadSiblingMarkdown, isMarkdownFile } from './markdown-native.js';
+import { publicFetch } from '../../lib/public-fetch.js';
 import { checkEditDesignIntegrity, pageDesignIntegrityMode, capturedClasses, pathKey } from '../../design-agent/lib/live-design-validation.js';
 // Deliberately NOT importing design-drift.js: github-ops.js imports this gate, and design-drift's
 // import graph (stores, db) must not be pulled into every module that pushes a branch.
@@ -31,8 +33,20 @@ const MARKUP_FILE = /\.(html?|jsx|tsx|astro|njk|liquid|md|mdx|vue|svelte|php|ejs
 const BLOCK_ACTION_TYPES = new Set(['faq', 'qa-content', 'expand-content', 'internal-links', 'direct-answer', 'refresh-content']);
 const SCRIPT_PERMITTED_ACTION_TYPES = new Set(['schema', 'schema-repair', 'analytics-install']);
 
+// A Markdown file holds almost none of its page's design: the layout draws it, and a blog's FAQ box lives in its OTHER posts. Both are the page's own design, so
+// before a FAQ is refused they are read too: the classes on the live page, and in the FAQ blocks of the sibling posts.
+async function markdownVocabulary(site, draft, path, { fetchFile, listTree, fetchPage, ref }) {
+  const classesIn = (html) => [...String(html || '').matchAll(/\bclass="([^"]*)"/g)].flatMap((m) => m[1].split(/\s+/)).filter(Boolean);
+  const siblings = await loadSiblingMarkdown(site, path, { getRepoTree: listTree, getFileContent: fetchFile, ref }).catch(() => []);
+  const blocks = siblings.flatMap((s) => s.match(/<!-- SEOAI:FAQ:START -->[\s\S]*?<!-- SEOAI:FAQ:END -->/g) || []);
+  const page = draft?.input?.page || draft?.content?.page;
+  const live = page ? await fetchPage(page).catch(() => '') : '';
+  return [...new Set([...blocks.flatMap(classesIn), ...classesIn(live)])];
+}
+const liveHtml = async (url) => { const r = await publicFetch(url, { signal: AbortSignal.timeout(15000) }); return r.ok ? r.text() : ''; };
+
 export async function validatePageDesignIntegrity(site, draft, files, {
-  fetchFile = getFileContent, ref = null, mode = pageDesignIntegrityMode(), record = null,
+  listTree = getRepoTree, fetchPage = liveHtml, fetchFile = getFileContent, ref = null, mode = pageDesignIntegrityMode(), record = null,
 } = {}) {
   if (mode === 'off') return { ok: true, skipped: 'off' };
   const baseRef = ref || site?.repo_default_branch || 'main';
@@ -65,12 +79,16 @@ export async function validatePageDesignIntegrity(site, draft, files, {
     // This page's captured classes, if the capture recorded it.
     const pagePath = draft?.input?.page || draft?.content?.page || null;
     const captured = (profile?.pages || []).find((p) => pagePath && pathKey(p.url) === pathKey(pagePath));
-    const verdict = checkEditDesignIntegrity({
+    let verdict = checkEditDesignIntegrity({
       before: existing.content, after: file.content, profile, componentTemplates: templates,
       extraVocabulary: captured ? [...capturedClasses(captured.sections)] : null,
       allowScripts: SCRIPT_PERMITTED_ACTION_TYPES.has(draft?.action_type),
       blockEdit: BLOCK_ACTION_TYPES.has(draft?.action_type),
     });
+    if (!verdict.ok && isMarkdownFile(file.path) && ['faq', 'qa-content'].includes(draft?.action_type)) {
+      const vocabulary = await markdownVocabulary(site, draft, file.path, { fetchFile, listTree, fetchPage, ref: baseRef });
+      verdict = checkEditDesignIntegrity({ before: existing.content, after: file.content, profile, componentTemplates: templates, extraVocabulary: vocabulary, blockEdit: true });
+    }
     if (record) {
       await Promise.resolve(record(site.id, {
         kind: 'integrity', actionType: draft?.action_type, draftId: draft?.id ?? null, path: file.path, mode,

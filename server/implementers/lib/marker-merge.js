@@ -1550,7 +1550,9 @@ function withoutRepeatedHeading(html, heading, pageHtml) {
   if (!heading || !pageHtml) return html;
   const re = new RegExp(`(<h[1-6][^>]*>)\\s*${heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*(?=</h)`, 'i');
   // Our own earlier block is not the page's: it is what this one replaces.
-  return re.test(pageHtml.replace(/<!-- SEOAI:INTERNALLINKS:START -->[\s\S]*?<!-- SEOAI:INTERNALLINKS:END -->/g, '')) ? html.replace(re, '$1Related guides') : html;
+  const own = pageHtml.replace(/<!-- SEOAI:INTERNALLINKS:START -->[\s\S]*?<!-- SEOAI:INTERNALLINKS:END -->/g, '');
+  // Under ANY usual related heading of the page's own, not only the same words: the site's build allows one such section.
+  return re.test(own) || /<h[23][^>]*>\s*(?:related (?:insights|reading|resources|articles)|more from the blog|more insights|keep reading)\s*</i.test(own) ? html.replace(re, '$1Related guides') : html;
 }
 
 export function buildMergeValues(actionType, content, mode = 'visible', componentTemplates = {}, designProfile = null, options = {}) {

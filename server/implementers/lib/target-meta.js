@@ -29,6 +29,7 @@ export function parseTargetMeta(html, pageUrl) {
   title = title.replace(/\s+[|–—-]\s+[^|–—-]{1,40}$/, '').trim() || title; // drop a trailing " | Site name"
   const description = meta('meta[property="og:description"]') || meta('meta[name="description"]');
   let image = articleImage($) || meta('meta[property="og:image"]');
+  image = image.replaceAll('&amp;', '&'); // some JSON-LD carries HTML entities, which the card would escape a second time
   if (image) { try { image = new URL(image, pageUrl).href; } catch { image = ''; } }
   return { title: title || null, description: description || null, image: image || null };
 }

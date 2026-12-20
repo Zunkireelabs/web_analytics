@@ -2186,10 +2186,10 @@ describe('shipDraftForRecommendation — the worker repairs a draft the final de
     assert.equal(calls.abandoned.length, 1, 'the refused draft is abandoned so the rewrite is a fresh draft');
   });
 
-  test('refused again after the rewrite: no second rewrite, the refusal goes back as before', async () => {
+  test('refused every time: three rewrites, then the refusal goes back', async () => {
     applyFailureMessageOn = () => REFUSAL;
     await assert.rejects(shipDraftForRecommendation(1, { generatorId: 'faq', params: {}, findingId: 'f1', source: 'auto-remediation' }), (e) => e.reason === 'page-design-integrity-failed');
-    assert.equal(generatedParams.length, 2);
+    assert.equal(generatedParams.length, 4);
   });
 
   test('a generator that builds markup from captured components (internal-links) is not rewritten', async () => {
@@ -2208,6 +2208,18 @@ describe('autoRemediateSafeRecommendations — high priority is all done today',
     assert.deepEqual(calls.generated.slice(0, 3).sort(), ['f1', 'f2', 'f3'], 'the three high items go first');
     assert.ok(calls.generated.length >= 3, 'all high items are done although the budget is 2');
     assert.ok(result.shipped >= 3);
+  });
+});
+
+describe('autoRemediateSafeRecommendations — the budget counts fixes that got through', () => {
+  beforeEach(reset);
+  test('a refused item gives its slot to the next one', async () => {
+    site = { ...site, auto_remediation_daily_limit: 2 };
+    recommendations = [1, 2, 3, 4].map((i) => ({ ...rec(i), priority: 'low' }));
+    let calls_ = 0;
+    applyFailureMessageOn = () => (++calls_ === 1 ? 'This edit would extend this page\'s design instead of preserving it.' : null);
+    const result = await autoRemediateSafeRecommendations(1);
+    assert.equal(result.shipped, 2);
   });
 });
 
