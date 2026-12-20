@@ -2136,13 +2136,15 @@ describe('autoRemediateSafeRecommendations — worker-led fixing', () => {
     assert.equal(result.shipped, 2, 'the retry ships with the rest');
   });
 
-  test('protected pages stay held, whatever the worker could do', async () => {
+  test('a change to a page that earns clicks is drafted for approval, never shipped unattended', async () => {
     protectedSet = { pages: new Set(['/p1']), unknown: false };
     // canonical, not meta-title: a protected page's title may be let through by the weekly title trial (protected-title-trials.js), which is not what this test is about
     recommendations = [rec(1, { type: 'canonical' }), rec(2, { riskTier: 'manual', type: 'canonical', page: '/p1' }), rec(3)];
     recommendations[1].params.page = '/p1';
-    await autoRemediateSafeRecommendations(1);
-    assert.deepEqual(calls.generated, ['f3'], 'a change to a page that earns clicks is never taken, safe tier or not');
+    const result = await autoRemediateSafeRecommendations(1);
+    assert.ok(calls.generated.includes('f2'), 'the protected page gets a draft too');
+    assert.equal(result.selection.draftedForReview, 2, 'both changes to the ranking page wait for a person');
+    assert.ok(!calls.approved.includes('d-f2'), 'never approved unattended');
   });
 
   test('with the worker off nothing changes: blocked, manual and capped items stay out', async () => {

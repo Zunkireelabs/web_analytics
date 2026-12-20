@@ -230,3 +230,22 @@ test('raw HTML in a draft cannot put live code into the preview', () => {
   assert.match(body, /Text/);
   assert.match(body, /end\./);
 });
+
+test("the short answer is drawn in the site's own box, with the draft's words and not the reference article's", () => {
+  const quickHtml = '<section aria-label="Quick answer" class="box"><p class="t">Quick Answer</p><p class="a">Another post\'s answer</p></section>';
+  const html = renderBodyHtml({ quickAnswer: 'The draft <answer>' }, { quickHtml, classFor: { p: { cls: 'body', style: '' } } });
+  assert.match(html, /class="box"[^>]*data-block-id="quick"|data-block-id="quick"[^>]*class="box"/);
+  assert.match(html, /<p class="a">The draft &lt;answer&gt;<\/p>/);
+  assert.doesNotMatch(html, /Another post/);
+});
+
+test("the At a Glance card and cover carry the draft's own details, never the reference article's", () => {
+  const item = (l, v) => `<div class="fact-item"><span class="fact-label">${l}</span><span class="fact-value">${v}</span></div>`;
+  const shell = { coverHtml: '<img src="/old.webp" alt="old">', factsHtml: `<div class="quick-facts">${item('Topic', 'Old topic')}${item('Published', 'Old date')}${item('Reading Time', '9 min read')}${item('Written By', 'Admizz Education')}</div>` };
+  const html = renderBodyHtml({ sections: [{ heading: 'H', body: 'word' }], featuredImage: { url: 'https://x.test/new.webp', alt: 'new' } }, shell, { now: Date.UTC(2026, 11, 20) });
+  assert.match(html, /new\.webp/);
+  assert.match(html, /December 20, 2026/);
+  assert.match(html, /2 min read/);
+  assert.doesNotMatch(html, /old|Old|9 min/);
+  assert.doesNotMatch(renderBodyHtml({ sections: [] }, { factsHtml: `<div class="quick-facts">${item('Visa fee', '£490')}</div>` }), /490/);
+});

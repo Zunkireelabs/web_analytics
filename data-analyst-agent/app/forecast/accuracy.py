@@ -56,18 +56,25 @@ async def _evaluate_client(session: AsyncSession, client_id: int) -> None:
         )
     ).all()
 
-    for point, run in rows:
-        if point.id in already_evaluated or point.point_estimate is None:
-            continue
-
-        actual = await session.scalar(
-            select(MetricObservation.value).where(
-                MetricObservation.client_id == client_id, MetricObservation.metric_key == run.metric_key,
-                MetricObservation.dimension_type == run.dimension_type,
-                MetricObservation.dimension_value == run.dimension_value,
-                MetricObservation.period_start == point.target_period,
+    due = [(point, run) for point, run in rows if point.id not in already_evaluated and point.point_estimate is not None]
+    if not due:
+        return
+    # Every actual in one query: one query per forecast point took 30 minutes a night.
+    actuals = {
+        (key, dim_type, dim_value, day): value
+        for key, dim_type, dim_value, day, value in (await session.execute(
+            select(MetricObservation.metric_key, MetricObservation.dimension_type, MetricObservation.dimension_value,
+                   MetricObservation.period_start, MetricObservation.value)
+            .where(
+                MetricObservation.client_id == client_id,
+                MetricObservation.metric_key.in_({run.metric_key for _, run in due}),
+                MetricObservation.period_start.in_({point.target_period for point, _ in due}),
             )
-        )
+        )).all()
+    }
+
+    for point, run in due:
+        actual = actuals.get((run.metric_key, run.dimension_type, run.dimension_value, point.target_period))
         if actual is None:
             continue  # the real value for this date hasn't landed yet — retry a later night
 

@@ -12,7 +12,7 @@
 //   unresolved       nothing could be verified. The agent STOPS and asks for an investigation; it never writes on a guess.
 //
 // Pure: the tree (list of repo-relative file paths) and a file reader are passed in, so it runs the same against GitHub, a local clone or a test.
-import { resolveFile, isSharedTemplateFile } from './url-file-map.js';
+import { resolveFile, isSharedTemplateFile, resolveAdapter } from './url-file-map.js';
 import { findCandidateFile, findCandidateFileByDirectoryIndex, normalizedPath } from './discover-file-mapping.js';
 
 export const SOURCE_KIND = Object.freeze({ OWN_FILE: 'own-file', DATA_RECORD: 'data-record', SHARED_TEMPLATE: 'shared-template', UNRESOLVED: 'unresolved' });
@@ -90,7 +90,12 @@ const GENERATOR_STORE_ROLE = { faq: 'faq', 'meta-title': 'meta-title', 'qa-conte
  * @param {{ site: object, pageUrl: string, files: string[], readFile: (path:string)=>Promise<string|null> }} args
  * @returns {Promise<{ kind: string, file?: string, stores?: object[], mapped: string|null, correction?: {from:string|null,to:string,why:string}, reason?: string, candidates?: string[] }>}
  */
-export async function resolvePageSource({ site, pageUrl, files, readFile }) {
+export async function resolvePageSource(args) {
+  const { site, pageUrl } = args;
+  return { ...(await locatePageSource(args)), adapterOf: (generatorId) => resolveAdapter(site, pageUrl, generatorId) };
+}
+
+async function locatePageSource({ site, pageUrl, files, readFile }) {
   const fileSet = new Set(files);
   const mapped = resolveFile(site, pageUrl) || null;
   const mappedExists = mapped ? fileSet.has(mapped) : false;
@@ -135,6 +140,10 @@ const WRITABLE_STORE_FORMS = new Set(['array-record', 'keyed-map']);
  * @returns {{ method: 'page-file'|'data-store'|'template-edit'|'investigate', file?: string, store?: object, reason?: string, message?: string }}
  */
 export function chooseEditMethod(source, generatorId) {
+  // A writer configured for this page and fix knows where the text lives (Admizz posts: their own JSON file). A listing file that merely names the page does not.
+  const adapter = source.adapterOf?.(generatorId);
+  if (adapter) return { method: 'adapter', adapter };
+
   if (source.kind === SOURCE_KIND.OWN_FILE) return { method: 'page-file', file: source.file };
 
   if (source.kind === SOURCE_KIND.DATA_RECORD) {

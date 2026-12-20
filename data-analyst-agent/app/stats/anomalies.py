@@ -5,13 +5,13 @@ any other enabled dimension (e.g. channel) discovered from real data. Flags
 only the most recent day against a trailing baseline window — this runs
 nightly, so there is no need to re-flag history every run."""
 import pandas as pd
-from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.db.dimension_lookup import dimension_values_for, iter_enabled_metric_dimensions
-from app.db.models import Anomaly, Client, MetricObservation
+from app.db.models import Anomaly, Client
+from app.db.series import load_series
 from app.db.session import SessionLocal
 from app.analysis.scope import active_clients
 
@@ -28,24 +28,13 @@ async def run_anomaly_detection() -> None:
         for md in metric_dims:
             async with SessionLocal() as session:
                 dim_values = await dimension_values_for(session, client.id, md.metric.metric_key, md.dimension_type)
-            for dim_value in dim_values:
-                async with SessionLocal() as session:
-                    await _detect_for_metric(session, client.id, md.metric.metric_key, md.dimension_type, dim_value)
-                    await session.commit()
+                series = await load_series(session, client.id, md.metric.metric_key, md.dimension_type)
+                for dim_value in dim_values:
+                    await _detect_for_metric(session, client.id, md.metric.metric_key, md.dimension_type, dim_value, series.get(dim_value, []))
+                await session.commit()
 
 
-async def _detect_for_metric(session: AsyncSession, client_id: int, metric_key: str, dimension_type: str, dimension_value: str) -> None:
-    rows = (
-        await session.execute(
-            select(MetricObservation.period_start, MetricObservation.value)
-            .where(
-                MetricObservation.client_id == client_id, MetricObservation.metric_key == metric_key,
-                MetricObservation.dimension_type == dimension_type, MetricObservation.dimension_value == dimension_value,
-            )
-            .order_by(MetricObservation.period_start)
-        )
-    ).all()
-
+async def _detect_for_metric(session: AsyncSession, client_id: int, metric_key: str, dimension_type: str, dimension_value: str, rows: list[tuple]) -> None:
     df = pd.DataFrame(rows, columns=["period_start", "value"]).dropna()
     if len(df) < MIN_BASELINE_PERIODS + 1:
         return

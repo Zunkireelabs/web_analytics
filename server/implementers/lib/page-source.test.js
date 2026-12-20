@@ -105,3 +105,10 @@ describe('works across stacks, not just Next.js', () => {
     assert.equal(storeRoleOf('src/data/post-seo-overrides.ts'), 'meta-title');
   });
 });
+
+test('a configured writer wins over a listing file that merely names the page (Admizz blog posts, 2026-12-20)', async () => {
+  const site = { url_file_map: { pages: { '/a-post': { adapters: { 'expand-content': { id: 'portable-text-post-body' } } } } } };
+  const source = await resolvePageSource({ site, pageUrl: 'https://x.example/a-post', files: ['src/content/blog/index.json'], readFile: async () => '{"posts":[{"slug":"a-post"}]}' });
+  assert.equal(chooseEditMethod(source, 'expand-content').method, 'adapter');
+  assert.equal(chooseEditMethod(source, 'faq').method, 'investigate', 'a fix with no configured writer is still not guessed');
+});

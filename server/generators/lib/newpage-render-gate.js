@@ -28,11 +28,16 @@ const REFERENCE_TYPES = {
   'section-page': ['service', 'landing', 'location', 'other', 'homepage'],
 };
 
-export function pickReferencePage(profile, role, permalink = null, { pageType = null } = {}) {
+export function pickReferencePage(profile, role, permalink = null, opts = {}) {
+  return pickReferencePages(profile, role, permalink, opts)[0] || null;
+}
+
+/** The best reference first, then up to two more pages of the SAME type: one unusual page must not refuse every draft. */
+export function pickReferencePages(profile, role, permalink = null, { pageType = null } = {}) {
   const types = REFERENCE_TYPES[role];
-  if (!types) return null;
+  if (!types) return [];
   const pages = (profile?.pages || []).filter((p) => p?.url && types.includes(p.pageType));
-  if (!pages.length) return null;
+  if (!pages.length) return [];
   const segment = (u) => { try { return new URL(u, 'https://x.invalid').pathname.split('/').filter(Boolean)[0] || ''; } catch { return ''; } };
   const want = permalink ? segment(permalink) : '';
   // Most specific first, so a new Feature page is compared with a real
@@ -45,9 +50,10 @@ export function pickReferencePage(profile, role, permalink = null, { pageType = 
   // Last resort: the first page of the MOST preferred type. REFERENCE_TYPES lists them in order, so a blog post is compared with a blog page before a legal page. Taking the
   // first captured page of either type compared Zennly's blogs with its Terms page (headings 20px/600 there, 15px/400 in the post), 2026-11-26.
   const byPreference = [...pages].sort((a, b) => types.indexOf(a.pageType) - types.indexOf(b.pageType));
-  return (pages.find((p) => want && segment(p.url) === want)
+  const best = pages.find((p) => want && segment(p.url) === want)
     || pages.find((p) => pageType && p.pageType === pageType)
-    || (role === 'inline-article' ? byPreference : pages)[0]).url;
+    || (role === 'inline-article' ? byPreference : pages)[0];
+  return [...new Set([best, ...pages.filter((p) => p.pageType === best.pageType)].map((p) => p.url))].slice(0, 3);
 }
 
 // The draft body as the browser needs it: HTML. The rendered body is front
@@ -74,21 +80,31 @@ export async function checkNewPageRender({
   try { browser = await launchBrowserFn(); } catch (err) { return { ok: false, reason: 'unreachable', error: err.message }; }
 
   try {
-    const context = await browser.newContext({ viewport: { width: viewports[0].width, height: viewports[0].height } });
-    const page = await context.newPage();
-    try {
-      await page.goto(referenceUrl, { waitUntil: 'domcontentloaded', timeout: navTimeoutMs });
-    } catch (err) {
-      return { ok: false, reason: 'unreachable', referenceUrl, error: err.message };
-    }
-
-    // What the site does, at every viewport, with the region marked once.
+    // The draft is injected as static HTML, so the site's scripts never run on it. Measure the reference without them too: a script that
+    // restyles a finished page (collapsible sections) otherwise refuses every new post. A client-rendered page has no body without JS: retry with it.
+    let page;
     const ref = {};
-    for (const vp of viewports) {
+    for (const javaScriptEnabled of [false, true]) {
       // eslint-disable-next-line no-await-in-loop
-      await page.setViewportSize({ width: vp.width, height: vp.height });
+      const context = await browser.newContext({ viewport: { width: viewports[0].width, height: viewports[0].height }, javaScriptEnabled });
       // eslint-disable-next-line no-await-in-loop
-      ref[vp.name] = await page.evaluate(measureBodyInPage, true);
+      page = await context.newPage();
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        // Without scripts, DOMContentLoaded does not wait for stylesheets: measure after 'load'.
+        await page.goto(referenceUrl, { waitUntil: javaScriptEnabled ? 'domcontentloaded' : 'load', timeout: navTimeoutMs });
+      } catch (err) {
+        return { ok: false, reason: 'unreachable', referenceUrl, error: err.message };
+      }
+
+      // What the site does, at every viewport, with the region marked once.
+      for (const vp of viewports) {
+        // eslint-disable-next-line no-await-in-loop
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        // eslint-disable-next-line no-await-in-loop
+        ref[vp.name] = await page.evaluate(measureBodyInPage, true);
+      }
+      if (ref[viewports[0].name]?.found) break;
     }
     if (!ref[viewports[0].name]?.found) return { ok: true, skip: true, reason: 'no-body-region-on-reference' };
 

@@ -3,7 +3,7 @@ import { getDesignProfile } from './design-drift.js';
 import { gateModeFor } from '../../lib/site-policy.js';
 import { assessDesignCompleteness, designGateMode, describeBlocks } from '../../design-agent/lib/design-completeness.js';
 import {
-  pickReferencePage, renderableBody, checkNewPageRender, renderGateVerdict, isRenderGateEnabled,
+  pickReferencePages, renderableBody, checkNewPageRender, renderGateVerdict, isRenderGateEnabled,
 } from '../../generators/lib/newpage-render-gate.js';
 import { recordGateDecision, setDraftRenderGate } from '../../store/design-gate-decisions.js';
 import { classifyPageType } from '../../design-agent/live-analysis/schema.js';
@@ -122,8 +122,15 @@ export async function runDesignGates(site, draft, resolved, deps = {}) {
   // With no permalink (a template-built post has none) the kind of page to compare with is known from what is being made.
   const FALLBACK_REFERENCE_TYPE = { 'blog-outline': 'blog-article', 'cookie-policy': 'legal', 'privacy-policy': 'legal', 'terms-of-service': 'legal' };
   const refPageType = permalink ? classifyPageType(`https://x.invalid${permalink.startsWith('/') ? '' : '/'}${permalink}`, { propertyType: site?.property_type }) : (FALLBACK_REFERENCE_TYPE[actionType] || null);
-  const referenceUrl = pickReferencePage(profile, role.role, permalink, { pageType: refPageType });
-  const result = referenceUrl ? await d.checkRender({ referenceUrl, newPageHtml: body.html }) : null;
+  const [first, ...others] = pickReferencePages(profile, role.role, permalink, { pageType: refPageType });
+  let referenceUrl = first || null;
+  let result = referenceUrl ? await d.checkRender({ referenceUrl, newPageHtml: body.html }) : null;
+  // A draft that matches another real page of the same type is native to the site. Otherwise the first page's deviations stand.
+  for (const url of others) {
+    if (!(result?.ok && result.broken)) break;
+    const next = await d.checkRender({ referenceUrl: url, newPageHtml: body.html });
+    if (next.ok && !next.broken && !next.skip) { result = next; referenceUrl = url; }
+  }
   const verdict = renderGateVerdict(result, { roleConfidence: role.confidence, hasReference: Boolean(referenceUrl) });
 
   const renderGate = { ...verdict, mode, role, referenceUrl, checkedAt: new Date().toISOString() };

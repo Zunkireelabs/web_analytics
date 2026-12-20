@@ -107,7 +107,9 @@ export async function resolveTargetAndBody(site, draft, repoDeps = {}) {
   // A converted-site landing page (MOBILISE) is a full HTML page plus its own head file, hub card, sitemap line and footer link. The stored body is only the page, so it is never reused:
   // labelled 'markdown' it was refused by the render check ("NOT Markdown-safe" .njk, drafts 4735/4736), and even if let through it would ship without its head file.
   const convertedLanding = draft.action_type === 'landing-page' && resolveNewContentTargetConfig(site, 'landing-page').mode === 'clone-sibling';
-  if (draft.rendered_body != null && draft.target_file_path != null && !convertedLanding) {
+  // Sources added to a draft after its body was prepared (not through the editor, so nothing cleared it) would be left off the page: rebuild it (Admizz 5134/5136/5198).
+  const staleBody = draft.action_type === 'blog-outline' && (draft.content?.sources || []).some((x) => /^https:\/\//.test(x?.url || '') && !String(draft.rendered_body).includes(x.url));
+  if (draft.rendered_body != null && draft.target_file_path != null && !convertedLanding && !staleBody) {
     // Every branch below always produces contentFormat: 'markdown' — the
     // one constant this fast path can safely assume without its own column.
     // An HTML-body target (a .njk post, see lib/njk-post.js) is stored with the same fast path but is not Markdown: reporting it as Markdown would apply
@@ -206,6 +208,7 @@ export async function resolveTargetAndBody(site, draft, repoDeps = {}) {
         filePath,
         body: renderBlogOutlineBodyTsx(content, site, { canonicalUrl: permalink }),
         contentFormat: 'jsx',
+        content, // as written on the page (the site's own spelling rules applied): the listing entry must use the same words
       };
     }
 
@@ -644,20 +647,21 @@ export async function apply(site, draft) {
   // only combination with a manifest to update — see
   // computeGeneratedPostsManifestUpdate's own comment.
   if (draft.action_type === 'blog-outline' && resolved.contentFormat === 'jsx') {
-    const contract = checkPostContract(site, draft.content);
+    const written = resolved.content || draft.content;
+    const contract = checkPostContract(site, written);
     if (!contract.ok) return contract;
     const beforeRef = batchInfo.exists ? batchInfo.branchName : baseBranch(site);
-    const title = draft.content?.title || draft.content?.topic || 'Untitled';
+    const title = written?.title || written?.topic || 'Untitled';
     const manifestUpdate = await computeGeneratedPostsManifestUpdate(site, {
       slug: slugifyTitle(title),
       title,
-      excerpt: draft.content?.metaDescription || null,
-      imageUrl: draft.content?.featuredImage?.url || null,
-      imageAlt: draft.content?.featuredImage?.alt || null,
-      categories: Array.isArray(draft.content?.categories) ? draft.content.categories : [],
-      publishedAt: draft.content?.publishedAt || new Date().toISOString(),
+      excerpt: written?.metaDescription || null,
+      imageUrl: written?.featuredImage?.url || null,
+      imageAlt: written?.featuredImage?.alt || null,
+      categories: Array.isArray(written?.categories) ? written.categories : [],
+      publishedAt: written?.publishedAt || new Date().toISOString(),
       href: resolveNewContentUrl(site, 'blog-outline', title),
-    }, getFileContent, beforeRef, { ownFilePath: resolved.filePath, categoriesLookupFailed: !!draft.content?.categoriesLookupFailed });
+    }, getFileContent, beforeRef, { ownFilePath: resolved.filePath, categoriesLookupFailed: !!written?.categoriesLookupFailed });
     if (manifestUpdate) {
       // Fatal to the whole apply — never push the post file without its
       // manifest entry landing in the same commit (see the atomic-workflow
