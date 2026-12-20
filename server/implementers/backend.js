@@ -17,7 +17,7 @@ import { searchRepoLocalForStrings } from './lib/repo-local-search.js';
 import { planRedirect } from './lib/redirect-writer.js';
 import { planSecurityHeaders } from './lib/host-headers-writer.js';
 import { HEADER_BY_KEY } from '../generators/security-headers.js';
-import { buildMergeValues, spliceMarkers, getMarkerContent, ANALYTICS_PROVIDER_FIELDS } from './lib/marker-merge.js';
+import { buildMergeValues, spliceMarkers, getMarkerContent, ANALYTICS_PROVIDER_FIELDS, findMarkerCorruption, findUnbalancedBlockHtml } from './lib/marker-merge.js';
 import { resolveInsertion, buildUnresolvedInsertionFailure } from './lib/insertion-engine.js';
 import { validatePageDesignIntegrity } from './lib/page-design-integrity-gate.js';
 import { pageDesignIntegrityMode } from '../design-agent/lib/live-design-validation.js';
@@ -1821,6 +1821,15 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   if (markdownNative && (draft.action_type === 'expand-content' || draft.action_type === 'refresh-content')) {
     const below = expandedContentBelowClosingSection(ensuredContent, markerMap[MARKER_FIELD_BY_ACTION_TYPE[draft.action_type]]);
     if (below) return { ok: false, reason: 'expanded-content-below-faq', error: below };
+  }
+
+  // Never splice into a page whose markers are already broken (two START, one END, ...): the splice would nest or repeat blocks and break the page's design (Chayce downsizing page, 2026-12-18). Held for a person to repair.
+  const corrupted = findMarkerCorruption(ensuredContent, filePath);
+  if (corrupted.length) return { ok: false, reason: 'target-file-markers-corrupted', error: `${filePath} already has broken SuperRank markers (${corrupted.join(', ')}); not applied so the page is not made worse. Repair the file, then retry.` };
+  // Same for the new block itself: an unbalanced <div>/<section> would break every section after it.
+  for (const [field, value] of Object.entries(built.values || {})) {
+    const unbalanced = typeof value === 'string' ? findUnbalancedBlockHtml(value) : [];
+    if (unbalanced.length) return { ok: false, reason: 'block-html-unbalanced', error: `The ${field} content has unbalanced HTML (${unbalanced.join('; ')}); not applied so the page design is not broken.` };
   }
 
   const spliced = spliceMarkers(ensuredContent, markerMap, built.values);

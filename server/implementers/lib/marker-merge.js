@@ -202,6 +202,17 @@ export function findMarkerCorruption(fileContent, filePath = '') {
   return corrupted;
 }
 
+// A block value (expanded content, FAQ, ...) is spliced into a page between its markers, so an unclosed or extra <div>/<section> breaks every section after it. Returns the tags that do not balance.
+export function findUnbalancedBlockHtml(html) {
+  const bad = [];
+  for (const tag of ['div', 'section']) {
+    const open = (String(html).match(new RegExp(`<${tag}[\\s>]`, 'gi')) || []).length;
+    const close = (String(html).match(new RegExp(`</${tag}\\s*>`, 'gi')) || []).length;
+    if (open !== close) bad.push(`<${tag}> ${open} open / ${close} close`);
+  }
+  return bad;
+}
+
 // Fields using the LINE convention (a single quoted front-matter value) —
 // established by this codebase's only real precedent, meta-title's `title`
 // field (see module comment above). Everything else is a BLOCK marker.

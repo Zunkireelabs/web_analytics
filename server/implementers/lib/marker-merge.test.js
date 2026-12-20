@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { explainAttrGap, hasMarker, classifyMarkerGap, ensureMarkers, spliceMarkers, isHeadScopedField, isNoEofInsertField, buildMergeValues, findMarkerCorruption, findDuplicateFrontMatterKeys, dedupeFrontMatterKeys, renderExpandedHtml, sanitizeCapturedTemplate } from './marker-merge.js';
+import { explainAttrGap, hasMarker, classifyMarkerGap, ensureMarkers, spliceMarkers, isHeadScopedField, isNoEofInsertField, buildMergeValues, findMarkerCorruption, findUnbalancedBlockHtml, findDuplicateFrontMatterKeys, dedupeFrontMatterKeys, renderExpandedHtml, sanitizeCapturedTemplate } from './marker-merge.js';
 
 // Regression coverage for the zunkireelabs-web PR #87 incident: two
 // independent title drafts (one landed on main, one on the batch branch)
@@ -1920,4 +1920,17 @@ test('JSON-LD on the marker path escapes `<`, so a value cannot close the script
     assert.equal(html.match(/<\/script>/g).length, 1, type);
     assert.deepEqual(JSON.parse(html.replace(/^<script[^>]*>|<\/script>$/g, '')), jsonLd);
   }
+});
+
+describe('guards against breaking an expanded-content block', () => {
+  const S = '<!-- SEOAI:EXPANDEDCONTENT:START -->', E = '<!-- SEOAI:EXPANDEDCONTENT:END -->';
+  test('the Chayce shape (two START, one END) is reported as corrupted', () => {
+    assert.deepEqual(findMarkerCorruption(`${S}<div></div>\n${S}<div></div>${E}`), ['EXPANDEDCONTENT']);
+    assert.deepEqual(findMarkerCorruption(`${S}<div></div>${E}`), []);
+  });
+  test('unbalanced div/section in a block is reported, balanced is not', () => {
+    assert.deepEqual(findUnbalancedBlockHtml('<div class="a"><section><h2>x</h2></section></div>'), []);
+    assert.equal(findUnbalancedBlockHtml('<div><section></section>').length, 1);
+    assert.equal(findUnbalancedBlockHtml('<div></div></div><section>').length, 2);
+  });
 });
