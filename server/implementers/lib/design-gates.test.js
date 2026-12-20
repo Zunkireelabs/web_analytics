@@ -96,6 +96,15 @@ describe('runDesignGates — render gate', () => {
     assert.equal(h.stored[0][1].reason, 'render-deviation');
   });
 
+  test('when the captured pages are the odd ones, another real post the draft matches lets it through', async () => {
+    setEnv(on);
+    const h = harness({
+      checkRender: async ({ referenceUrl }) => ({ ok: true, broken: !referenceUrl.endsWith('/normal'), deviations: [{ kind: 'body-size', expected: 20, actual: 18, viewport: 'desktop' }] }),
+      morePosts: async () => ['https://x.com/blog/a', 'https://x.com/blog/normal'],
+    });
+    assert.equal((await runDesignGates(site(goodProfile()), draft, resolved, h.deps)).ok, true);
+  });
+
   test('no comparable reference page is held for a human, not shipped silently', async () => {
     setEnv(on);
     const p = goodProfile(); p.pages = [];

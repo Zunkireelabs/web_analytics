@@ -1490,6 +1490,35 @@ export function buildPageEvidenceComponentTemplate(actionType, evidence) {
   };
 }
 
+// The page's OWN "heading + prose" section, copied as the expand-content row, so added content looks like the section beside it
+// instead of borrowing another page's design. Only a plain section qualifies: one h2 followed by class-less paragraphs, with
+// nothing else but wrappers. Returns null otherwise, and the stored/derived templates apply as before.
+// shortcut: no lists, images or grey/white alternation; extend the allowed tags when a client's sections need them.
+const PLAIN_SECTION_TAGS = /^(section|div|h2|p|span|strong|em|a|br|b|i)$/i;
+export function extractPageSectionTemplate(html) {
+  if (!html) return null;
+  // Decline article pages only (testimonial cards are <article> too): a full-width section does not belong in an article column.
+  if ((html.match(/<article\b[\s\S]*?<\/article>/gi) || []).some((a) => /<h1\b|SEOAI:EXPANDEDCONTENT/i.test(a))) return null;
+  const body = stripLandmarks(html)
+    .replace(/<!-- SEOAI:EXPANDEDCONTENT:START -->[\s\S]*?<!-- SEOAI:EXPANDEDCONTENT:END -->/g, '')
+    .replace(/<!--[\s\S]*?-->/g, '');
+  for (const [section] of body.matchAll(/<section\b[^>]*\bclass="[^"]+"[^>]*>(?:(?!<section\b)[\s\S])*?<\/section>/gi)) {
+    if ([...section.matchAll(/<\/?([a-z][a-z0-9-]*)/gi)].some(([, tag]) => !PLAIN_SECTION_TAGS.test(tag))) continue;
+    if ((section.match(/<h2\b/gi) || []).length !== 1) continue;
+    const prose = /(?:<p>(?:(?!<\/?p\b)[\s\S])*<\/p>\s*)+/i.exec(section);
+    if (!prose || prose.index < section.search(/<\/h2>/i) || prose[0].replace(STRIP_TAGS_RE, '').trim().length < MIN_BODY_TEXT_LENGTH) continue;
+    if (/<p\b/i.test(section.replace(prose[0], ''))) continue; // a second or classed paragraph elsewhere would be copied verbatim
+    const row = section
+      .replace(prose[0], () => '{{BODY}}')
+      .replace(/(<h2\b[^>]*>)[\s\S]*?<\/h2>/i, '$1{{HEADING}}</h2>')
+      .replace(/\s+id="[^"]*"/gi, '')
+      .replace(/<span\b[^>]*>[^<]*<\/span>/gi, ''); // the small label above a heading names that section only
+    if (row.replace(/\{\{[A-Z]+\}\}/g, '').replace(STRIP_TAGS_RE, '').trim()) continue; // buttons or other copy would be repeated
+    return { wrapper: '{{ROWS}}', row };
+  }
+  return null;
+}
+
 // The one entry point every apply-time caller should use instead of reading
 // componentTemplates[key] directly (backend.js previously did exactly that,
 // unconditionally checking the SITE tier against whatever page a draft
@@ -1523,6 +1552,15 @@ export async function resolvePageComponentTemplate(site, actionType, pageUrl, {
   if (!componentKey) return { ok: true, reason: 'no-concept', template: null, tier: null, componentKey: null };
   if (!pageUrl) return { ok: true, reason: 'no-page', template: site?.url_file_map?.siteRoot?.componentTemplates?.[componentKey] || null, tier: PAGE_COMPONENT_TEMPLATE_TIER.SITE, componentKey };
 
+  let pageHtml; // one fetch of the target page, shared by every step below
+  const fetchOnce = async (url) => (url === pageUrl ? (pageHtml ??= await fetchPage(url)) : fetchPage(url));
+
+  // Not persisted: it is read from the live page each time, so it follows a redesign by itself.
+  if (actionType === 'expand-content') {
+    const own = extractPageSectionTemplate(await fetchOnce(pageUrl));
+    if (own) return { ok: true, template: own, tier: PAGE_COMPONENT_TEMPLATE_TIER.PAGE, source: 'page-section', componentKey };
+  }
+
   const fileKey = pageTemplateFileKey(site, pageUrl);
   const slots = pageComponentTemplateSlots(site, componentKey);
   const candidates = [
@@ -1543,7 +1581,7 @@ export async function resolvePageComponentTemplate(site, actionType, pageUrl, {
   for (const candidate of candidates) {
     if (!candidate.template?.wrapper) continue;
     // eslint-disable-next-line no-await-in-loop
-    const freshness = await checkTemplateFreshness({ pageUrl, templateEntry: candidate.template, fetchPage, fetchStylesheet })
+    const freshness = await checkTemplateFreshness({ pageUrl, templateEntry: candidate.template, fetchPage: fetchOnce, fetchStylesheet })
       .catch((err) => ({ ok: false, error: err.message }));
     if (!freshness.ok) {
       // Infra failure reaching the live page at all — fails OPEN exactly like
@@ -1571,7 +1609,7 @@ export async function resolvePageComponentTemplate(site, actionType, pageUrl, {
   // abandoning the draft to human review just because one page's design
   // legitimately differs from (or has drifted from) what was captured
   // elsewhere.
-  const html = fetchedHtml || await fetchPage(pageUrl);
+  const html = fetchedHtml || await fetchOnce(pageUrl);
   if (!html) {
     return {
       ok: false, reason: 'unreachable', componentKey,
@@ -1596,7 +1634,7 @@ export async function resolvePageComponentTemplate(site, actionType, pageUrl, {
     };
   }
 
-  const verified = await verifyTemplateAgainstLiveSite(actionType, derived, { pageUrl, fetchPage, fetchStylesheet, expectsLiveExample: false })
+  const verified = await verifyTemplateAgainstLiveSite(actionType, derived, { pageUrl, fetchPage: fetchOnce, fetchStylesheet, expectsLiveExample: false })
     .catch((err) => ({ ok: false, reason: 'unreachable', error: err.message }));
   if (!verified.ok) {
     return {

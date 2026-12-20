@@ -26,6 +26,7 @@ const {
   designReviewFingerprint, designReviewState, checkDesignIntegrityGate,
   extractPageTypographyEvidence, buildPageEvidenceComponentTemplate,
   resolvePageComponentTemplate, pageTemplateFileKey, PAGE_COMPONENT_TEMPLATE_TIER,
+  extractPageSectionTemplate,
   validatePlaceholders,
 } = await import('./design-drift.js');
 const { DESIGN_PROFILE_VERSION } = await import('../../design-agent/lib/design-profile.js');
@@ -2030,5 +2031,24 @@ describe('lacksDesignBaseline', () => {
     assert.equal(lacksDesignBaseline(site, { ...base, gateMode: 'log' }), false);
     assert.equal(lacksDesignBaseline(site, { ...base, mode: 'schema-only' }), false);
     assert.equal(lacksDesignBaseline(site, { ...base, componentKey: undefined }), false);
+  });
+});
+
+describe('expand-content copies the target page\'s own section', () => {
+  const prose = 'We pack, move and unpack, with one coordinator looking after the whole day for you.';
+  const page = `<header><h2>Menu</h2></header>
+<section class="hero"><h1>Title</h1><img src="a.png"></section>
+<section class="v2-sec" id="x"><div class="v2-wrap"><div><h2 class="v2-h2">Old</h2></div><div><p>${prose}</p>
+<p>${prose}</p></div></div></section>`;
+
+  test('keeps the wrappers and classes, and swaps only the heading and paragraphs', async () => {
+    const result = await resolvePageComponentTemplate({ url_file_map: {} }, 'expand-content', 'https://x.test/a/', { fetchPage: async () => page });
+    assert.equal(result.source, 'page-section');
+    assert.equal(result.template.row, '<section class="v2-sec"><div class="v2-wrap"><div><h2 class="v2-h2">{{HEADING}}</h2></div><div>{{BODY}}</div></div></section>');
+  });
+
+  test('declines a list section and an article page', () => {
+    assert.equal(extractPageSectionTemplate(`<section class="a"><h2>H</h2><ul><li>${prose}</li></ul></section>`), null);
+    assert.equal(extractPageSectionTemplate(`<article><h1>Post</h1></article>${page}`), null);
   });
 });

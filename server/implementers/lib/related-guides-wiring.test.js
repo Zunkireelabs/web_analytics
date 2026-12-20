@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { buildMergeValues } from './marker-merge.js';
 import { extractRelatedGuidesCard, standardRelatedGuides } from './related-guides-card.js';
 import { parseTargetMeta, enrichSuggestionsWithMeta } from './target-meta.js';
+import { liveRelatedGuidesTemplate } from './related-guides-derive.js';
+import { targetFits } from '../../generators/internal-links.js';
 
 const grid = `<section class="py-14"><div><h2>Related Articles</h2><div class="grid">
 ${[1, 2, 3].map((n) => `<a class="group card" href="/p${n}"><img src="/i${n}.webp"><h3>Title ${n}</h3><p>Excerpt ${n}.</p></a>`).join('')}</div></div></section>`;
@@ -79,4 +81,67 @@ describe('target page lookup', () => {
     assert.equal(out[0].meta.title, 'Visa costs in 2027'); assert.equal(out[1].meta, undefined); assert.equal(out[2].meta, undefined);
     assert.equal(out[0].targetUrl, '/ok', 'the link target itself is never rewritten');
   });
+});
+
+describe('publishing: internal links are cards or nothing', () => {
+  const strictList = { internalLinks: { wrapper: '<ul>\n{{ROWS}}\n</ul>', row: '<li><a href="{{URL}}">{{ANCHOR_TEXT}}</a></li>' } };
+  test('cardsOnly: a captured list template is never used', () => {
+    const r = buildMergeValues('internal-links', { suggestions }, 'visible', strictList, null, { cardsOnly: true });
+    assert.equal(r.ok, false); assert.equal(r.reason, 'no-card-design');
+  });
+  test('one card per target, however many anchors', () => {
+    const r = buildMergeValues('internal-links', { suggestions: [suggestions[0], { ...suggestions[0], anchorText: 'UK visa costs' }] }, 'visible', { relatedGuidesCard: own }, null, { cardsOnly: true });
+    assert.equal(r.values.links.match(/href=/g).length, 1);
+  });
+  test('a date line is never filled with the description', () => {
+    const dated = extractRelatedGuidesCard(grid.replace(/<p>Excerpt (\d)\.<\/p>/g, '<p>12 Dec 2026</p>'));
+    assert.equal(dated.ok, true); assert.equal(dated.hasDescription, false);
+  });
+  test('before the daily step has saved a card, it is read live; a held or multi-area site is left alone', async () => {
+    const seen = [];
+    const derive = async (_site, { urlFilter }) => { seen.push(urlFilter); return { kind: 'card', relatedGuidesCard: own }; };
+    const at = (id, url_file_map, page) => liveRelatedGuidesTemplate({ id, website_domain: 'a.test', url_file_map }, page, { derive });
+    assert.deepEqual(await at(901), { relatedGuidesCard: own });
+    assert.equal(await at(902, { siteRoot: { sectionOrder: 'off' } }), null);
+    const areas = { areas: [{ name: 'x', include: ['/x/'] }] };
+    assert.deepEqual(await at(903, areas, 'https://a.test/x/p'), { relatedGuidesCard: own });
+    assert.equal(seen.at(-1)('https://a.test/y/p'), false, 'only the area\'s own pages are read');
+    assert.equal(await at(903, areas, 'https://a.test/y/p'), null);
+  });
+  test('pictures on every page, blog or not', () => {
+    const html = (page) => buildMergeValues('internal-links', { suggestions }, 'visible', { relatedGuidesCard: own }, null, { page }).values.links;
+    for (const page of ['https://z.test/blog/a-post/', 'https://z.test/about/']) assert.match(html(page), /<img/);
+  });
+  test('a heading the page already shows is not repeated', () => {
+    const html = (pageHtml) => buildMergeValues('internal-links', { suggestions }, 'visible', { relatedGuidesCard: own }, null, { pageHtml }).values.links;
+    assert.match(html('<h2>Related Articles</h2>'), />Related guides</);
+    assert.match(html('<h1>Page</h1>'), />Related Articles</);
+  });
+  test('link targets: same language, no listing pages', () => {
+    assert.equal(targetFits('https://z.test/about/', 'https://z.test/blog/a-post/'), true);
+    for (const bad of ['https://z.test/blog/articles/', 'https://z.test/blog/', 'https://z.test/de/blog/a-post/']) assert.equal(targetFits('https://z.test/about/', bad), false, bad);
+    assert.equal(targetFits('https://z.test/de/about/', 'https://z.test/de/blog/a-post/'), true);
+  });
+});
+
+describe('a site with no related block: another card grid of its own is copied', () => {
+  const services = (inner) => `<section class="svc"><div class="wrap"><h2>Our services</h2><p>What we do.</p><div class="grid">${[1, 2, 3].map((n) => `<a class="svc-card" href="/s${n}">${inner}<h3>Service ${n}</h3><p>About ${n}.</p></a>`).join('')}</div><a href="/all">All services</a></div></section>`;
+  test('the grid is copied under "Related guides", without that section\'s own intro or button', () => {
+    const c = extractRelatedGuidesCard(services(''), { anyGrid: true });
+    assert.equal(c.ok, true); assert.match(c.card, /class="svc-card"/);
+    assert.match(c.section, />Related guides</); assert.doesNotMatch(c.section, /What we do|All services|Our services/); assert.match(c.section, /class="grid">\{\{CARDS\}\}/);
+  });
+  test('picture cards are not copied', () => {
+    assert.equal(extractRelatedGuidesCard(services('<img src="/a.jpg">'), { anyGrid: true }).ok, false);
+  });
+});
+
+test('a hyphenated word in a title is not mistaken for the site-name separator', () => {
+  assert.equal(parseTargetMeta('<title>A Step-by-Step Guide</title>', 'https://a.com/x').title, 'A Step-by-Step Guide');
+  assert.equal(parseTargetMeta('<title>A Step-by-Step Guide - Acme</title>', 'https://a.com/x').title, 'A Step-by-Step Guide');
+});
+
+test('a card uses the article\'s own cover over the site-wide sharing picture', () => {
+  const page = `<meta property="og:image" content="/og.png"><script type="application/ld+json">{"@type":"BlogPosting","image":"/cover.jpg"}</script>`;
+  assert.equal(parseTargetMeta(page, 'https://a.com/blog/x').image, 'https://a.com/cover.jpg');
 });

@@ -17,6 +17,7 @@ import { validateReferencedAssets } from './referenced-asset-gate.js';
 import { validateSectionPreservation } from './section-preservation-gate.js';
 import { actionScopeFor } from './action-scope.js';
 import { findMarkerCorruption, findDuplicateFrontMatterKeys } from './marker-merge.js';
+import { validateNoOpenPrCollision } from './open-pr-collision-gate.js';
 
 // Every draft branch forks from — and every "current content" read (diff
 // preview, live-view, existence check) diffs against — the site's own
@@ -453,6 +454,10 @@ export async function pushDraftBranch(site, draft, files, target) {
       if (!overwriteGate.ok) return overwriteGate;
     }
   } catch (err) { console.error(`[github-ops] overwrite guard unavailable for draft ${draft?.id}: ${err.message}`); }
+
+  // A body-block draft waits while another open PR already changes its page (two blocks in one marker region break the page when both merge).
+  const collisionGate = await validateNoOpenPrCollision(site, draft, files, { base: baseBranch(site), ownBranch: target?.branchName || null });
+  if (!collisionGate.ok) return collisionGate;
 
   const renderGate = await validateRenderingBatch(site, files);
   if (!renderGate.ok) return renderGate;

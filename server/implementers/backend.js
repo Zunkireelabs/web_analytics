@@ -1,4 +1,5 @@
 import { enrichSuggestionsWithMeta } from './lib/target-meta.js';
+import { liveRelatedGuidesTemplate } from './lib/related-guides-derive.js';
 import { standardPlacementFor } from './lib/section-order.js';
 import { resolveFile, resolveActionFile, resolveLineKeys, resolveSiteRootFile, resolveMarkers, resolveLinkDataSources, isPageMapped, MARKER_FIELD_BY_ACTION_TYPE } from './lib/url-file-map.js';
 import { isTemplatedSitemap } from './lib/sitemap-guard.js';
@@ -17,7 +18,7 @@ import { searchRepoLocalForStrings } from './lib/repo-local-search.js';
 import { planRedirect } from './lib/redirect-writer.js';
 import { planSecurityHeaders } from './lib/host-headers-writer.js';
 import { HEADER_BY_KEY } from '../generators/security-headers.js';
-import { buildMergeValues, spliceMarkers, getMarkerContent, ANALYTICS_PROVIDER_FIELDS } from './lib/marker-merge.js';
+import { buildMergeValues, spliceMarkers, getMarkerContent, ANALYTICS_PROVIDER_FIELDS, findMarkerCorruption, findUnbalancedBlockHtml } from './lib/marker-merge.js';
 import { resolveInsertion, buildUnresolvedInsertionFailure } from './lib/insertion-engine.js';
 import { validatePageDesignIntegrity } from './lib/page-design-integrity-gate.js';
 import { pageDesignIntegrityMode } from '../design-agent/lib/live-design-validation.js';
@@ -1480,7 +1481,7 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   // The FAQ block this collection's OWN posts carry as HTML (a site with a card FAQ at the end of every post): when no sibling writes its FAQ in Markdown, this is the site's real form, and
   // it is used instead of the one site-wide template (captured from a page, so centred where the blog is left-aligned: Zunkiree, 2026-11-26).
   let siblingFaqTemplate = null;
-  if (mode === 'visible' && isMarkdownFile(filePath) && MARKDOWN_NATIVE_TYPES.has(draft.action_type)) {
+  if (mode === 'visible' && isMarkdownFile(filePath) && MARKDOWN_NATIVE_TYPES.has(draft.action_type) && draft.action_type !== 'internal-links') {
     const siblings = await loadSiblingMarkdown(site, filePath, { getRepoTree, getFileContent, ref: branch }).catch(() => null);
     if (!siblings) {
       return { ok: false, reason: 'markdown-conventions-unavailable', error: 'Could not read the other pages in this collection to learn how the site writes this section; retrying later rather than guessing.' };
@@ -1637,6 +1638,11 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   // A related-guides CARD (the site's own, or the platform standard built from its measured look) needs each target page's real title, description and
   // image. Looked up only when the site has such a card, so every other site keeps exactly the plain list and makes no extra requests.
   let contentForBuild = draft.content;
+  // Internal links are cards on every client: one with nothing saved yet gets its card read from its live pages now.
+  if (draft.action_type === 'internal-links' && !markdownNative && !componentTemplatesForMerge?.relatedGuidesCard && !componentTemplatesForMerge?.relatedGuidesStandard) {
+    const live = await liveRelatedGuidesTemplate(site, page);
+    if (live) componentTemplatesForMerge = { ...componentTemplatesForMerge, ...live };
+  }
   if (draft.action_type === 'internal-links' && (componentTemplatesForMerge?.relatedGuidesCard || componentTemplatesForMerge?.relatedGuidesStandard) && Array.isArray(draft.content?.suggestions)) {
     contentForBuild = { ...draft.content, suggestions: await enrichSuggestionsWithMeta(site, draft.content.suggestions) };
   }
@@ -1648,7 +1654,8 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   // The template's verified FAQ exemplar (only when verified, fresh, and the site's design fingerprint is unchanged); null otherwise, which keeps today's behaviour.
   let storedComponents = null; let designTokens = null;
   const KINDS_FOR = { faq: ['faq'], 'internal-links': ['cards', 'related-links'], 'expand-content': ['content-section', 'table'], 'refresh-content': ['content-section', 'table'], table: ['table'], cta: ['cta'] };
-  if (KINDS_FOR[draft.action_type] && !markdownNative && page) {
+  // A FAQ learned from the sibling posts IS this page's design: a component saved from another kind of page must not replace it.
+  if (KINDS_FOR[draft.action_type] && !markdownNative && !siblingFaqTemplate && page) {
     try {
       // With the page's own type, as design protection asks it (protect.js): without it every page the survey did not capture (all of Admizz's posts) had no template.
       const key = templateKeyFor(site.url_file_map?.siteRoot?.designProfile, page, { pageType: classifyPageType(page, { propertyType: site?.property_type }) })?.key;
@@ -1660,7 +1667,7 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
     } catch { storedComponents = null; designTokens = null; }
   }
   const built = markdownNative ? { ok: true, values: { [MARKER_FIELD_BY_ACTION_TYPE[draft.action_type]]: markdownNative.rendered.value } } : buildMergeValues(draft.action_type, contentForBuild, mode, componentTemplatesForMerge, site.url_file_map?.siteRoot?.designProfile, {
-    suppressSchema, page, fileContent: file.content, pageHtml, storedComponents, designTokens, siteId: site.id,
+    suppressSchema, page, fileContent: file.content, pageHtml, storedComponents, designTokens, siteId: site.id, cardsOnly: true,
     // A link target must resolve in this site's url_file_map; a site with no
     // page map at all is not judged on it (nothing to resolve against).
     resolveLinkTarget: hasLinkMap ? (url) => isPageMapped(site, url, 'internal-links') : null,
@@ -1821,6 +1828,15 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   if (markdownNative && (draft.action_type === 'expand-content' || draft.action_type === 'refresh-content')) {
     const below = expandedContentBelowClosingSection(ensuredContent, markerMap[MARKER_FIELD_BY_ACTION_TYPE[draft.action_type]]);
     if (below) return { ok: false, reason: 'expanded-content-below-faq', error: below };
+  }
+
+  // Never splice into a page whose markers are already broken (two START, one END, ...): the splice would nest or repeat blocks and break the page's design (Chayce downsizing page, 2026-12-18). Held for a person to repair.
+  const corrupted = findMarkerCorruption(ensuredContent, filePath);
+  if (corrupted.length) return { ok: false, reason: 'target-file-markers-corrupted', error: `${filePath} already has broken SuperRank markers (${corrupted.join(', ')}); not applied so the page is not made worse. Repair the file, then retry.` };
+  // Same for the new block itself: an unbalanced <div>/<section> would break every section after it.
+  for (const [field, value] of Object.entries(built.values || {})) {
+    const unbalanced = typeof value === 'string' ? findUnbalancedBlockHtml(value) : [];
+    if (unbalanced.length) return { ok: false, reason: 'block-html-unbalanced', error: `The ${field} content has unbalanced HTML (${unbalanced.join('; ')}); not applied so the page design is not broken.` };
   }
 
   const spliced = spliceMarkers(ensuredContent, markerMap, built.values);

@@ -117,54 +117,34 @@ jobs:
             WORKER_CUTOFF_TIME=18:00
 
             # ── Analyst findings reach the fix queue the same night ───────
-            # The Data Analyst's nightly analysis starts at 22:00 UTC (data-analyst-agent below) and may take hours. The fusion + sync ran once, at 00:00 UTC, so a pass that finished
-            # later waited a whole day. A second pass at 03:00 UTC (08:45 Kathmandu, before the worker's 10:30 start) picks it up. Both steps are idempotent: a finding already turned
-            # into a recommendation is reused, never duplicated.
             ANALYST_SYNC_CRON_SCHEDULE=0 0,3 * * *
 
             # ── Blog day (owner's rule, 2026-11-24) ───────────────────────
-            # Every 3rd day, starting 2026-11-25, is a blog day for every project: it ships a batch of up to 5 blogs per project (highest priority
-            # first; owner, 2026-12-07: 5, every 3rd day) with the high-priority fixes; the other days ship no blogs. Approved blog picks follow the same days (agents/lib/pick-runner.js).
             BLOG_DAY_EVERY_N_DAYS=3
             BLOG_DAY_START=2026-11-25
             BLOG_DAY_MAX_BLOGS=5
 
             # ── Visual gate (owner, 2026-12-07) ───────────────────────────
-            # Before a batch PR opens, the batch is built and compared with the base build (pages the batch did not target must not change; titles, h1 and JSON-LD must survive;
-            # no broken image or link; no horizontal overflow at desktop, tablet or mobile). 'log' records the verdict and blocks nothing; switch to 'enforce' once it has run
-            # clean on the real client repos. A site with no build recipe, or a server without a browser, is reported as "could not check", never as a pass.
             VISUAL_GATE_MODE=log
 
             # ── Prompt days (owner, 2026-12-07) ───────────────────────────
-            # The AI-visibility prompt blogs ship in their own batch every 3rd day, starting 2026-12-08 (never on a blog day: the blog days are 25 Nov + 3k, so the two
-            # rhythms stay one day apart). Each prompt day ships up to PROMPT_DAY_MAX prompt blogs per project, a fresh set each time; MOBILISE keeps approval.
             PROMPT_DAY_EVERY_N_DAYS=3
             PROMPT_DAY_START=2026-12-08
             # Owner, 2026-12-08: was 5; 20 is the code's maximum, to clear the prompt-blog backlog.
             PROMPT_DAY_MAX=20
 
             # ── Blog featured images (Pexels search) ──────────────────────
-            # Production never carried these (only deploy-staging.yml did), so every blog the generator wrote here had no featuredImage,
-            # featuredImageAlt or featuredImageCredit, unlike the site's older posts (Chayce, 2026-11-26). Same double gate as staging:
-            # the key alone does not turn image fetching on. PEXELS_API_KEY is an existing GitHub secret.
             PEXELS_API_KEY=${{ secrets.PEXELS_API_KEY }}
             BLOG_IMAGES_ENABLED=true
 
             # ── Continuous topic research (owner's decision, 2026-11-26) ──
-            # Each project keeps a ready pool of evidence-checked blog topics, found by the agents with no manual topic approval, so a non-blog day still finds the next
-            # blog day's topics. It was on its default, log, which records decisions and proposes nothing (one decision in total). on: accepted topics become blog recommendations.
             TOPIC_RESEARCH=on
 
             # ── Autonomous delivery (SRANK-48; docs/autonomous-delivery-deployment-plan.md) ──
-            # Consolidation opens the PR for work that was validated but never got one (or saves it with the exact error); alerts write to the
-            # database and email. Neither blocks normal output. The other new switches (design protection, blog gates, overwrite guard, topic
-            # research) are left unset on purpose: they default to log-only until a day of real data shows they will not zero a client's output.
             DELIVERY_CONSOLIDATION_MODE=on
             DELIVERY_ALERTS_MODE=on
 
             # ── DataForSEO (keywords, backlinks, real AI answers) ───────────
-            # Was only in deploy-staging.yml, and this block rewrites .env on every deploy, so production had no DataForSEO
-            # at all. Every call goes through the per-project monthly budget (providers/dataforseo/client.js, migration 231).
             DATAFORSEO_LOGIN=${{ secrets.DATAFORSEO_LOGIN }}
             DATAFORSEO_PASSWORD=${{ secrets.DATAFORSEO_PASSWORD }}
             # Real ChatGPT / Gemini / Google AI Overview answers with their cited sources (agents/lib/model-providers/
@@ -173,11 +153,6 @@ jobs:
             AI_CITATION_ENGINES=chatgpt,gemini,google_ai_overview
 
             # ── Shipping time (owner decision 2026-11-06) ───────────────────
-            # Fixes are drafted and pull requests opened ONCE a day at 11:00 (server time, TZ above), after the 07:00 detection run.
-            # SHIP_CRON_SCHEDULE moves shipping out of the 07:00 pass; SHIP_HOUR_LOCAL tells the "was today's run missed" checks the
-            # same hour. If a project has not shipped by 12:00, ONE catch-up pass at 12:00 ships it (SHIP_CATCHUP_CRON_SCHEDULE default;
-            # SHIP_CATCHUP_END_HOUR_LOCAL=13 makes 12:00 fall inside the window). No hourly checks. The stage -> main promotion check
-            # runs once a day at 16:00 (STAGE_PROMOTION_CRON_SCHEDULE default).
             SHIP_CRON_SCHEDULE=0 11 * * *
             SHIP_HOUR_LOCAL=11
             SHIP_CATCHUP_END_HOUR_LOCAL=13

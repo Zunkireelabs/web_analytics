@@ -67,7 +67,10 @@ export function matchLinksPresent(content, expected) {
   const wanted = (expected?.links || []).filter((l) => l?.href && l?.anchor);
   if (!wanted.length) return { present: null, evidence: { error: 'no link target and anchor were recorded for this change' } };
   const have = extractLinks(content);
-  const hits = wanted.filter((w) => have.some((h) => normHref(h.href, expected.origin) === normHref(w.href, expected.origin) && h.text.includes(normalizeForMatch(w.anchor))));
+  // A card in our own block is titled with the target page's title, not the suggested anchor: there the target alone is the proof.
+  const cards = extractLinks((String(content ?? '').match(/<!-- SEOAI:INTERNALLINKS:START -->[\s\S]*?<!-- SEOAI:INTERNALLINKS:END -->/g) || []).join('\n'));
+  const to = (h, w) => normHref(h.href, expected.origin) === normHref(w.href, expected.origin);
+  const hits = wanted.filter((w) => have.some((h) => to(h, w) && h.text.includes(normalizeForMatch(w.anchor))) || cards.some((h) => to(h, w)));
   return { present: hits.length > 0, evidence: { suggested: wanted.length, found: hits.length, missing: wanted.filter((w) => !hits.includes(w)).map((w) => ({ href: w.href, anchor: w.anchor })).slice(0, 5) } };
 }
 
