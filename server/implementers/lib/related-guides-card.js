@@ -25,19 +25,29 @@ function cardsIn($, $root) {
   return best;
 }
 
-export function extractRelatedGuidesCard(html) {
+/** A copied section keeps its own wrappers, the heading and the grid; its intro text and buttons were about its own items. */
+function keepHeadingAndGrid($, section, heading, grid) {
+  const keep = new Set([heading, grid]);
+  for (const el of [heading, grid]) for (let n = el; n && n !== section[0]; n = n.parent) keep.add(n);
+  const prune = (el) => $(el).children().each((_, k) => { if (k === heading || k === grid) return; if (keep.has(k)) prune(k); else $(k).remove(); });
+  prune(section[0]);
+  $(heading).text('Related guides');
+}
+
+// anyGrid: the site shows no related block, so one of its OTHER card grids (services, projects) is copied. Not one with pictures: those belong to their own article or item.
+export function extractRelatedGuidesCard(html, { anyGrid = false } = {}) {
   if (!html || typeof html !== 'string') return { ok: false, reason: 'no-html' };
   const $ = cheerio.load(html, { xml: false });
   $('script,style,svg,noscript').remove();
   // Headings in the page's chrome (footer link columns, navigation, header) are not related-guides blocks.
   let failure = null;
-  const headings = $('h2,h3,h4').toArray().filter((h) => KEY.test(text($(h))) && !$(h).closest('footer,nav,header,[role="contentinfo"],[role="navigation"]').length);
+  const headings = $('h2,h3,h4').toArray().filter((h) => (anyGrid || KEY.test(text($(h)))) && !$(h).closest('footer,nav,header,[role="contentinfo"],[role="navigation"]').length);
   for (const h of headings) {
     // The block is the nearest ancestor that holds the heading AND the cards.
     let block = $(h).parent();
     for (let i = 0; i < 5 && block.length; i++) {
       const found = cardsIn($, block);
-      if (found && block.find(found.el).length) {
+      if (found && block.find(found.el).length && !(anyGrid && $(found.el).find('img,picture,video').length)) {
         // Cards in one grid often include a larger "feature" variant first: template the most common look, not the odd one out.
         const sig = (el) => ($(el).attr('class') || '').replace(/\s+/g, ' ').trim() + '|' + ($(el).find('[class]').first().attr('class') || '');
         const tally = new Map(); for (const c of found.cards) tally.set(sig(c), (tally.get(sig(c)) || 0) + 1);
@@ -54,12 +64,12 @@ export function extractRelatedGuidesCard(html) {
         root.find('a').each((_, el) => { if (el.attribs?.href !== undefined) el.attribs.href = '{{URL}}'; });
         const img = root.find('img').first(); if (img.length) { img.attr('src', '{{IMAGE}}'); img.attr('alt', '{{TITLE}}'); }
         const title = root.find('h2,h3,h4,h5,h6').first(); if (title.length) { const tl = title.find('a').first(); (tl.length ? tl : title).text('{{TITLE}}'); } // keep a title that is itself a link
+        const DATEISH = /^(\d{1,2}\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2},?\s+)?\d{4}$|^\d+\s*(min|minute)s?\s*(read)?$/i;
+        root.find('span,small,p,div').each((_, el) => { const t = c(el).children().length ? '' : c(el).text().trim(); if (t && DATEISH.test(t)) c(el).remove(); });
         const para = root.find('p').filter((_, p) => !/pill|tag|badge|category/i.test(c(p).attr('class') || '')).first();
         if (para.length) para.text('{{DESCRIPTION}}');
         root.find('[class*="tag"],[class*="pill"],[class*="badge"],[class*="category"],[class*="date"],[class*="meta"],[class*="author"],time').remove(); // per-article labels are not reusable
         root.find('*').each((_, el) => { const kids = c(el).children().toArray(); if (kids.length && kids.every((k) => k.tagName === 'span' && !c(k).children().length && c(k).text().trim().length <= 32) && !c(el).is('a') && c(el).text().trim().length <= 120 && !/\{\{/.test(c(el).html())) c(el).remove(); });
-        const DATEISH = /^(\d{1,2}\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2},?\s+)?\d{4}$|^\d+\s*(min|minute)s?\s*(read)?$/i;
-        root.find('span,small,p,div').each((_, el) => { const t = c(el).children().length ? '' : c(el).text().trim(); if (t && DATEISH.test(t)) c(el).remove(); });
         const cardTemplate = c.html(root);
         const hasText = /\{\{TITLE\}\}/.test(cardTemplate); if (!hasText) continue;
         // A card with its own illustrated cover, several headings or a lot of leftover text cannot be turned into a reusable template honestly.
@@ -68,8 +78,9 @@ export function extractRelatedGuidesCard(html) {
         // The wrapper: the whole block with the real cards replaced by one {{CARDS}} placeholder.
         const holder = $(found.el); holder.html('{{CARDS}}');
         const sectionEl = block.is('section,aside') ? block : block.closest('section,aside').length ? block.closest('section,aside') : block;
+        if (anyGrid) keepHeadingAndGrid($, sectionEl, h, found.el);
         const section = $.html(sectionEl).replace(/\s+/g, ' ').trim();
-        const heading = text($(h));
+        const heading = anyGrid ? 'Related guides' : text($(h));
         return { ok: true, heading, card: cardTemplate.replace(/\s+/g, ' ').trim(), section: section.replace(/>\s*\{\{CARDS\}\}\s*</, '>{{CARDS}}<'), cardCount: found.cards.length, hasImage: /\{\{IMAGE\}\}/.test(cardTemplate), hasDescription: /\{\{DESCRIPTION\}\}/.test(cardTemplate) };
       }
       block = block.parent();

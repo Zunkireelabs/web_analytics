@@ -6,13 +6,29 @@ import * as cheerio from 'cheerio';
 
 const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
+/** The article's own cover, as its structured data names it: what a site's cards show. og:image is often one site-wide picture. */
+function articleImage($) {
+  for (const el of $('script[type="application/ld+json"]').toArray()) {
+    try {
+      const data = JSON.parse($(el).text());
+      for (const node of [data, ...(data?.['@graph'] || [])].flat()) {
+        if (!/Article|BlogPosting/.test(String(node?.['@type']))) continue;
+        const img = [node.image].flat()[0];
+        const src = typeof img === 'string' ? img : img?.url;
+        if (src) return src;
+      }
+    } catch { /* a broken block names no image */ }
+  }
+  return '';
+}
+
 export function parseTargetMeta(html, pageUrl) {
   const $ = cheerio.load(html || '');
   const meta = (sel) => clean($(sel).attr('content'));
   let title = meta('meta[property="og:title"]') || clean($('title').first().text());
-  title = title.replace(/\s*[|–—-]\s*[^|–—-]{1,40}$/, '').trim() || title; // drop a trailing " | Site name"
+  title = title.replace(/\s+[|–—-]\s+[^|–—-]{1,40}$/, '').trim() || title; // drop a trailing " | Site name"
   const description = meta('meta[property="og:description"]') || meta('meta[name="description"]');
-  let image = meta('meta[property="og:image"]');
+  let image = articleImage($) || meta('meta[property="og:image"]');
   if (image) { try { image = new URL(image, pageUrl).href; } catch { image = ''; } }
   return { title: title || null, description: description || null, image: image || null };
 }

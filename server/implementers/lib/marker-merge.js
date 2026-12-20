@@ -1545,6 +1545,14 @@ export function proseStyleFor(designProfile) {
 // empty marker is refused here instead of being spliced into a client file.
 // `resolveLinkTarget(url)` is optional (backend.js passes the site's
 // url_file_map resolver); without it only the anchor/empty checks run.
+/** A page that already shows a block under the card's heading (a post's own "More from the blog") gets "Related guides" instead of the same heading twice. */
+function withoutRepeatedHeading(html, heading, pageHtml) {
+  if (!heading || !pageHtml) return html;
+  const re = new RegExp(`(<h[1-6][^>]*>)\\s*${heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*(?=</h)`, 'i');
+  // Our own earlier block is not the page's: it is what this one replaces.
+  return re.test(pageHtml.replace(/<!-- SEOAI:INTERNALLINKS:START -->[\s\S]*?<!-- SEOAI:INTERNALLINKS:END -->/g, '')) ? html.replace(re, '$1Related guides') : html;
+}
+
 export function buildMergeValues(actionType, content, mode = 'visible', componentTemplates = {}, designProfile = null, options = {}) {
   const built = buildMergeValuesUnchecked(actionType, content, mode, componentTemplates, designProfile, options);
   if (!built.ok) return built;
@@ -1653,7 +1661,7 @@ export function storedExpandedSections(sections, stored, tokens = null, { standa
 const GROUNDED_MARKER = { 'expand-content': 'EXPANDEDCONTENT', 'refresh-content': 'EXPANDEDCONTENT', faq: 'FAQ', 'qa-content': 'QACONTENT', 'internal-links': 'INTERNALLINKS' };
 const GROUNDED_ACTION_TYPES = new Set(Object.keys(GROUNDED_MARKER));
 
-function buildMergeValuesUnchecked(actionType, content, mode = 'visible', componentTemplates = {}, designProfile = null, { suppressSchema = false, siteId = null, page = null, fileContent = null, pageHtml = null, storedFaq = null, storedComponents = null, designTokens = null } = {}) {
+function buildMergeValuesUnchecked(actionType, content, mode = 'visible', componentTemplates = {}, designProfile = null, { suppressSchema = false, siteId = null, page = null, fileContent = null, pageHtml = null, storedFaq = null, storedComponents = null, designTokens = null, cardsOnly = false } = {}) {
   // Resolved per call rather than precomputed: only the branch that actually
   // renders visible HTML for this action type ever needs one.
   // sanitizeCapturedTemplate runs here, once, for every actionType that
@@ -1782,28 +1790,31 @@ function buildMergeValuesUnchecked(actionType, content, mode = 'visible', compon
     if (!content.suggestions?.length) return { ok: false, error: 'This internal-links draft has no suggestions to apply.' };
     // Cards in the site's own design when it has one saved (componentTemplates.relatedGuidesCard, copied from its own page) or measured tokens for the
     // platform standard card (componentTemplates.relatedGuidesStandard); otherwise exactly the plain list this has always produced.
-    const items = content.suggestions.map((sg) => ({ url: sg.targetUrl, title: sg.meta?.title || sg.anchorText, description: sg.meta?.description || null, image: sg.meta?.image || null }));
+    // One card per target page, however many anchor phrases the draft holds for it.
+    const suggestions = [...new Map(content.suggestions.map((sg) => [sg.targetUrl, sg])).values()];
+    const items = suggestions.map((sg) => ({ url: sg.targetUrl, title: sg.meta?.title || sg.anchorText, description: sg.meta?.description || null, image: sg.meta?.image || null }));
     const ownCard = componentTemplates.relatedGuidesCard?.card && componentTemplates.relatedGuidesCard?.section ? renderRelatedGuides(componentTemplates.relatedGuidesCard, items) : null;
-    if (ownCard?.ok) return { ok: true, values: { links: ownCard.html }, notes: [] };
+    if (ownCard?.ok) return { ok: true, values: { links: withoutRepeatedHeading(ownCard.html, componentTemplates.relatedGuidesCard.heading, pageHtml) }, notes: [] };
     // The template's browser-verified native component (cards, else related links) comes before the platform standard card or the plain list.
-    const nativeLinks = storedRelatedLinks(content.suggestions, storedComponents, content.heading || undefined);
+    const nativeLinks = storedRelatedLinks(suggestions, cardsOnly ? { cards: storedComponents?.cards } : storedComponents, content.heading || undefined);
     if (nativeLinks?.ok) return { ok: true, nativeKind: nativeLinks.kind, componentOrigin: 'native', values: { links: nativeLinks.html }, notes: [`Built from the site's own verified ${nativeLinks.kind} component.`] };
     // the site's own component exists but cannot carry these links: never a generic one in its place
     if (designNativeStrict(process.env, siteId) && nativeLinks) return { ok: false, reason: 'native-component-unfillable', error: `The site's verified component could not carry these links (${nativeLinks.reason}), so nothing was generated.` };
     const standard = componentTemplates.relatedGuidesStandard ? standardRelatedGuides(items, componentTemplates.relatedGuidesStandard) : null;
     if (standard?.ok) return { ok: true, values: { links: standard.html }, notes: ['This site has no related-guides card of its own, so the platform standard card was built from its measured look. Check how it looks before approving; once approved it is the site\'s saved standard.'] };
-    const universal = !componentTemplates.relatedGuidesCard && !componentTemplates.relatedGuidesStandard && !nativeLinks ? standardRelatedLinks(content.suggestions, designTokens, content.heading || undefined) : null;
-    if (universal?.ok) return { ok: true, componentOrigin: 'standard', values: { links: universal.html }, notes: [`This site shows no ${universal.kind === 'cards' ? 'card' : 'related-links'} component of its own, so the standard one was built from its measured typography, colours and spacing. Check how it looks before approving.`] };
+    const universal = !componentTemplates.relatedGuidesCard && !componentTemplates.relatedGuidesStandard && !nativeLinks ? standardRelatedLinks(suggestions, designTokens, content.heading || undefined) : null;
+    if (universal?.ok && !(cardsOnly && universal.kind !== 'cards')) return { ok: true, componentOrigin: 'standard', values: { links: universal.html }, notes: [`This site shows no ${universal.kind === 'cards' ? 'card' : 'related-links'} component of its own, so the standard one was built from its measured typography, colours and spacing. Check how it looks before approving.`] };
     // The site HAS a related-guides card but it could not be built (no usable items, a template missing a slot): a plain list on a card site is a design break, so this draft waits.
     if (componentTemplates.relatedGuidesCard || componentTemplates.relatedGuidesStandard) {
       return { ok: false, error: `This site shows related guides as cards, but the card could not be built for this draft (${ownCard?.reason || standard?.reason || 'unknown'}). A plain list would not match the site, so it was not generated.` };
     }
+    if (cardsOnly) return { ok: false, reason: 'no-card-design', error: 'No card design could be read from this site, so no links were added: a plain list is never used.' };
     // Never the bare list, strict mode or not: it shipped as stray unstyled text on zunkireelabs-web's home page (PR #170, 2026-12-07) and broke Admizz's pages
     // before it. A site with no card of its own, no verified component and no measured tokens gets no internal-links block until one of them exists.
     if (!componentTemplates.internalLinks) return NO_TOKENS('related-guides component');
     // A links template captured from the header, footer, menu or page shell would ship body links dressed as site chrome (SRANK-49): never used.
     if (isNavigationTemplate(componentTemplates.internalLinks)) return { ok: false, reason: 'template-is-navigation', error: 'The stored internal-links template was captured from the site\'s header, footer or page frame, not from a related-content block, so it was not used. Capture the page\'s own related-guides block first.' };
-    return { ok: true, values: { links: renderLinksHtml(content.suggestions, templateFor('internal-links', componentTemplates.internalLinks, DEFAULT_LINKS_TEMPLATE)) } };
+    return { ok: true, values: { links: renderLinksHtml(suggestions, templateFor('internal-links', componentTemplates.internalLinks, DEFAULT_LINKS_TEMPLATE)) } };
   }
 
   // Standalone components: each has its own path and needs no prose section or other component beside it.

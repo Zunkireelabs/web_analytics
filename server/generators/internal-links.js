@@ -59,7 +59,7 @@ export async function generate({ siteId, params }) {
     // Real candidate targets only — excludes the source page itself.
     candidates = [...filterByScope(filterOwnDomainPages(otherPagesRaw, domain), site)
       .map((p) => p.dim_value), ...crossSiteLinkTargets(site)]
-      .filter((url, i, all) => url !== page && all.indexOf(url) === i);
+      .filter((url, i, all) => url !== page && all.indexOf(url) === i && targetFits(page, url));
   }
   // Targets the page ALREADY links to are never candidates: asking for them wastes a model call and ends as a draft that ships nothing ("already links to every suggested target").
   const linkedPaths = alreadyLinkedPaths(fetched.analysis?.internalLinks);
@@ -151,6 +151,13 @@ export async function verifyCurrentState(rec) {
   const out = new Set((fetched.analysis.internalLinks || []).map((l) => (typeof l === 'string' ? l : l?.href || '')).filter((h) => h && !h.startsWith('#') && h.replace(/\/+$/, '').toLowerCase() !== self));
   if (out.size > 0) return { decision: 'already_resolved', reason: 'page-has-outgoing-internal-links', evidence: { page, outgoingInternalLinks: out.size, wasRedirected: !!fetched.analysis.wasRedirected } };
   return { decision: 'still_valid', reason: 'page-still-a-dead-end', evidence: { page } };
+}
+
+/** A related-link target is an article or page in the source page's own language, never a listing (/blog/, /blog/articles/, tag and category pages). */
+export function targetFits(source, url) {
+  const lang = (u) => /^\/([a-z]{2}(-[a-z]{2})?)(\/|$)/.exec(pathKey(u) || '')?.[1] || '';
+  const listing = /\/(blog|blogs|articles|news|guides|insights)(\/articles)?$|\/(category|categories|tag|tags)(\/|$)/;
+  return lang(source) === lang(url) && !listing.test(pathKey(url) || '');
 }
 
 /** A URL reduced to host-less path, no trailing slash, lower case: how two spellings of one link are compared. */

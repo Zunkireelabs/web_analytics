@@ -77,8 +77,31 @@ export async function deriveRelatedGuidesTemplate(site, { urlFilter = null, expl
     const hit = results.find((x) => x.r.ok);
     if (hit) return { kind: 'card', from: hit.url, relatedGuidesCard: { card: hit.r.card, section: hit.r.section, heading: hit.r.heading, source: hit.url, derivedAt: new Date().toISOString() } };
   }
+  // No related block anywhere: copy one of the site's other card grids. Blog pages are left out, their cards are picture cards.
+  for (const url of pages.filter((u) => !/\/(blog|blogs|guides?|articles?|news|insights|posts?)(\/|$)/i.test(u)).slice(0, 12)) {
+    const r = extractRelatedGuidesCard(await get(url), { anyGrid: true });
+    if (r.ok) return { kind: 'card', from: url, relatedGuidesCard: { card: r.card, section: r.section, heading: r.heading, source: url, derivedAt: new Date().toISOString() } };
+  }
   const tokens = await measure(pages[0]);
   return tokens ? { kind: 'standard', from: pages[0], relatedGuidesStandard: { ...tokens, measuredAt: new Date().toISOString() } } : null;
+}
+
+// For a publish that happens before the daily step has saved anything: the same derivation, held in memory only, once an hour per site (a batch is many drafts).
+const liveCache = new Map();
+export async function liveRelatedGuidesTemplate(site, page = null, { derive = deriveRelatedGuidesTemplate, now = Date.now } = {}) {
+  if (!originOf(site) || !usesStandardSectionOrder(site)) return null;
+  // A site with areas has a different design per area: the card is read only from the pages of this page's own area.
+  const areas = listAreas(site);
+  const area = areas.length ? areaOf(site, page) : null;
+  if (areas.length && (!area || area.override?.siteRoot?.sectionOrder === 'off')) return null;
+  const key = `${site.id}:${area?.name || ''}`;
+  const hit = liveCache.get(key);
+  if (hit && now() - hit.at < 3600000) return hit.value;
+  const urlFilter = area ? (u) => areaOf(site, u)?.name === area.name : null;
+  const value = derive(site, { urlFilter }).then((d) => (d ? (d.relatedGuidesCard ? { relatedGuidesCard: d.relatedGuidesCard } : { relatedGuidesStandard: d.relatedGuidesStandard }) : null)).catch(() => null);
+  liveCache.set(key, { at: now(), value });
+  if (!(await value)) liveCache.delete(key);
+  return value;
 }
 
 const hasTemplate = (siteRoot) => Boolean(siteRoot?.componentTemplates?.relatedGuidesCard || siteRoot?.componentTemplates?.relatedGuidesStandard);
