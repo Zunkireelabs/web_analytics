@@ -1654,7 +1654,8 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   // The template's verified FAQ exemplar (only when verified, fresh, and the site's design fingerprint is unchanged); null otherwise, which keeps today's behaviour.
   let storedComponents = null; let designTokens = null;
   const KINDS_FOR = { faq: ['faq'], 'internal-links': ['cards', 'related-links'], 'expand-content': ['content-section', 'table'], 'refresh-content': ['content-section', 'table'], table: ['table'], cta: ['cta'] };
-  if (KINDS_FOR[draft.action_type] && !markdownNative && page) {
+  // A FAQ learned from the sibling posts IS this page's design: a component saved from another kind of page must not replace it.
+  if (KINDS_FOR[draft.action_type] && !markdownNative && !siblingFaqTemplate && page) {
     try {
       // With the page's own type, as design protection asks it (protect.js): without it every page the survey did not capture (all of Admizz's posts) had no template.
       const key = templateKeyFor(site.url_file_map?.siteRoot?.designProfile, page, { pageType: classifyPageType(page, { propertyType: site?.property_type }) })?.key;

@@ -37,6 +37,11 @@ const DEFAULT_DEPS = {
   record: recordGateDecision,
   storeRenderGate: setDraftRenderGate,
   checkRender: checkNewPageRender,
+  // More real posts of this site, for when the captured reference pages are all unusual ones.
+  morePosts: async (site) => {
+    const { candidatePages } = await import('./related-guides-derive.js');
+    return (await candidatePages(site, { urlFilter: (u) => /\/blog\/[^/]+\/?$/.test(u) })).slice(0, 6);
+  },
   deriveContract: null,
   notify: null,
   // The learning half. Lazy defaults so this module stays DB-free to import.
@@ -126,8 +131,11 @@ export async function runDesignGates(site, draft, resolved, deps = {}) {
   let referenceUrl = first || null;
   let result = referenceUrl ? await d.checkRender({ referenceUrl, newPageHtml: body.html }) : null;
   // A draft that matches another real page of the same type is native to the site. Otherwise the first page's deviations stand.
-  for (const url of others) {
-    if (!(result?.ok && result.broken)) break;
+  // The captured pages can all be old, odd ones (Zunkiree, 2026-12-20: every new post was refused against three such pages and matched six others).
+  const stillOff = () => result?.ok && result.broken;
+  const extra = async () => (actionType === 'blog-outline' && stillOff() ? (await d.morePosts(site).catch(() => [])).filter((u) => u !== first && !others.includes(u)) : []);
+  for (const list of [async () => others, extra]) for (const url of await list()) {
+    if (!stillOff()) break;
     const next = await d.checkRender({ referenceUrl: url, newPageHtml: body.html });
     if (next.ok && !next.broken && !next.skip) { result = next; referenceUrl = url; }
   }
