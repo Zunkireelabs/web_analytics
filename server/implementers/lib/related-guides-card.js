@@ -63,6 +63,9 @@ export function extractRelatedGuidesCard(html, { anyGrid = false } = {}) {
         (root.is('a') ? root : root.find('a')).add(root.is('a') ? root : []).each((_, el) => { if (el.attribs?.href !== undefined) el.attribs.href = '{{URL}}'; });
         root.find('a').each((_, el) => { if (el.attribs?.href !== undefined) el.attribs.href = '{{URL}}'; });
         const img = root.find('img').first(); if (img.length) { img.attr('src', '{{IMAGE}}'); img.attr('alt', '{{TITLE}}'); }
+        // A picture drawn as a CSS background (Zennly's cards) is that article's own, like an <img>; a short "-cat" label is its own category ("Hair").
+        root.find('[style*="background-image"]').each((_, el) => { el.attribs.style = el.attribs.style.replace(/url\([^)]*\)/, "url('{{IMAGE}}')"); });
+        root.find('*').filter((_, el) => /(^|[\s_-])cat($|[\s_-])/.test(el.attribs?.class || '')).remove();
         const title = root.find('h2,h3,h4,h5,h6').first(); if (title.length) { const tl = title.find('a').first(); (tl.length ? tl : title).text('{{TITLE}}'); } // keep a title that is itself a link
         const DATEISH = /^(\d{1,2}\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2},?\s+)?\d{4}$|^\d+\s*(min|minute)s?\s*(read)?$/i;
         root.find('span,small,p,div').each((_, el) => { const t = c(el).children().length ? '' : c(el).text().trim(); if (t && DATEISH.test(t)) c(el).remove(); });
@@ -118,6 +121,7 @@ function dropEmptySlots(html) {
     c('*').each((_, el) => {
       const $el = c(el);
       if (MEDIA.has(String(el.tagName).toLowerCase())) return;
+      if (/background-image/.test($el.attr('style') || '')) return; // an empty box that IS the picture
       if ($el.is('[aria-hidden="true"]') || $el.closest('[aria-hidden="true"]').length) return;
       if (!$el.children().length && !$el.text().trim() && $el.parent().length) { $el.remove(); removed++; changed = true; }
     });
