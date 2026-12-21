@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { validatePageDesignIntegrity } from './page-design-integrity-gate.js';
 import {
   getBranchSha, createBranch, commitFilesAtomic, createCommitObject, updateRef, getCommitMessage,
@@ -297,11 +298,16 @@ export async function resumeStagedBatch(site, branchName, { staging = batchStagi
   const saved = await staging.loadStaged(site.id, branchName);
   state.seeded = saved ? saved.entries.length : 0;
   if (!saved) return { resumed: 0 };
-  for (const f of saved.files) state.files.set(f.path, { path: f.path, content: f.content });
+  for (const f of saved.files) state.files.set(f.path, f);
   state.entries.push(...saved.entries);
   recordFileOverlayWrites(site, branchName, saved.files);
   return { resumed: saved.files.length };
 }
+
+// A staged file is a WHOLE file, and it can wait hours for the delivery. `base` is the live version it was made from: if the live file has changed since (a person's fix),
+// writing the staged copy would undo that change (Chayce's downsizing page, 2026-12-20).
+export const fileVersion = (content) => createHash('sha1').update(content ?? '').digest('hex');
+const liveVersion = async (site, path) => fileVersion((await getFileContent(site, path, baseBranch(site)))?.content);
 
 // batch-pr-recovery.js's commitSubjectMatchesDraft attributes a landed draft
 // by grepping "draft #<id>" against the commit's SUBJECT line alone
@@ -381,8 +387,19 @@ export async function endBatchPush(site, branchName, { hold = false, staging = b
       await staging.saveStaged(site.id, branchName, { files: Array.from(state.files.values()), entries: state.entries });
       return { ok: true, pushed: state.entries.length, held: true };
     }
-    const files = Array.from(state.files.values());
-    const plan = await planBatchCommit(site, branchName, state.baseSha, state.entries);
+    const files = [];
+    const stale = new Set(); // entries left out of the commit message, so their drafts are not counted as delivered
+    for (const f of state.files.values()) {
+      if (!f.base || await liveVersion(site, f.path) === f.base) { files.push(f); continue; }
+      console.warn(`[github-ops] ${branchName}: ${f.path} changed on ${baseBranch(site)} after it was staged; the live file is kept and the staged copy dropped`);
+      for (const e of f.entries || []) stale.add(e);
+    }
+    const entries = state.entries.filter((e) => !stale.has(e));
+    if (!files.length) {
+      if (state.seeded != null) await staging.clearStaged(site.id, branchName);
+      return { ok: true, pushed: 0 };
+    }
+    const plan = await planBatchCommit(site, branchName, state.baseSha, entries);
     // treeBaseSha is always the branch's real current tip (state.baseSha),
     // regardless of squashing — the tree must include everything already on
     // the branch plus this run's new files either way. Only the commit's
@@ -391,7 +408,7 @@ export async function endBatchPush(site, branchName, { hold = false, staging = b
     await updateRef(site, branchName, newSha, { force: plan.forced });
     // What was saved for the delivery is now on the branch. A failure to clear leaves the row, and the next delivery pushes the same files again (the commit is squashed).
     if (state.seeded != null) await staging.clearStaged(site.id, branchName).catch((err) => console.error(`[github-ops] staged batch for ${branchName} pushed but not cleared: ${err.message}`));
-    return { ok: true, pushed: state.entries.length };
+    return { ok: true, pushed: entries.length };
   } catch (err) {
     return persistedFailure('github-ops.endBatchPush', err, 'This batch of changes could not be pushed to GitHub right now — our team has been notified.');
   }
@@ -524,8 +541,13 @@ export async function pushDraftBranch(site, draft, files, target) {
       // object, no ref move. endBatchPush builds the single commit for the
       // whole run from everything staged here.
       if (batch.baseSha == null) batch.baseSha = freshBranchSha ?? await getBranchSha(site, branchName);
-      for (const f of files) batch.files.set(f.path, f);
-      batch.entries.push(`apply ${draft.action_type} draft #${draft.id}${marker}`);
+      const entry = `apply ${draft.action_type} draft #${draft.id}${marker}`;
+      for (const f of files) {
+        const earlier = batch.files.get(f.path);
+        const base = earlier?.base ?? f.base ?? await liveVersion(site, f.path).catch(() => undefined);
+        batch.files.set(f.path, { ...f, base, entries: [...(earlier?.entries || []), entry] });
+      }
+      batch.entries.push(entry);
       recordFileOverlayWrites(site, branchName, files);
     } else {
       await commitFilesAtomic(site, branchName, files, message);

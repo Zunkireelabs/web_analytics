@@ -227,3 +227,9 @@ describe('one client at a time: a client\'s quick fixes share a session, then it
     assert.ok(buildClaudeArgs(f).includes('--no-session-persistence'));
   });
 });
+
+test('a refused screenshot Read is retried and names the file', () => {
+  const r = parseClaudeOutputWeb({ stdout: JSON.stringify({ is_error: false, result: 'x', permission_denials: [{ tool_name: 'Read', tool_input: { file_path: '/tmp/a.jpg' } }] }) });
+  assertWeb.equal(r.retryable, true);
+  assertWeb.match(r.error, /refused Read.*a\.jpg/);
+});

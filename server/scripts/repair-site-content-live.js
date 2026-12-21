@@ -53,7 +53,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { getSiteById } from '../store/read.js';
 import { getRepoTree, getFileContent } from '../github/client.js';
-import { baseBranch } from '../implementers/lib/github-ops.js';
+import { baseBranch, fileVersion } from '../implementers/lib/github-ops.js';
 import { enforceVisibleFaqCap } from './enforce-visible-faq-cap.js';
 import { repairSiteMarkerStyling } from './repair-site-marker-styling.js';
 import { repairNewContentFrontmatter } from './repair-newcontent-frontmatter.js';
@@ -135,7 +135,7 @@ export async function repairSiteContentLive(siteId, { dryRun = false } = {}) {
     for (const [relPath, before] of original) {
       let after = await fsReadFile(path.join(tempDir, relPath), 'utf8').catch(() => null);
       if (after != null) after = await upgradeLinkLists(site, after, { templates, usesRelated: relPath.endsWith('.md') && relatedDirs.has(dirOf(relPath)) });
-      if (after != null && after !== before) edits.push({ path: relPath, content: after });
+      if (after != null && after !== before) edits.push({ path: relPath, content: after, base: fileVersion(before) });
     }
 
     report.changedFiles = edits.map((e) => e.path);

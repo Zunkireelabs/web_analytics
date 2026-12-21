@@ -1113,6 +1113,14 @@ export function faqTemplateUsableForQa(faqTemplate) {
 // substitute the same placeholder faq's own row template does. Harmless
 // no-op for a plain DEFAULT_QA_TEMPLATE/static template with no {{INDEX}}
 // token — fillTemplate only replaces tokens that are actually present.
+/** Pure. The sections whose heading the page does not already have in its own text (our earlier added block does not count, so a re-apply keeps its sections). */
+export function newSectionsOnly(fileContent, sections) {
+  const own = String(fileContent || '').replace(/<!--\s*SEOAI:EXPANDEDCONTENT:START\s*-->[\s\S]*?<!--\s*SEOAI:EXPANDEDCONTENT:END\s*-->/g, '');
+  const plain = (t) => String(t || '').replace(/<[^>]+>|[*_`#?:]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const have = new Set([...own.matchAll(/^#{1,3}\s+(.+)$|<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]>/gm)].map((x) => plain(x[1] ?? x[2])));
+  return sections.filter((s) => !have.has(plain(s?.heading)));
+}
+
 export function renderQaHtml(items, template = DEFAULT_QA_TEMPLATE) {
   const rows = items.map((qa, i) => fillTemplate(template.row, {
     INDEX: String(i + 1), QUESTION: escapeHtml(qa.question), ANSWER: escapeHtml(qa.answer),

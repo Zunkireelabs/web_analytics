@@ -4,6 +4,7 @@ import { withDesignCorrections } from './lib/design-corrections.js';
 import { llmFailure } from './lib/llm-error.js';
 import { groundingTextOf } from './lib/claim-grounding-guard.js';
 import { untrustedPageText } from './lib/untrusted-text.js';
+import { visibleFaqItems, refuseSecondFaq } from './faq.js';
 
 export const meta = {
   id: 'qa-content',
@@ -27,11 +28,14 @@ export async function generate({ siteId, params }) {
   const fetched = await analyzePageUrl(page);
   if (!fetched.ok) throw Object.assign(new Error(`Could not fetch page: ${fetched.error}`), { status: 400 });
   requireGroundedContent(fetched.analysis, { generatorId: meta.id });
+  // A page that already shows an FAQ gets structured data for THOSE questions, or nothing (faq.js).
+  const shown = visibleFaqItems(fetched.analysis);
+  if (!shown) refuseSecondFaq(fetched, page);
 
   const user = withDesignCorrections(`Query: ${query || ''}\nPage title: ${fetched.analysis.title}\nPage text: ${untrustedPageText(fetched.analysis.bodyText.slice(0, 3000))}`, params);
-  let items;
+  let items = shown;
   try {
-    items = await callLLMForJson(SYSTEM, user, { task: 'content', maxTokens: 1000, generatorId: meta.id, siteId, pageUrl: page });
+    items ||= await callLLMForJson(SYSTEM, user, { task: 'content', maxTokens: 1000, generatorId: meta.id, siteId, pageUrl: page });
     if (!Array.isArray(items)) throw new Error('not an array');
   } catch (err) {
     throw llmFailure(err, 'Q&A content generation failed: model did not return valid JSON', { status: 400 });

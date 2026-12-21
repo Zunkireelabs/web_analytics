@@ -96,6 +96,12 @@ export function visibleFaqItems(analysis) {
   return items.length && items.length === (a.faqVisibleItems || []).length ? items : null;
 }
 
+/** New questions for a page that already shows its own FAQ are refused at publish every time (schema must match what is shown), so they are never drafted. */
+export function refuseSecondFaq(fetched, page) {
+  if (!fetched?.ok || !fetched.analysis?.faqVisibleItems?.length) return;
+  throw Object.assign(new Error(`"${page}" already shows its own FAQ, so no second set of questions was written.`), { status: 400, userFacing: true, refusal: true });
+}
+
 // params: { page?: string, query?: string, topic?: string, schemaType?: string }
 export async function generate({ siteId, params }) {
   const { page, query, topic, schemaType } = params;
@@ -157,6 +163,7 @@ export async function generate({ siteId, params }) {
         summary: `${shown.length} FAQ item(s) read from the questions the page already shows`,
       };
     }
+    refuseSecondFaq(fetched, page);
     // A thin/empty extraction (client-side-rendered content, or a genuinely
     // nav-only page) is treated the same as a failed fetch: fall through to
     // this generator's existing "no page content given" mode rather than

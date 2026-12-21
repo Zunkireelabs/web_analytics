@@ -1265,7 +1265,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
       // if the push fails and the item returns to the queue).
       await takeSlot(siteId);
       tookSlot = true;
-      const files = (item.params?.edits || []).map(({ path, content }) => ({ path, content }));
+      const files = (item.params?.edits || []).map(({ path, content, base }) => ({ path, content, base }));
       const pushed = await pushFileEditsOntoBatch(
         site,
         { id: `${item.source}-${item.id}`, action_type: item.source },

@@ -74,7 +74,8 @@ function runClaude({ id, session = null, system, user, model = MODEL, webSearch 
     writeFileSync(join(dir, name), Buffer.from(String(b64), 'base64')); scratch.push(join(dir, name));
     return name;
   });
-  if (imageNames.length) user = `${user}\n\nScreenshot file${imageNames.length > 1 ? 's' : ''} for this task (in the current folder): ${imageNames.join(', ')}. Open and look at each one with the Read tool before you answer.`;
+  // Full paths: given bare names the model guesses a folder (/tmp/..., /...), and reading there is refused.
+  if (imageNames.length) user = `${user}\n\nScreenshot file${imageNames.length > 1 ? 's' : ''} for this task: ${imageNames.map((n) => join(dir, n)).join(', ')}. Open and look at each one with the Read tool before you answer.`;
   if (CONFIG_DIR) mkdirSync(CONFIG_DIR, { recursive: true });
   const cleanup = () => { for (const f of scratch) rmSync(f, { force: true }); };
   return new Promise((resolve) => {

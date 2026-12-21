@@ -96,7 +96,9 @@ export function parseClaudeOutput({ stdout = '', stderr = '', code = 0, signal =
   const denied = Array.isArray(j?.permission_denials) ? j.permission_denials : [];
   if (denied.length) {
     const names = [...new Set(denied.map((d) => d?.tool_name).filter(Boolean))].join(', ') || 'a tool';
-    return { ok: false, error: `claude was refused ${names}, so the answer was not written with it`, retryable: false, cooldownMs: 0, kind: 'tool-denied' };
+    // A refused screenshot Read is a slip that usually does not repeat, so it is tried again; the refused path is kept to find out why it happens.
+    const paths = denied.map((d) => d?.tool_input?.file_path).filter(Boolean).join(', ');
+    return { ok: false, error: `claude was refused ${names}, so the answer was not written with it${paths ? ` (${paths.slice(0, 300)})` : ''}`, retryable: names === 'Read', cooldownMs: 0, kind: 'tool-denied' };
   }
   if (j && j.is_error !== true && typeof j.result === 'string') {
     const text = j.result.trim();

@@ -18,7 +18,7 @@ import { searchRepoLocalForStrings } from './lib/repo-local-search.js';
 import { planRedirect } from './lib/redirect-writer.js';
 import { planSecurityHeaders } from './lib/host-headers-writer.js';
 import { HEADER_BY_KEY } from '../generators/security-headers.js';
-import { buildMergeValues, spliceMarkers, getMarkerContent, ANALYTICS_PROVIDER_FIELDS, findMarkerCorruption, findUnbalancedBlockHtml } from './lib/marker-merge.js';
+import { buildMergeValues, newSectionsOnly, spliceMarkers, getMarkerContent, ANALYTICS_PROVIDER_FIELDS, findMarkerCorruption, findUnbalancedBlockHtml } from './lib/marker-merge.js';
 import { resolveInsertion, buildUnresolvedInsertionFailure } from './lib/insertion-engine.js';
 import { addRelated, relatedEntries } from './lib/related-front-matter.js';
 import { validatePageDesignIntegrity } from './lib/page-design-integrity-gate.js';
@@ -1455,6 +1455,13 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   if (mode === 'schema-only' && INSPECTABLE_ACTION_TYPES.includes(draft.action_type) && faqSchemaRequiresVisible()) {
     const visibility = await checkSchemaOnlyFaqMatchesVisible(page, draft.content?.items);
     if (!visibility.ok) return { ok: false, reason: visibility.code, error: visibility.error };
+  }
+
+  // An added section whose heading the page already has in its own text is never written a second time (zunkireelabs-web #189, "When Headless Is the Right Choice" twice).
+  if (draft.action_type === 'expand-content' && Array.isArray(draft.content?.sections)) {
+    const sections = newSectionsOnly(file.content, draft.content.sections);
+    if (!sections.length) return { ok: false, reason: 'already-covered', error: 'This page already has every section in this draft, so nothing was added.' };
+    if (sections.length !== draft.content.sections.length) draft = { ...draft, content: { ...draft.content, sections } };
   }
 
   // A link the page ALREADY has (in its own content, not inside one of our markers) is never added a second time —
