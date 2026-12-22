@@ -146,6 +146,14 @@ describe('resolveTargetAndBody — a folder the site does not build', () => {
     }
   });
 
+  test('a landing page beside .njk pages that run no Markdown pass is written as .md, not .njk', async () => {
+    const site = siteWith('landing-page', 'docs', REAL);
+    site.url_file_map.renderCapabilities = { extensions: { '.md': { markdown: true }, '.njk': { markdown: false } } };
+    const r = await resolveTargetAndBody(site, draftOf('landing-page'), repoDeps(REPO));
+    assert.equal(r.ok, true);
+    assert.match(r.filePath, /^src\/fleet-cleaning\.md$/);
+  });
+
   test('a landing page with no built pages to learn from is refused with the reason, nothing written', async () => {
     const r = await resolveTargetAndBody(siteWith('landing-page', 'docs', {}), draftOf('landing-page'), repoDeps(REPO));
     assert.equal(r.ok, false); assert.equal(r.reason, 'no-file-mapping'); assert.match(r.error, /does not build/);

@@ -33,7 +33,9 @@ export function rosterProblems(roster) {
   return out;
 }
 
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// Key order is ignored: Postgres jsonb stores keys in its own order, so a plain JSON.stringify compare reports a change after every apply.
+const sortKeys = (v) => (Array.isArray(v) ? v.map(sortKeys) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortKeys(v[k])])) : v);
+const same = (a, b) => JSON.stringify(sortKeys(a)) === JSON.stringify(sortKeys(b));
 
 /** Pure. { next, changes[], conflicts[] } for one client against its current url_file_map. `next` is null when nothing changes. Never touches another key. */
 export function planClient(entry, current) {

@@ -54,3 +54,12 @@ describe('page type', () => {
     assert.equal(generatedPageBlockReason(DECLARED, 'https://z.io/blog/post', 'faq'), null);
   });
 });
+
+test('sign-in, register and dashboard screens are app pages, blocked for content edits, on any site', () => {
+  for (const u of ['https://z.io/register', 'https://z.io/affiliate-dashboard', 'https://z.io/login/', 'https://z.io/account']) {
+    assert.equal(classifyPageType({}, u), 'app', u);
+    assert.match(generatedPageBlockReason({}, u, 'internal-links'), /sign-in, sign-up or account/);
+  }
+  assert.equal(classifyPageType({}, 'https://z.io/study-in-the-uk'), 'content');
+  assert.equal(generatedPageBlockReason({}, 'https://z.io/register', 'meta-title'), null);
+});
