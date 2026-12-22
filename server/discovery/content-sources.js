@@ -267,7 +267,8 @@ export function inferDataFamilies({ files = [], readFile = () => null } = {}) {
   directoryDataFamilies(files, readFile, out);
   // Two families on the same route shape (two data files both paginating into /compare/<id>/) cannot share a directory capture: each is
   // narrowed to its own exact id list, or dropped as ambiguous when its ids cannot be read.
-  const byMatch = Map.groupBy(out.families, (f) => f.match);
+  const byMatch = new Map(); // not Map.groupBy: CI runs Node 20
+  for (const f of out.families) byMatch.set(f.match, [...(byMatch.get(f.match) || []), f]);
   const families = [];
   for (const group of byMatch.values()) {
     if (group.length === 1) { families.push(group[0]); continue; }
