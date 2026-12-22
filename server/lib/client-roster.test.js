@@ -62,3 +62,8 @@ test('trustedSourceDomains: merged into an existing blog target only, idempotent
   assert.deepEqual(planClient(e, a.next).changes, []);
   assert.match(rosterProblems({ clients: [{ ...e, trustedSourceDomains: ['https://bad'] }] }).join(), /bare host names/);
 });
+
+test('a stored policy with the same content in a different key order is no change', () => {
+  const entry = { siteId: 1, name: 'X', sitePolicy: { b: 1, a: { y: 2, x: [{ q: 1, p: 2 }] } } };
+  assert.equal(planClient(entry, { sitePolicy: { a: { x: [{ p: 2, q: 1 }], y: 2 }, b: 1 } }).next, null);
+});

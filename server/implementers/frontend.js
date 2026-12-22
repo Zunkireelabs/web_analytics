@@ -22,7 +22,10 @@ function builtLandingSite(site) {
   const d = deriveBuiltPageTarget(site);
   if (!d) return { refusal: unbuiltTargetRefusal(site, 'landing-page') };
   const nct = site.url_file_map.newContentTargets; const cur = nct['landing-page'] || {};
-  return { site: { ...site, url_file_map: { ...site.url_file_map, newContentTargets: { ...nct, 'landing-page': { ...cur, dir: d.dir, extension: d.extension, ...(cur.urlPattern ? {} : { urlPattern: d.urlPattern }) } } } } };
+  // The landing page body is Markdown. If the neighbours' extension (.njk) is recorded as not running a Markdown pass but .md is, write a .md beside them (its front matter sets the permalink).
+  const exts = site.url_file_map.renderCapabilities?.extensions || {};
+  const extension = exts[d.extension]?.markdown === false && exts['.md']?.markdown === true ? '.md' : d.extension;
+  return { site: { ...site, url_file_map: { ...site.url_file_map, newContentTargets: { ...nct, 'landing-page': { ...cur, dir: d.dir, extension, ...(cur.urlPattern ? {} : { urlPattern: d.urlPattern }) } } } } };
 }
 import { getFileContent, getRepoTree } from '../github/client.js';
 import { loadSiteStyleRules, normalizeContent, styleViolations } from '../generators/lib/site-style-rules.js';
