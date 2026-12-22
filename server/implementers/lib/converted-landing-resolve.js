@@ -1,6 +1,7 @@
 import { buildConvertedLandingPage, landingContentProblem } from './converted-landing-page.js';
 import { fmValue } from './converted-blog-page.js';
 import { originFor } from './converted-blog-resolve.js';
+import { isFrontMatterFeed, buildFrontMatterPage } from './front-matter-page.js';
 import { buildHub, addHubCard, addSitemapUrl, addNavLink } from './converted-landing-hub.js';
 
 // Turns an approved landing-page draft into the files for a "converted" static site (see converted-landing-page.js): the page and its own head file.
@@ -15,6 +16,15 @@ const blocked = (reason, error) => ({ ok: false, reason, error });
 export async function resolveConvertedLandingPage(site, content, cfg, { filePath, readFile, ref = 'main', today = new Date().toISOString().slice(0, 10) }) {
   const origin = originFor(site);
   if (!origin) return blocked('no-file-mapping', 'This site has no website domain recorded, so the new page\'s address cannot be written.');
+  if (isFrontMatterFeed(cfg)) {
+    const reference = await readFile(site, cfg.referencePage, ref);
+    if (!reference) return blocked('no-file-mapping', `The reference page ${cfg.referencePage} was not found on "${ref}".`);
+    if (await readFile(site, filePath, ref)) return blocked('slug-conflict', `${filePath} already exists in this site; refusing to overwrite it.`);
+    const slug = filePath.split('/').pop().replace(/\.[a-z]+$/i, '');
+    const page = buildFrontMatterPage(reference.content, content.fields, cfg, { slug, today });
+    if (!page.ok) return blocked('draft-not-ready', `Landing page not written: ${page.error}`);
+    return { ok: true, filePath, body: page.body, contentFormat: 'html-page', note: `Same template as ${cfg.referencePage}; only the text is new.` };
+  }
   const problem = landingContentProblem(content);
   if (problem) return blocked('draft-not-ready', `Landing page not written: ${problem}.`);
   const layoutCfg = cfg.layouts?.[content.layout];

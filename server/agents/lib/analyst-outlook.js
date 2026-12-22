@@ -167,3 +167,19 @@ export function buildFixes({ problems, measured, drafts, now = new Date() }) {
     week: buildWeek(drafts, now),
   };
 }
+
+// Where each thing the Analyst found stands. 'abandoned' is a draft that was given up on: it is shown as not fixed, never hidden.
+const FOUND_STAGE = { implemented: 'fixed', approved: 'fixing', pr_opened: 'fixing', branch_pushed: 'fixing', draft: 'needs-ok', edited: 'needs-ok', submitted_for_approval: 'needs-ok', abandoned: 'not-fixed' };
+const FOUND_WHY = [[/^Predicted growth/, 'This search is predicted to be able to reach page 1'], [/^Keyword gap/, 'People search for this and the site has no page for it'], [/^Predicted\/observed decline/, 'This page is losing search traffic'], [/^Growth opportunity/, 'This page can win more searches']];
+
+export function buildFound(rows) {
+  return rows.map((r) => ({
+    id: r.id,
+    title: fixLabel(r.recommendation_type),
+    // Keyword gaps are stored as "topic::moving costs"; pages as URLs, some with a trailing "::".
+    where: /^\w+::/.test(r.page) && !/^https?:/.test(r.page) ? r.page.replace(/^\w+::/, '') : pathKey(String(r.page).replace(/::.*$/, '')),
+    reason: FOUND_WHY.find(([re]) => re.test(r.issue || ''))?.[1] || null,
+    stage: FOUND_STAGE[r.draft_status] || 'found',
+    at: r.implemented_at || r.created_at,
+  }));
+}

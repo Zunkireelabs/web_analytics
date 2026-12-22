@@ -63,10 +63,13 @@ export function classifyBlockedKind(blockedReason) {
   return 'our-config';
 }
 
-export async function findOpenRecommendation(siteId, page, recommendationType) {
+// `findingId` (a draft's own finding) also matches: a stored page is often keyed "url::topic", so the bare url alone never finds it.
+export async function findOpenRecommendation(siteId, page, recommendationType, findingId = null) {
   const { rows } = await query(
-    `SELECT * FROM recommendations WHERE site_id = $1 AND page = $2 AND recommendation_type = $3 AND status = 'open'`,
-    [siteId, page, recommendationType]
+    `SELECT * FROM recommendations WHERE site_id = $1 AND recommendation_type = $3 AND status = 'open'
+       AND (page = $2 OR ($4::text IS NOT NULL AND $4 = ANY(finding_ids)))
+     ORDER BY ($4::text IS NOT NULL AND $4 = ANY(finding_ids)) DESC, id DESC`,
+    [siteId, page, recommendationType, findingId]
   );
   return rows[0] || null;
 }
@@ -344,6 +347,17 @@ export async function getRecommendationById(siteId, id) {
 // Closes a single recommendation on demand — used by the manual "re-check
 // now" action (recommendation-coordinator.js's recheckRecommendation), as
 // opposed to closeStaleRecommendations' bulk sweep on every sync.
+// Closes open items whose own shipped fix was already confirmed live (fix_verifications 'verified-fixed') but stayed open because the old
+// lookup matched the bare url only. Only items that existed when the check ran: one raised again later is a new detection and stays.
+export async function closeVerifiedStillOpen() {
+  const { rowCount } = await query(
+    `UPDATE recommendations r SET status = 'superseded', updated_at = now()
+       FROM fix_verifications fv
+      WHERE r.status = 'open' AND fv.outcome = 'verified-fixed' AND fv.site_id = r.site_id
+        AND fv.generator_id = r.recommendation_type AND fv.finding_id = ANY(r.finding_ids) AND r.created_at <= fv.checked_at`);
+  return rowCount;
+}
+
 export async function closeRecommendation(id) {
   await query(`UPDATE recommendations SET status = 'superseded', updated_at = now() WHERE id = $1`, [id]);
 }

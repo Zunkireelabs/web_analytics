@@ -1,3 +1,4 @@
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.config import settings
@@ -17,6 +18,16 @@ engine = create_async_engine(
     settings.database_url, pool_pre_ping=True,
     connect_args={"statement_cache_size": 0, **({"command_timeout": settings.db_command_timeout_seconds} if settings.db_command_timeout_seconds else {})},
 )
+
+
+# The Supabase transaction pooler shares server connections, so one client's session-level "SET default_transaction_read_only=on" stays on
+# that connection for everyone else (2026-12-21: analyst writes refused with "read-only transaction"). Each transaction states READ WRITE.
+# shortcut: costs one round trip per transaction, and overrides a provider's disk-full read-only lock too; revisit if either matters.
+@event.listens_for(engine.sync_engine, "begin")
+def _begin_read_write(conn) -> None:
+    conn.exec_driver_sql("SET TRANSACTION READ WRITE")
+
+
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 
 

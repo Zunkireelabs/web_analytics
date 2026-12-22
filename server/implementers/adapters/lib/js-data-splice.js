@@ -19,6 +19,8 @@
 // usual here — these are SHARED files imported by every page's build, so a
 // misplaced edit doesn't just corrupt one page.
 
+import { parse as babelParse } from '@babel/parser';
+
 function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -668,8 +670,8 @@ export function assertValidContent(content, format = 'js-export-array') {
     try { JSON.parse(content); return { ok: true }; } catch (err) { return { ok: false, error: err.message }; }
   }
   try {
-    // eslint-disable-next-line no-new-func
-    new Function(content.replace(/^export default/m, 'return'));
+    // Parsed, not executed: a data file may `import` other files (zunkireelabs-web's locations.js), which `new Function` cannot read.
+    babelParse(content, { sourceType: 'unambiguous' });
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err.message };

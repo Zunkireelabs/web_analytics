@@ -11,7 +11,7 @@ const resolve = (p) => new URL(p, import.meta.url).href;
 // pattern discover-file-mapping.test.js and discover-content-target.test.js
 // already use. Everything else the module does (page-mapping healing,
 // soft-404 detection, design verification) is out of scope here.
-const { createRecommendationGates } = await import(resolve('./recommendation-gates.js'));
+const { createRecommendationGates, samePageAddress } = await import(resolve('./recommendation-gates.js'));
 
 const { repairStaleFileMapping } = await import(resolve('../../implementers/lib/stale-mapping-repair.js'));
 
@@ -28,6 +28,7 @@ const neutralDeps = () => ({
   fetchFingerprint: async () => null,
   // no network in tests: a missing file on a page that is not live drops exactly as it always did
   checkPageLive: async () => false,
+  checkPageMoved: async () => false,
   // no repo scan / audit writes in tests that are not about the repair
   repairStaleMapping: async (_s, _p, oldFile) => ({ outcome: 'unverifiable', oldFile, reason: 'not exercised in this test' }),
   healFn: async () => null,
@@ -850,6 +851,33 @@ describe('createRecommendationGates — declared not applicable and template-sup
     assert.equal((await g1.evaluate('faq', { page: `${O}/post-a` })).drop, 'page-has-own-faq');
     const g2 = createRecommendationGates(1, withAdapter, { ...neutralDeps(), fetchFile: async () => ({ content }) });
     assert.notEqual((await g2.evaluate('faq', { page: `${O}/post-a` })).drop, 'page-has-own-faq');
+  });
+  test('a page that permanently redirects elsewhere is dropped, whether its file is gone or it was never mapped; a failed check proves nothing', async () => {
+    const site = mk({ pages: { '/old': { file: 'src/app/old/page.tsx' } } });
+    const deps = (moved) => ({ ...neutralDeps(), checkPageLive: async () => true, checkPageMoved: async () => moved, fetchFile: async () => null });
+    assert.equal((await createRecommendationGates(1, site, deps(true)).evaluate('internal-links', { page: `${O}/old` })).drop, 'page-moved');
+    assert.equal((await createRecommendationGates(1, site, deps(true)).evaluate('internal-links', { page: `${O}/never-mapped` })).drop, 'page-moved');
+    const notMoved = await createRecommendationGates(1, site, deps(false)).evaluate('internal-links', { page: `${O}/old` });
+    assert.equal(notMoved.drop, null);
+    assert.match(notMoved.blockedReason, /stale/);
+  });
+  test('samePageAddress treats trailing-slash and www hops as the same page', () => {
+    assert.equal(samePageAddress('https://zennly.io/blog/a/', 'https://www.zennly.io/blog/a'), true);
+    assert.equal(samePageAddress('https://zunkireelabs.com/services/', 'https://zunkireelabs.com/solutions/'), false);
+  });
+  test('data-object pages: Q&A on a page already showing its FAQ is dropped, links with no template slot are dropped, sections and relatedLinks are not blocked', async () => {
+    const site = mk({ pages: { '/p': { file: 'src/app/p/page.tsx' } } });
+    const tplImport = 'import CountryPageTemplate from "@/components/ui/CountryPageTemplate";\n';
+    const withFaq = `${tplImport}const d = { faqItems: [{ question: "Q?", answer: "A." }] };\nexport default function P() { return <CountryPageTemplate data={d} />; }`;
+    const withSections = `${tplImport}const d = { sections: [{ heading: "H", body: "B" }], faqItems: [] };\nexport default function P() { return <CountryPageTemplate data={d} />; }`;
+    const gate = (page, tpl) => createRecommendationGates(1, site, { ...neutralDeps(), fetchFile: async (_s, path) => ({ content: path.includes('components') ? tpl : page }) });
+    assert.equal((await gate(withFaq, 'x').evaluate('qa-content', { page: `${O}/p` })).drop, 'page-already-shows-faq');
+    assert.equal((await gate(withFaq.replace(/\{ question[^}]*\}/, ''), 'x').evaluate('qa-content', { page: `${O}/p` })).drop, null, 'no FAQ yet: still blocked, not dropped');
+    assert.equal((await gate(withFaq, 'data.countryName').evaluate('internal-links', { page: `${O}/p` })).drop, 'template-has-no-links-slot');
+    const links = await gate(withFaq, 'data.relatedLinks').evaluate('internal-links', { page: `${O}/p` });
+    assert.doesNotMatch(String(links.blockedReason), /no page markup/);
+    const expand = await gate(withSections, 'data.countryName').evaluate('expand-content', { page: `${O}/p` });
+    assert.doesNotMatch(String(expand.blockedReason), /no page markup/);
   });
 });
 

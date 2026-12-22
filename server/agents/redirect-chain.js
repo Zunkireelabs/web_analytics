@@ -103,7 +103,7 @@ export async function run({ siteId, start, end, params }) {
 
   const facts = {
     rangeStart: start, rangeEnd: end, batchSize: batch.length,
-    checkedPages: batch,
+    checkedPages: results.filter((r) => !r.result.unverifiable && !r.result.error).map((r) => r.page), // only pages actually read: silence about an unread page is not a fix
     pagesChecked: results.map((r) => ({ page: r.page, hops: r.result.hops, ok: !r.result.error, error: r.result.error })),
     unverifiableCount,
     autoFixAttempted: findings.filter((f) => f.recommendedAction).length,

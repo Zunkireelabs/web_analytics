@@ -156,7 +156,24 @@ def build_stages(*, train_pooled_model: bool) -> list[Stage]:
     return stages
 
 
+_pass_live_in_this_process = False
+
+
 async def run_analysis_pass(*, owner: str = MANUAL, resume_pass_id: str | None = None, ledger: Ledger | None = None) -> None:
+    """One pass at a time in this process, whatever the age of its "running" rows: the database check below trusts a row for only
+    RUN_IN_PROGRESS_HOURS, and a longer pass was then treated as dead and a second one started beside it (2026-12-20)."""
+    global _pass_live_in_this_process
+    if _pass_live_in_this_process:
+        logger.warning("an analysis pass is already running in this process: not starting a second one")
+        return
+    _pass_live_in_this_process = True
+    try:
+        await _run_analysis_pass(owner=owner, resume_pass_id=resume_pass_id, ledger=ledger)
+    finally:
+        _pass_live_in_this_process = False
+
+
+async def _run_analysis_pass(*, owner: str, resume_pass_id: str | None, ledger: Ledger | None) -> None:
     """Runs the analysis stages in dependency order. Raises PassIncomplete (after recording everything) when any required stage did
     not complete; the caller decides whether that is fatal (a manual script run) or merely logged (the scheduler, which must
     survive a bad night). `resume_pass_id` re-runs only the stages that did not complete in that earlier pass."""

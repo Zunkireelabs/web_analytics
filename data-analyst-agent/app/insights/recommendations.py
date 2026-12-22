@@ -26,6 +26,11 @@ from app.scoring.impact_projection import project_impact
 
 logger = logging.getLogger(__name__)
 
+# LLM narrations per client per nightly run, newest insights first; the rest keep their template text as 'pending' for a later night.
+# 2026-12-21: 17,066 insights waited for one (~45 s each through the worker), ~200 hours inside one client transaction.
+# shortcut: a fixed count, not a time budget; raise it once the backlog of old insights is cleared.
+NARRATIONS_PER_CLIENT_RUN = 20
+
 SEVERITY_TO_PRIORITY = {"high": "high", "medium": "medium", "low": "low"}
 SEVERITY_RANK = {"high": 0, "medium": 1, "low": 2}
 # Metrics where a NUMERICALLY LOWER value is the better outcome (rank 1 beats
@@ -65,6 +70,10 @@ EXPLANATION_TOOL = {
 }
 
 
+def _kind(insight: Insight) -> tuple:
+    return (insight.metric_key, insight.dimension_type, insight.insight_type, (insight.evidence or {}).get("period_type"))
+
+
 async def run_recommendation_engine() -> None:
     async with SessionLocal() as session:
         clients = await active_clients(session)
@@ -83,8 +92,18 @@ async def run_recommendation_engine() -> None:
                 (await session.execute(select(AnalystRecommendations).where(AnalystRecommendations.client_id == client.id))).scalars().all()
             }
 
-            for insight in insights:
+            budget = NARRATIONS_PER_CLIENT_RUN
+            # A new recommendation only for a finding from the newest period of its kind: 16,131 insights left over from earlier
+            # periods (2026-12-21) would otherwise flow into every later stage, which works through recommendations one by one.
+            newest: dict[tuple, object] = {}
+            for i in insights:
+                k = _kind(i)
+                if k not in newest or i.period_start > newest[k]:
+                    newest[k] = i.period_start
+            for insight in sorted(insights, key=lambda i: i.period_start, reverse=True):
                 existing = existing_by_insight.get(insight.id)
+                if existing is not None and budget <= 0:
+                    continue
                 if existing is not None:
                     # Only retry rows where LLM tailoring hasn't succeeded
                     # yet, and never touch one staff already acted on — a
@@ -93,6 +112,7 @@ async def run_recommendation_engine() -> None:
                     if existing.narration_status == "ok" or existing.status in ("resolved", "dismissed"):
                         continue
                     metric = catalog_by_key.get(insight.metric_key)
+                    budget -= 1
                     root_cause, tailored_recommendation, error = await _generate_llm(insight, metric)
                     if tailored_recommendation:
                         existing.recommendation_text = tailored_recommendation
@@ -101,22 +121,35 @@ async def run_recommendation_engine() -> None:
                     existing.narration_status = "ok" if root_cause else "failed"
                     existing.narration_error = error
                     existing.narration_attempted_at = datetime.now(timezone.utc)
+                    await session.commit()
                     continue
 
+                if insight.period_start < newest[_kind(insight)]:
+                    continue
                 metric = catalog_by_key.get(insight.metric_key)
                 text = _render(insight, metric)
                 if text is None:
                     continue
-                root_cause, tailored_recommendation, error = await _generate_llm(insight, metric)
+                if budget > 0:
+                    budget -= 1
+                    root_cause, tailored_recommendation, error = await _generate_llm(insight, metric)
+                    status = "ok" if root_cause else "failed"
+                else:
+                    root_cause, tailored_recommendation, error, status = None, None, None, "pending"
                 session.add(AnalystRecommendations(
                     client_id=client.id, insight_id=insight.id,
                     priority=SEVERITY_TO_PRIORITY.get(insight.severity, "low"),
                     recommendation_text=tailored_recommendation or text,
                     root_cause_text=root_cause,
-                    narration_status="ok" if root_cause else "failed",
+                    narration_status=status,
                     narration_error=error,
-                    narration_attempted_at=datetime.now(timezone.utc),
+                    narration_attempted_at=datetime.now(timezone.utc) if status != "pending" else None,
                 ))
+                # Commit after each LLM wait: a row inserted here holds a share lock on its insight until commit, and a whole client in
+                # one transaction blocked the Insight Engine's delete of those insights. Template-only rows go in one batch at the end
+                # (one commit each would cost hours over the backlog, with the database an ocean away).
+                if status != "pending":
+                    await session.commit()
             await session.commit()
 
 

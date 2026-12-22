@@ -4,6 +4,7 @@ import { ownDomains, filterOwnDomainPages, hostnameOf } from '../agents/lib/site
 import { filterByScope, crossSiteLinkTargets, linkTargetAllowed } from '../agents/lib/site-scope.js';
 import { callLLMForJson } from '../llm.js';
 import { findLinkSuggestionIssues } from './lib/output-guard.js';
+import { isPageMapped } from '../implementers/lib/url-file-map.js';
 import { llmFailure } from './lib/llm-error.js';
 import { untrustedPageText } from './lib/untrusted-text.js';
 
@@ -60,6 +61,12 @@ export async function generate({ siteId, params }) {
     candidates = [...filterByScope(filterOwnDomainPages(otherPagesRaw, domain), site)
       .map((p) => p.dim_value), ...crossSiteLinkTargets(site)]
       .filter((url, i, all) => url !== page && all.indexOf(url) === i && targetFits(page, url));
+    // Publishing refuses a link the site's page map cannot resolve (an unmapped /de/ home page), so it is never offered. Configured cross-site links are kept.
+    const map = site?.url_file_map;
+    if (map && (Object.keys(map.pages || {}).length || (map.patterns || []).length)) {
+      const external = new Set(crossSiteLinkTargets(site));
+      candidates = candidates.filter((url) => external.has(url) || isPageMapped(site, url, 'internal-links'));
+    }
   }
   // Targets the page ALREADY links to are never candidates: asking for them wastes a model call and ends as a draft that ships nothing ("already links to every suggested target").
   const linkedPaths = alreadyLinkedPaths(fetched.analysis?.internalLinks);
@@ -77,7 +84,7 @@ export async function generate({ siteId, params }) {
   const system = 'You are an SEO editor. Given a page\'s real body text and a list of the site\'s other REAL ' +
     'ranking page URLs, suggest 3-5 internal link opportunities: a short anchor-text phrase drawn from or ' +
     'naturally insertable into the given page text, a targetUrl chosen ONLY from the candidate list given (never ' +
-    'invent a URL not in that list), and a one-sentence rationale. Respond with ONLY a JSON array: ' +
+    'invent a URL not in that list) that is about a subject related to the given page (suggest fewer, or none, rather than link an unrelated page), and a one-sentence rationale. Respond with ONLY a JSON array: ' +
     '[{"anchorText": "...", "targetUrl": "...", "rationale": "..."}]';
   const user = `Source page text: ${untrustedPageText(fetched.analysis.bodyText.slice(0, 2500))}\n\nCandidate target URLs:\n${candidates.join('\n')}`;
   let suggestions;

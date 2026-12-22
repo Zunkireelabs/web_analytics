@@ -55,6 +55,7 @@ import { splitByFreshness, maxInsightAgeDays } from './lib/analyst-insight-fresh
 import { runAnalystFusion } from './agents/lib/analyst-fusion.js';
 import { loadForecastSkill, applyForecastSkillGate } from './agents/lib/analyst-forecast-skill.js';
 import { sweepAnalystOutcomes } from './agents/lib/analyst-outcome.js';
+import { queuePredictedKeywords } from './agents/lib/analyst-predicted-keywords.js';
 import { checkFaqOnboardingCoverage } from './agents/lib/faq-onboarding-check.js';
 import { countDraftsBySourceToday, countDraftsBySourceTodayAllSites } from './store/drafts.js';
 import { countShippedFileEditsTodayAllSites } from './store/shipping-queue.js';
@@ -1322,7 +1323,7 @@ export async function runFaqOnboardingCoverageForAllSites() {
 //
 // Best-effort per site and never throws: the Analyst is a separate service,
 // and it being down must not take the rest of the schedule with it.
-export async function runAnalystSyncForAllSites({ listSites = listConnectedSites, gate: injectedGate, loadSkill = loadForecastSkill, fetchInsights = fetchAnalystInsights, sync = syncAnalystInsightsToActionCenter } = {}) {
+export async function runAnalystSyncForAllSites({ listSites = listConnectedSites, gate: injectedGate, loadSkill = loadForecastSkill, fetchInsights = fetchAnalystInsights, sync = syncAnalystInsightsToActionCenter, predicted = queuePredictedKeywords } = {}) {
   const sites = await listSites();
   const totals = { sites: 0, created: 0, skipped: 0, ineligible: 0, registered: 0, blocked: 0, forecastsWithheld: 0 };
   // Findings count only when the analyst confirmed a complete analysis that covers the site (agents/lib/analyst-findings-gate.js).
@@ -1341,6 +1342,8 @@ export async function runAnalystSyncForAllSites({ listSites = listConnectedSites
       const analyst = await ensureAnalystRegistered(site).catch((err) => ({ status: 'failed', error: err.message }));
       if (analyst.status === 'registered') { totals.registered++; console.log(`[job] analyst sync: site ${site.id} "${site.name}" was not registered with the Data Analyst — registered now.`); }
       else if (analyst.status === 'failed') console.error(`[job] analyst sync: could not register site ${site.id} "${site.name}" with the Data Analyst: ${analyst.error}`);
+      // Its own catch: predictions being unavailable must not stop the findings below.
+      totals.created += await predicted(site).then((r) => r.created, (err) => { console.warn(`[job] predicted keywords: site ${site.id} "${site.name}": ${err.message}`); return 0; });
       const fetched = await fetchInsights(site.id);
       // Only FRESH findings become recommendations (lib/analyst-insight-freshness.js): stale ones were being re-created nightly.
       const { fresh: freshInsights, stale } = splitByFreshness(fetched, { maxAgeDays: maxInsightAgeDays() });
@@ -2522,8 +2525,29 @@ async function recordRecheckOverdue(site, { step, elapsedMs, reason }) {
 
 export async function runFixVerificationsForAllSites() {
   try {
+    // Blog posts left 'unverifiable' or wrongly 'still-present' are queued again here, so this same pass checks them.
+    try {
+      const { autoReplan } = await import('./agents/lib/verification-replan.js');
+      const { pool } = await import('./db.js');
+      const { getSiteById } = await import('./store/read.js');
+      const replanned = await autoReplan({ db: pool, getSite: getSiteById });
+      if (replanned) console.log(`[job] fix verification: queued ${replanned.written} blog post(s) again for site ${replanned.siteId} (run ${replanned.runId})`);
+    } catch (err) {
+      console.error('[job] verification re-plan failed:', err.message);
+    }
+    try {
+      const { repairOverwrittenHeadlines } = await import('./agents/lib/title-field-repair.js');
+      const { pool } = await import('./db.js');
+      const { getSiteById } = await import('./store/read.js');
+      for (const url of await repairOverwrittenHeadlines({ db: pool, getSite: getSiteById })) console.log(`[job] title repair: opened ${url}`);
+    } catch (err) {
+      console.error('[job] title repair failed:', err.message);
+    }
     const results = await runDueVerifications();
     if (results.length) console.log(`[job] fix verification: checked ${results.length} due row(s)`);
+    const { closeVerifiedStillOpen } = await import('./store/recommendations.js');
+    const closed = await closeVerifiedStillOpen();
+    if (closed) console.log(`[job] fix verification: closed ${closed} item(s) already confirmed live`);
     return results;
   } catch (err) {
     console.error('[job] fix verification failed:', err.message);

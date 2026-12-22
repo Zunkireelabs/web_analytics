@@ -1,3 +1,7 @@
+import { getFileContent } from '../github/client.js';
+import { fetchHtml } from '../agents/lib/page-content.js';
+import { baseBranch } from '../implementers/lib/github-ops.js';
+import { findFrontMatterTarget, referenceFields, shapeProblem, fieldSections } from '../implementers/lib/front-matter-page.js';
 import { callLLMForJson } from '../llm.js';
 import { getSiteById } from '../store/read.js';
 import { pageStructureGuidance } from './lib/design-aware-composer.js';
@@ -48,7 +52,10 @@ export async function generate({ siteId, params }) {
   const guidance = pageStructureGuidance(site, 'landing', { fallbackPageTypes: ['service', 'homepage'] });
   // A "converted" static site (url_file_map.newContentTargets['landing-page'].mode = 'clone-sibling', MOBILISE): the page is one of the site's approved layouts
   // (implementers/lib/converted-landing-page.js), so the model returns that layout's fields instead of the free-form shape below.
-  if (site?.url_file_map?.newContentTargets?.['landing-page']?.mode === 'clone-sibling') {
+  const landingTarget = site?.url_file_map?.newContentTargets?.['landing-page'];
+  const feed = site ? await findFrontMatterTarget(site, { readFile: getFileContent, fetchPage: fetchHtml, ref: baseBranch(site), topic: target, place: city || market || null }).catch(() => null) : null;
+  if (feed) return generateFrontMatterLanding({ site, siteId, landingTarget: feed, target, context, designCorrections });
+  if (landingTarget?.mode === 'clone-sibling') {
     return generateConvertedLanding({ site, siteId, target, context, designCorrections });
   }
   // Verified product knowledge (product sites only; '' for every website
@@ -131,6 +138,26 @@ export function normalizeConvertedLanding(p) {
     faqItems: list(p?.faqItems).map((x) => ({ question: str(x?.question), answer: str(x?.answer) })).filter((x) => x.question && x.answer).slice(0, 5),
     metaTitle: str(p?.metaTitle), metaDescription: str(p?.metaDescription),
   };
+}
+
+async function generateFrontMatterLanding({ site, siteId, landingTarget, target, context, designCorrections }) {
+  const reference = await getFileContent(site, landingTarget.referencePage, baseBranch(site));
+  const wanted = reference && referenceFields(reference.content, landingTarget);
+  if (!wanted) throw Object.assign(new Error(`Reference page ${landingTarget.referencePage} could not be read.`), { status: 400 });
+  const productFacts = await loadProductFactsFor(site, { includeWebsites: true });
+  const system = 'You write a new page for a website by rewriting the text of one of its existing pages for a new topic. Return JSON with exactly the same keys, nesting and value types as the JSON given. '
+    + 'Lists may be shorter or longer. Keep icon names, image file names, {placeholders} and site-internal links as they are unless a link is about the old topic. Never invent a price, number, review, client or credential: state only facts found in the JSON or the verified facts.';
+  const user = `New topic: ${target}${context ? `\nSupporting data: ${context}` : ''}${productFacts ? `\n\nVERIFIED FACTS:\n${productFacts}` : ''}${designCorrections ? `\n\n${designCorrections}` : ''}\n\nEXISTING PAGE TEXT:\n${JSON.stringify(wanted)}`;
+  let fields;
+  try {
+    fields = await callLLMForJson(system, user, { task: 'content', maxTokens: 6000, generatorId: meta.id, siteId });
+  } catch (err) {
+    throw llmFailure(err, 'Landing page generation failed: model did not return valid JSON', { status: 400 });
+  }
+  const problem = shapeProblem(wanted, fields);
+  if (problem) throw Object.assign(new Error(`Landing page generation failed: ${problem}.`), { status: 400 });
+  const content = { target, headline: fields.title, metaTitle: fields.title, metaDescription: fields.description, sections: fieldSections(fields), fields, referencePage: landingTarget.referencePage, groundingContext: [context, productFacts, JSON.stringify(wanted)].filter(Boolean).join('\n\n') };
+  return { content, summary: `Landing page draft for "${target}" (same template as ${landingTarget.referencePage})` };
 }
 
 async function generateConvertedLanding({ site, siteId, target, context, designCorrections }) {

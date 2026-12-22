@@ -1,4 +1,5 @@
 import * as cheerio from 'cheerio';
+import { gradientCoverSvg, palettesFor } from '../../generators/lib/gradient-cover.js';
 
 // What a related-guides card needs to know about the page it links to: its real title, description and image, read from that page's own tags.
 // Nothing is invented: a lookup that fails, or a page that has no such tag, simply leaves that part out of the card.
@@ -40,6 +41,16 @@ async function guardedFetchHtml(url) {
   return r.html ?? r.body ?? '';
 }
 
+// The site-wide share picture (a logo tile) says nothing about the article and looks broken as a card cover.
+const SHARE_DEFAULT = /\/(og[-_]?(image|default)|default[-_](og|share|social))[^/]*$/i;
+
+/** A card with no picture of its own gets the SITE'S OWN gradient (never another tenant's colours); with no palette the card has no picture. */
+export function cardImage(site, image, targetUrl) {
+  if (image && !SHARE_DEFAULT.test(image.split('?')[0])) return image;
+  const palettes = palettesFor(site);
+  return palettes ? `data:image/svg+xml,${encodeURIComponent(gradientCoverSvg(targetUrl, { palettes }).trim())}` : null;
+}
+
 /** Adds `meta` to each suggestion that has a resolvable target. Never throws: a failed lookup leaves that suggestion without meta. */
 export async function enrichSuggestionsWithMeta(site, suggestions, { fetchHtml = guardedFetchHtml, origin = null } = {}) {
   const base = origin || (site?.website_domain ? (/^https?:\/\//i.test(site.website_domain) ? site.website_domain : `https://${site.website_domain}`) : null);
@@ -47,7 +58,8 @@ export async function enrichSuggestionsWithMeta(site, suggestions, { fetchHtml =
     if (!s?.targetUrl) return s;
     try {
       const abs = new URL(s.targetUrl, base || undefined).href;
-      return { ...s, meta: parseTargetMeta(await fetchHtml(abs), abs) };
+      const meta = parseTargetMeta(await fetchHtml(abs), abs);
+      return { ...s, meta: { ...meta, image: cardImage(site, meta.image, abs) } };
     } catch { return s; }
   }));
 }

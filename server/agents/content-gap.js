@@ -357,7 +357,7 @@ export async function run({ siteId, start, end, pageCache, params }) {
     rangeEnd: end,
     pages,
     count: pages.length,
-    checkedPages: batch, // this run's rotation batch — see security-headers.js facts for why
+    checkedPages: analyzed.filter((a) => !a.fetchError).map((a) => a.page), // only pages actually read: silence about an unread page is not a fix
     findings,
     // Null when fewer than MIN_TRACKED_COMPETITORS reachable competitor
     // profiles exist yet — an honest "not enough real data for a market

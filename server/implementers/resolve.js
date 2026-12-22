@@ -75,7 +75,8 @@ async function resolveImplementerForApplyInner(site, draft, renderModeOverride) 
   // Only when the marker route truly cannot work and the data object has a `sections` array; everything else keeps its normal route.
   if (!adapterConfig && (draft.action_type === 'internal-links' || draft.action_type === 'expand-content') && page) {
     const pdo = await getAdapter('page-data-object');
-    if (pdo?.canHandleInternalLinks && await pdo.canHandleInternalLinks(site, page)) return { implementer: pdo, implementerId: `adapter:${pdo.meta.id}` };
+    const canHandle = draft.action_type === 'expand-content' ? pdo?.canHandleExpandContent : pdo?.canHandleInternalLinks;
+    if (canHandle && await canHandle(site, page)) return { implementer: pdo, implementerId: `adapter:${pdo.meta.id}` };
   }
 
   if (adapterConfig && draft.action_type === 'faq') {

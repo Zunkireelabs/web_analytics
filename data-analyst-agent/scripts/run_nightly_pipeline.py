@@ -60,9 +60,11 @@ Run via cron (see docker-compose.yml comment) as:
 """
 import asyncio
 import logging
+import sys
 
 from app.analysis.pass_runner import PassIncomplete
 from app.analysis.run_pass import run_analysis_pass
+from app.config import settings
 from app.ingestion.run_nightly import run_nightly
 
 logger = logging.getLogger(__name__)
@@ -75,7 +77,14 @@ async def main() -> None:
     docstring claimed parity it did not have. One path now: the stage order, dependencies, freshness gate, per-stage records and
     the findings marker are identical to the scheduled run. (The group names in the docstring above are still the activity-log
     task types.)"""
-    await run_nightly()
+    # Same rule for collection: the scheduler's run at INGEST_SCHEDULE_HOUR_UTC already does it, and a second one only slowed both.
+    if not settings.ingest_schedule_enabled or "--force" in sys.argv:
+        await run_nightly()
+    if settings.analysis_schedule_enabled and "--force" not in sys.argv:
+        # This container's own scheduler runs the analysis pass (ANALYSIS_SCHEDULE_HOUR_UTC). The host crontab's call of this script
+        # ran a second pass into the same database (2026-12-20: it marked the live pass interrupted and the two locked each other).
+        logger.warning("analysis pass skipped: this container's scheduler owns it (ANALYSIS_SCHEDULE_ENABLED); pass --force to run it here anyway")
+        return
     try:
         await run_analysis_pass(owner="manual")
     except PassIncomplete as exc:

@@ -97,10 +97,10 @@ async def test_predictions_are_written_scored_and_honest_end_to_end():
 
     async with SessionLocal() as s:
         logged = (await s.execute(select(PredictionLog).where(PredictionLog.client_id == CID).order_by(PredictionLog.metric_key, PredictionLog.horizon))).scalars().all()
-    # The audit's "0 rows": here the layer writes 2 metrics x 3 horizons, each with an interval that contains the estimate.
-    assert [(p.metric_key, p.horizon) for p in logged] == [(m, h) for m in ("gsc_clicks", "gsc_impressions") for h in (1, 2, 3)]
+    # The audit's "0 rows": here the layer writes 2 metrics x 4 horizons, each with an interval that contains the estimate.
+    assert [(p.metric_key, p.horizon) for p in logged] == [(m, h) for m in ("gsc_clicks", "gsc_impressions") for h in (1, 2, 3, 4)]
     assert all(p.low <= p.predicted <= p.high and p.low >= 0 and p.model for p in logged)
-    assert [p.target_week for p in logged if p.metric_key == "gsc_clicks"] == [date(2026, 11, 23), date(2026, 11, 30), date(2026, 12, 7)]
+    assert [p.target_week for p in logged if p.metric_key == "gsc_clicks"] == [date(2026, 11, 23), date(2026, 11, 30), date(2026, 12, 7), date(2026, 12, 14)]
 
     async with SessionLocal() as s:
         issues = (await s.execute(select(PredictedIssue).where(PredictedIssue.client_id == CID))).scalars().all()
@@ -256,7 +256,7 @@ async def test_outlook_with_the_minimum_weeks_returns_a_forecast_and_hides_every
     out = await _outlook()
     assert out["status"] == "ok", out
     fc = out["forecast"]
-    assert fc["nextWeek"] == "2026-11-23" and len(fc["history"]) == min(MIN_WEEKS, 8) and len(fc["future"]) == 3
+    assert fc["nextWeek"] == "2026-11-23" and len(fc["history"]) == min(MIN_WEEKS, 8) and len(fc["future"]) == 4
     assert fc["clicks"]["low"] <= fc["clicks"]["predicted"] <= fc["clicks"]["high"]
     assert fc["accuracy"] is None and out["lastWeek"] is None                  # nothing has been scored yet: no invented accuracy
     assert out["issues"], "the collapsing page must still be listed"

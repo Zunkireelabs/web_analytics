@@ -223,7 +223,7 @@ export async function run({ siteId, start, end, pageCache, params }) {
     rangeStart: start,
     rangeEnd: end,
     pages: prioritized,
-    checkedPages: batch, // this run's rotation batch — see security-headers.js facts for why
+    checkedPages: fetched.filter((r) => r.result.ok).map((r) => r.page), // only pages actually read: silence about an unread page is not a fix
     findings: [...findings, ...(siteFinding ? [siteFinding] : [])],
     note: 'GEO signals are deterministic checks against each page\'s real fetched HTML — author attribution, content freshness, comparison content, external citations, and review schema. These are the specific signals generative engines weigh when deciding what content to cite.',
   };

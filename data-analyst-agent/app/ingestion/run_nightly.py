@@ -149,18 +149,25 @@ async def _run_one(client: Client, collector, window_start: date, window_end: da
         await session.commit()
 
 
+# 5 bound values per row plus client_id: well under Postgres' 32767-parameter limit.
+_UPSERT_BATCH = 1000
+_OBSERVATION_KEY = ["client_id", "metric_key", "dimension_type", "dimension_value", "period_start"]
+
+
 async def _upsert_observations(session: AsyncSession, client_id: int, observations: list) -> None:
-    for obs in observations:
-        stmt = pg_insert(MetricObservation).values(
-            client_id=client_id, metric_key=obs.metric_key,
-            dimension_type=obs.dimension_type, dimension_value=obs.dimension_value,
-            period_start=obs.period_start, value=obs.value,
-        )
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["client_id", "metric_key", "dimension_type", "dimension_value", "period_start"],
-            set_={"value": stmt.excluded.value},
-        )
-        await session.execute(stmt)
+    """Multi-row upserts: at one round trip per row (185 ms in production) a 2,800-row collector took 8 minutes and the night hit its
+    90-minute deadline. De-duplicated first (last wins): one statement may not update the same row twice."""
+    rows = {
+        (o.metric_key, o.dimension_type, o.dimension_value, o.period_start): {
+            "client_id": client_id, "metric_key": o.metric_key, "dimension_type": o.dimension_type,
+            "dimension_value": o.dimension_value, "period_start": o.period_start, "value": o.value,
+        }
+        for o in observations
+    }
+    values = list(rows.values())
+    for i in range(0, len(values), _UPSERT_BATCH):
+        stmt = pg_insert(MetricObservation).values(values[i:i + _UPSERT_BATCH])
+        await session.execute(stmt.on_conflict_do_update(index_elements=_OBSERVATION_KEY, set_={"value": stmt.excluded.value}))
 
 
 if __name__ == "__main__":

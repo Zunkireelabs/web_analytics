@@ -322,7 +322,10 @@ export function renderDirectAnswerBody(content, site, { permalink = null, layout
     ['date', new Date().toISOString().slice(0, 10)],
     ...featuredImageFields(content, fieldNames),
   ], site, frontMatterDefaults);
-  const parts = [`# ${content.heading || content.query}`, content.directAnswer || ''];
+  // In the blog's own folder the post layout already prints the title as the page's <h1>, as for blog-outline: a second one in the body is a duplicate heading (2026-12-20).
+  const targets = site?.url_file_map?.newContentTargets || {};
+  const inBlog = Boolean(targets['direct-answer']?.dir) && targets['direct-answer'].dir === targets['blog-outline']?.dir;
+  const parts = [...(inBlog ? [] : [`# ${content.heading || content.query}`]), content.directAnswer || ''];
   for (const s of content.supportingSections || []) {
     if (s?.heading) parts.push(`## ${s.heading}\n\n${s.body || ''}`);
   }

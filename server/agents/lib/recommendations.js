@@ -152,6 +152,9 @@ export async function buildRecommendations(siteId) {
     'paginated-list-not-applicable': 'A numbered page of a list (page 2, 3 and so on) is the listing template showing the next posts: there is no prose to add an FAQ, Q&A, expansion or link to, so this finding does not apply. Real defects of the listing itself are fixed once, on the listing.',
     'declared-not-applicable': 'This site\'s url_file_map declares this action not applicable to this page, because the page\'s own template already provides it.',
     'page-has-own-faq': 'This page writes its FAQ by hand (its data only feeds the FAQPage schema), so a generated FAQ would be a second, different one.',
+    'page-moved': 'This page permanently redirects to a different page, so a fix here would never be seen; findings for the new page are made there.',
+    'page-already-shows-faq': 'This page already shows an FAQ from its own data, and its FAQ component already emits the FAQPage schema, so Q&A content would only repeat it.',
+    'template-has-no-links-slot': 'This page\'s template has no place for hand-picked links (it draws its own related cards or none); adding one would change the site\'s design.',
     'auto-computed-by-layout': 'This page\'s canonical/Open Graph tags are already computed automatically by its shared layout template from the page\'s own title, description, and URL — there is no per-page value to write and no fix needed.',
   };
 

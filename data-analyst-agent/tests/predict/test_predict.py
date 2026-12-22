@@ -35,7 +35,7 @@ class TestOutlook:
 
     def test_trending_series_forecasts_upward_with_a_range(self):
         r = forecast_series(_weekly([820, 910, 880, 970, 1010, 1060, 1090, 1120, 1150, 1180]))
-        assert r["status"] == "ok" and len(r["points"]) == 3
+        assert r["status"] == "ok" and len(r["points"]) == 4
         p1 = r["points"][0]
         assert 1100 < p1["predicted"] < 1300
         assert p1["low"] < p1["predicted"] < p1["high"]

@@ -156,7 +156,7 @@ export async function previewsFor(site, catalog, deps = {}) {
  */
 export async function convertedLandingPreview(site, draft, { fetchImpl = publicFetch } = {}) {
   const cfg = site?.url_file_map?.newContentTargets?.['landing-page']; const c = draft?.content;
-  if (draft?.action_type !== 'landing-page' || cfg?.mode !== 'clone-sibling' || !c) return null;
+  if (draft?.action_type !== 'landing-page' || cfg?.mode !== 'clone-sibling' || !c?.layout) return null;
   const { landingContentProblem, renderLandingMain, LANDING_CTA_CSS } = await import('../implementers/lib/converted-landing-page.js');
   const { originFor } = await import('../implementers/lib/converted-blog-resolve.js');
   const notice = (m) => `<!doctype html><meta charset="utf-8"><body style="font:16px/1.5 system-ui;padding:32px;color:#444">${esc(m)}</body>`;

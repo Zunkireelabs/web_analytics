@@ -417,6 +417,14 @@ async function runBaselineSequenceUnlocked(siteId, site) {
       console.error(`[clients] site ${siteId} capability discovery failed:`, err.message);
       return null;
     });
+
+  // A new client otherwise has no business profile until someone presses Refresh. Only when there is none, so a reviewed one is never touched.
+  await import('../lib/business-profile.js')
+    .then(async (bp) => {
+      if (await bp.getCurrentBusinessProfile(siteId)) return null;
+      return (await import('../lib/business-intelligence.js')).refreshBusinessProfile(siteId, { reason: 'onboarding' });
+    })
+    .catch((err) => console.error(`[clients] site ${siteId} business profile read failed:`, err.message));
   if (proposedCaps?.proposed) console.log(`[clients] site ${siteId}: proposed ${proposedCaps.proposed} capability(ies) for review.`);
 
   // Real historical GSC/GA4 data — if the platform's Google account

@@ -1,0 +1,2 @@
+{{ define "main" }}<h1>{{ .Title }}</h1>{{ .Content }}
+{{ with index .Site.Data.faqs .File.ContentBaseName }}<section class="faq">{{ range . }}<details><summary>{{ .q }}</summary><p>{{ .a }}</p></details>{{ end }}</section>{{ end }}{{ end }}

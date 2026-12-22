@@ -93,6 +93,9 @@ REASONING_TOOL = {
 }
 
 
+SUMMARIES_PER_CLIENT_RUN = 20  # newest investigations first; same reason as recommendations.NARRATIONS_PER_CLIENT_RUN
+
+
 async def run_investigation_reasoning() -> None:
     async with SessionLocal() as session:
         clients = await active_clients(session)
@@ -107,9 +110,11 @@ async def run_investigation_reasoning() -> None:
                 )
             ).scalars().all()
             catalog_by_key = {m.metric_key: m for m in (await session.execute(select(MetricCatalog))).scalars().all()}
-            for investigation in investigations:
+            # Capped and committed one at a time: each is one LLM wait (~45 s through the worker) and 1,196 were waiting on
+            # 2026-12-21. The rest keep executive_summary NULL and are picked up on later nights.
+            for investigation in sorted(investigations, key=lambda i: i.id, reverse=True)[:SUMMARIES_PER_CLIENT_RUN]:
                 await _generate(session, investigation, catalog_by_key.get(investigation.metric_key))
-            await session.commit()
+                await session.commit()
 
 
 async def _generate(session: AsyncSession, investigation: Investigation, metric: MetricCatalog | None) -> None:

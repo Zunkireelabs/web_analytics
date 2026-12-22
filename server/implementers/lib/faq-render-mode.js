@@ -179,6 +179,10 @@ export async function resolveFaqRenderMode(site, draft, { fetchFile = getFileCon
   if (resolveAdapter(site, page, 'faq')?.id === 'ts-named-export-content') {
     return decideFaqRenderModeForDataDrivenPage(site, page);
   }
+  // A JSON blog post always draws its own `faq` list (the site's post schema requires it), so a FAQ written into the post file is visible by construction.
+  if (resolveAdapter(site, page, 'faq')?.id === 'json-post-edit') {
+    return { mode: 'visible', confidence: 1, reason: 'The post is a JSON file whose faq list the site template draws on the page.', source: 'json-post' };
+  }
   const filePath = resolveFile(site, page);
   if (!filePath) {
     // A pagination/data-array route (e.g. /compare/*) has no per-page file —

@@ -42,8 +42,9 @@ describe('getLatestAgentRunSummaries', () => {
   test('keeps the same latest-run-per-agent selection and agent_version (fresh-runs filters on it)', async () => {
     await getLatestAgentRunSummaries(3, ['a', 'b']);
     const { sql, params } = issued[0];
-    assert.match(sql, /SELECT DISTINCT ON \(agent_id\) id, agent_id, agent_version, status, error, took_ms, created_at/);
-    assert.match(sql, /WHERE site_id = \$1 AND agent_id = ANY\(\$2\) ORDER BY agent_id, created_at DESC/);
+    assert.match(sql, /^SELECT id, agent_id, agent_version, status, error, took_ms, created_at/);
+    // Newest id per agent is picked first, so `facts` is only unpacked for the rows returned.
+    assert.match(sql, /WHERE id IN \(SELECT DISTINCT ON \(agent_id\) id FROM agent_runs WHERE site_id = \$1 AND agent_id = ANY\(\$2\) ORDER BY agent_id, created_at DESC\)/);
     assert.deepEqual(params, [3, ['a', 'b']]);
   });
 

@@ -51,12 +51,14 @@ async function savedComponentMarkup(siteId) {
     .filter((c) => usableComponent(c).usable)
     .map((c) => [c.wrapper, c.row, ...(c.cells?.head || []), ...(c.cells?.body || [])].join('\n'));
 }
+// Lazy import: related-guides-derive pulls stores this module must not load (see the note on design-drift above).
+const savedOrLiveCards = async (site, page) => (await import('./related-guides-derive.js')).liveRelatedGuidesTemplate(site, page);
 const STYLE_BLOCK = /<style\b[^>]*>[\s\S]*?<\/style>/gi;
 
 const liveHtml = async (url) => { const r = await publicFetch(url, { signal: AbortSignal.timeout(15000) }); return r.ok ? r.text() : ''; };
 
 export async function validatePageDesignIntegrity(site, draft, files, {
-  listTree = getRepoTree, fetchPage = liveHtml, fetchFile = getFileContent, ref = null, mode = pageDesignIntegrityMode(), record = null, savedMarkup = savedComponentMarkup,
+  listTree = getRepoTree, fetchPage = liveHtml, fetchFile = getFileContent, ref = null, mode = pageDesignIntegrityMode(), record = null, savedMarkup = savedComponentMarkup, liveCards = savedOrLiveCards,
 } = {}) {
   if (mode === 'off') return { ok: true, skipped: 'off' };
   const baseRef = ref || site?.repo_default_branch || 'main';
@@ -104,6 +106,11 @@ export async function validatePageDesignIntegrity(site, draft, files, {
     if (!verdict.ok && ['faq', 'qa-content'].includes(draft?.action_type)) {
       const vocabulary = await markdownVocabulary(site, draft, file.path, { fetchFile, listTree, fetchPage, ref: baseRef });
       verdict = checkEditDesignIntegrity({ before: withoutOwnStyles(existing.content), after, profile, componentTemplates: templates, extraVocabulary: [...ownClasses, ...vocabulary, ...(captured ? capturedClasses(captured.sections) : [])], blockEdit: true });
+    }
+    // Link cards copy a card read from the site's live pages, which is not always saved on the site yet: that card is the site's design too.
+    if (!verdict.ok && draft?.action_type === 'internal-links') {
+      const live = await Promise.resolve().then(() => liveCards(site, pagePath)).catch(() => null);
+      if (live) verdict = checkEditDesignIntegrity({ before: withoutOwnStyles(existing.content), after, profile, componentTemplates: { ...templates, ...live }, extraVocabulary: [...ownClasses, ...(captured ? capturedClasses(captured.sections) : [])], blockEdit: true });
     }
     if (record) {
       await Promise.resolve(record(site.id, {

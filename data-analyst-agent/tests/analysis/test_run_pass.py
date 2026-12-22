@@ -151,3 +151,48 @@ def test_pooled_training_is_a_monday_job():
     from datetime import date
     assert run_pass.is_training_day(date(2026, 10, 26)) is True   # Monday
     assert run_pass.is_training_day(date(2026, 10, 28)) is False  # Wednesday
+
+
+def test_a_second_pass_in_the_same_process_never_starts_while_one_runs(monkeypatch):
+    # 2026-12-20: a resumed pass outlived the 8-hour "running row" window, so the next one treated it as dead and ran beside it.
+    calls = _install_recorder(monkeypatch)
+    inner = []
+
+    async def nested_insight_engine():
+        calls.append("run_insight_engine")
+        await run_pass.run_analysis_pass()          # e.g. the 22:00 job firing while this pass is still going
+        inner.append("returned")
+    monkeypatch.setattr(run_pass, "run_insight_engine", nested_insight_engine)
+
+    asyncio.run(run_pass.run_analysis_pass())
+    assert inner == ["returned"] and calls.count("run_stats") == 1   # the second call started nothing
+    assert run_pass._pass_live_in_this_process is False             # released after the pass, so the next night runs
+
+
+def test_the_crontab_script_leaves_collection_and_the_pass_to_the_scheduler(monkeypatch):
+    import sys
+    from app.config import settings
+    from scripts import run_nightly_pipeline as script
+    ran = []
+
+    async def ingest():
+        ran.append("ingest")
+
+    async def pass_(**_kw):
+        ran.append("pass")
+    monkeypatch.setattr(script, "run_nightly", ingest)
+    monkeypatch.setattr(script, "run_analysis_pass", pass_)
+    monkeypatch.setattr(settings, "analysis_schedule_enabled", True)
+    monkeypatch.setattr(settings, "ingest_schedule_enabled", True)
+    monkeypatch.setattr(sys, "argv", ["run_nightly_pipeline"])
+    asyncio.run(script.main())
+    assert ran == []
+
+    monkeypatch.setattr(settings, "ingest_schedule_enabled", False)
+    asyncio.run(script.main())
+    assert ran == ["ingest"]
+
+    monkeypatch.setattr(sys, "argv", ["run_nightly_pipeline", "--force"])
+    ran.clear()
+    asyncio.run(script.main())
+    assert ran == ["ingest", "pass"]

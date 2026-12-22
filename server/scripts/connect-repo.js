@@ -231,6 +231,33 @@ export async function performRepoConnect(site, flags) {
       console.warn(`Config check failed to run: ${err.message} — run \`npm run audit-url-file-map -- --site-id ${siteId}\` manually before relying on this site's drafts.`);
     }
 
+    // The universal onboarding pass (onboarding/run-onboarding.js): maps where each page family's content really lives, picks the adapter
+    // that edits it, proves each with an in-memory probe edit, and gives one verdict. The adapter config it infers is a PROPOSAL, printed
+    // and kept in the finding for review — never written into url_file_map here. Best-effort, like the steps around it.
+    console.log('\nRunning universal onboarding (content sources, adapter selection, probe edits)...');
+    try {
+      const { runOnboarding, tarballRepo } = await import('../onboarding/run-onboarding.js');
+      const { recordFinding } = await import('../store/site-understanding.js');
+      const site = (await getSiteById(siteId)) || updated;
+      const repo = await tarballRepo(site);
+      try {
+        const r = await runOnboarding(site, { repo });
+        console.log(`  verdict: ${r.classification.level}`);
+        for (const reason of r.classification.reasons) console.log(`    - ${reason}`);
+        console.log(`  probes passed: ${r.probes.filter((p) => p.ok).length}/${r.probes.filter((p) => p.ok !== null).length}; proposed adapter entries: ${r.proposedMap.added.length} (review with: node server/scripts/onboard-site.js --site ${siteId} --proposal-out <file>)`);
+        for (const p of r.settings.problems) console.log(`    setting to fix: ${p.actionType} ${p.scope}: ${p.problem}`);
+        await recordFinding(siteId, {
+          category: 'onboarding', subject: 'classification',
+          finding: { level: r.classification.level, reasons: r.classification.reasons, stages: Object.fromEntries(Object.entries(r.stages).map(([k, v]) => [k, v.status])), proposedAdditions: r.proposedMap.added, unresolved: r.unresolved, settingsProblems: r.settings.problems },
+          evidence: r.probes.map((p) => ({ kind: 'probe-edit', detail: `${p.method} ${p.actionType} ${p.ok ? 'passed' : `failed: ${p.error || p.reason || 'checks'}`}`, source: p.file || String(p.scope) })).concat([{ kind: 'onboarding-run', detail: `stages: ${Object.keys(r.stages).join(' -> ')}`, source: 'onboarding/run-onboarding.js' }]),
+          confidence: r.classification.level === 'fully-supported' ? 0.9 : 0.6,
+          risk: 'low', status: 'discovered',
+        });
+      } finally { repo.cleanup(); }
+    } catch (err) {
+      console.warn(`  Onboarding pass failed to run: ${err.message} — run \`node server/scripts/onboard-site.js --site ${siteId}\` by hand.`);
+    }
+
     // Re-evaluate any recommendation this site already had sitting blocked
     // BEFORE this connect/reconfigure — the repo/url_file_map write above is
     // exactly the kind of fix refreshBlockedRecommendations exists to detect,

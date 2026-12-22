@@ -66,14 +66,21 @@ async def run_root_cause_analysis() -> None:
                     )
                 ).all()
             }
+            cache: dict = {}  # lookups that are the same for every insight of this client (see _analyze)
             for insight in insights:
                 if insight.id in already_analyzed:
                     continue
-                await _analyze(session, client.id, insight)
+                await _analyze(session, client.id, insight, cache)
+                # One insight per transaction: a whole client in one transaction held its insights locked for up to an hour, and the
+                # Insight Engine's delete-then-insert of those rows then timed out (2026-12-21: every later stage of the pass skipped).
+                await session.commit()
             await session.commit()
 
 
-async def _analyze(session: AsyncSession, client_id: int, insight: Insight) -> None:
+async def _analyze(session: AsyncSession, client_id: int, insight: Insight, cache: dict | None = None) -> None:
+    # Per-client memo: thousands of insights share the same metric/period, so the dimension list, top contributors and page/query
+    # movers were re-queried per insight (~5 s each; 2026-12-20 a single client took 8 hours).
+    cache = {} if cache is None else cache
     metric = await session.get(MetricCatalog, insight.metric_key)
     if metric is None:
         await _record_insufficient(session, client_id, insight.id, "unknown target metric")
@@ -104,7 +111,9 @@ async def _analyze(session: AsyncSession, client_id: int, insight: Insight) -> N
     baseline_change = float(site_stats.abs_change)
     period_end = site_stats.period_end
 
-    metric_dims = await iter_enabled_metric_dimensions(session)
+    if "metric_dims" not in cache:
+        cache["metric_dims"] = await iter_enabled_metric_dimensions(session)
+    metric_dims = cache["metric_dims"]
     candidate_dim_types = sorted({md.dimension_type for md in metric_dims if md.metric.metric_key == metric.metric_key})
 
     run = RootCauseAnalysisRun(client_id=client_id, insight_id=insight.id, method=METHOD, status="ok", max_depth_reached=0)
@@ -132,7 +141,11 @@ async def _analyze(session: AsyncSession, client_id: int, insight: Insight) -> N
                 period_type, period_end, baseline_change,
             )
         else:
-            top = await _top_contributor(session, client_id, metric.metric_key, dim_type, period_type, period_end, baseline_change)
+            # The baseline is fixed by (metric, period_type, period_end), so the result is too.
+            key = ("top", metric.metric_key, dim_type, period_type, period_end)
+            if key not in cache:
+                cache[key] = await _top_contributor(session, client_id, metric.metric_key, dim_type, period_type, period_end, baseline_change)
+            top = cache[key]
         if top is None:
             continue
         dims_with_data += 1
@@ -145,7 +158,7 @@ async def _analyze(session: AsyncSession, client_id: int, insight: Insight) -> N
         ))
 
     if metric.metric_key in GSC_METRIC_KEYS:
-        if await _add_page_query_leaf(session, client_id, run.id, root.id):
+        if await _add_page_query_leaf(session, client_id, run.id, root.id, cache):
             max_depth = max(max_depth, 2)
 
     run.max_depth_reached = max_depth
@@ -209,10 +222,13 @@ async def _dimension_value_stats(
     return dimension_value, row, share
 
 
-async def _add_page_query_leaf(session: AsyncSession, client_id: int, run_id: int, root_id: int) -> bool:
+async def _add_page_query_leaf(session: AsyncSession, client_id: int, run_id: int, root_id: int, cache: dict | None = None) -> bool:
+    cache = {} if cache is None else cache
     added = False
     for dim_type in ("page", "query"):
-        data = await get_page_query_top_movers_data(session, client_id, dim_type)
+        if ("movers", dim_type) not in cache:
+            cache[("movers", dim_type)] = await get_page_query_top_movers_data(session, client_id, dim_type)
+        data = cache[("movers", dim_type)]
         movers = [r for r in data["rows"] if r["clicks_change"] is not None]
         if not movers:
             continue

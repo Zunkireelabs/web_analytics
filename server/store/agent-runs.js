@@ -39,6 +39,12 @@ export async function getLatestAgentRuns(siteId, agentIds) {
   return rows;
 }
 
+// Both queries below pick each agent's newest run by id FIRST: with the jsonb expressions in the same SELECT as DISTINCT ON, Postgres
+// unpacked `facts` for every past run before discarding it (production: 430-4400 ms, 12-21 ms this way).
+const LATEST_RUN_IDS = `SELECT DISTINCT ON (agent_id) id FROM agent_runs
+          WHERE site_id = $1 AND agent_id = ANY($2)
+          ORDER BY agent_id, created_at DESC`;
+
 // Same "latest run per agent" selection as getLatestAgentRuns, minus the
 // payload: a persisted run's `facts`/`narrative`/`input` average ~26KB per row,
 // and the two callers that only need a status/timestamp (agent status list,
@@ -50,13 +56,13 @@ export async function getLatestAgentRuns(siteId, agentIds) {
 // insights, command-center) must keep using getLatestAgentRuns.
 export async function getLatestAgentRunSummaries(siteId, agentIds) {
   const { rows } = await query(
-    `SELECT DISTINCT ON (agent_id) id, agent_id, agent_version, status, error, took_ms, created_at,
+    `SELECT id, agent_id, agent_version, status, error, took_ms, created_at,
             CASE WHEN jsonb_typeof(facts->'findings') = 'array' THEN jsonb_array_length(facts->'findings') END AS finding_count,
             facts->'authorityScore' AS authority_score,
             facts->'siteScore'->'overall' AS site_score_overall
        FROM agent_runs
-      WHERE site_id = $1 AND agent_id = ANY($2)
-      ORDER BY agent_id, created_at DESC`,
+      WHERE id IN (${LATEST_RUN_IDS})
+      ORDER BY agent_id`,
     [siteId, agentIds]
   );
   return rows;
@@ -73,7 +79,7 @@ export async function getLatestFindings(siteId, agentIds) {
   // objects holding just those keys — so the mapping is unchanged. Measured on
   // production's latest runs: facts 1,168KB -> 550KB (53% smaller).
   const { rows: runs } = await query(
-    `SELECT DISTINCT ON (agent_id) agent_id, agent_version, status, narrative, created_at,
+    `SELECT agent_id, agent_version, status, narrative, created_at,
             jsonb_build_object('start', input->'start', 'end', input->'end') AS input,
             jsonb_build_object(
               'findings', facts->'findings',
@@ -82,8 +88,8 @@ export async function getLatestFindings(siteId, agentIds) {
               'linkCrawl', jsonb_build_object('checkedPages', facts->'linkCrawl'->'checkedPages')
             ) AS facts
        FROM agent_runs
-      WHERE site_id = $1 AND agent_id = ANY($2)
-      ORDER BY agent_id, created_at DESC`,
+      WHERE id IN (${LATEST_RUN_IDS})
+      ORDER BY agent_id`,
     [siteId, agentIds]
   );
   return runs

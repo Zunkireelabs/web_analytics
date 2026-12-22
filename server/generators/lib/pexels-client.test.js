@@ -89,14 +89,14 @@ describe('searchImage — real fetch behavior, mocked at the network boundary', 
 
   test('a strong match on a later, broader query beats a weak match on the specific title', async () => {
     global.fetch = mockFetchReturning({
-      'Understanding Zunkiree Labs Market Presence': [
+      'Understanding Zunkiree Labs AI Market Presence': [
         photo({ alt: 'Abstract blue background pattern', url: 'https://images.pexels.com/photos/1/abstract.jpeg' }),
       ],
       'artificial intelligence technology': [
         photo({ alt: 'Artificial intelligence technology concept with neural network visualization', url: 'https://images.pexels.com/photos/2/ai.jpeg' }),
       ],
     });
-    const result = await searchImage(['Understanding Zunkiree Labs Market Presence', 'artificial intelligence technology']);
+    const result = await searchImage(['Understanding Zunkiree Labs AI Market Presence', 'artificial intelligence technology']);
     assert.equal(result.url, 'https://images.pexels.com/photos/2/ai.jpeg');
   });
 
@@ -133,11 +133,11 @@ describe('searchImage — real fetch behavior, mocked at the network boundary', 
       'Overcoming Struggles': [
         photo({ alt: 'Person in a wheelchair struggling on a staircase', url: 'https://images.pexels.com/photos/1/wheelchair.jpeg' }),
       ],
-      'artificial intelligence technology': [
-        photo({ alt: 'Artificial intelligence technology concept with neural network visualization', url: 'https://images.pexels.com/photos/2/ai.jpeg' }),
+      'business technology': [
+        photo({ alt: 'Business technology team working in a modern office', url: 'https://images.pexels.com/photos/2/ai.jpeg' }),
       ],
     });
-    const result = await searchImage(['Overcoming Struggles', 'artificial intelligence technology']);
+    const result = await searchImage(['Overcoming Struggles', 'business technology']);
     assert.equal(result.url, 'https://images.pexels.com/photos/2/ai.jpeg');
   });
 
@@ -225,11 +225,11 @@ describe('searchImage — real fetch behavior, mocked at the network boundary', 
       'Exploring the Best IT Companies in': [
         photo({ alt: 'Spectacular view of snow-capped Machhapuchchhre peak surrounded by clouds in Nepal', url: 'https://images.pexels.com/photos/1/mountain.jpeg' }),
       ],
-      'artificial intelligence technology': [
-        photo({ alt: 'Artificial intelligence technology concept with neural network visualization', url: 'https://images.pexels.com/photos/2/ai.jpeg' }),
+      'business technology': [
+        photo({ alt: 'Business technology team working in a modern office', url: 'https://images.pexels.com/photos/2/ai.jpeg' }),
       ],
     });
-    const result = await searchImage(['Exploring the Best IT Companies in Nepal', 'artificial intelligence technology']);
+    const result = await searchImage(['Exploring the Best IT Companies in Nepal', 'business technology']);
     assert.equal(result.url, 'https://images.pexels.com/photos/2/ai.jpeg');
   });
 
@@ -259,11 +259,11 @@ describe('searchImage — real fetch behavior, mocked at the network boundary', 
       'Modern Business Culture in Practice': [
         photo({ alt: 'A cozy cafe interior with a barista preparing espresso, modern culture in a coffee shop', url: 'https://images.pexels.com/photos/1/cafe.jpeg' }),
       ],
-      'artificial intelligence technology': [
-        photo({ alt: 'Artificial intelligence technology concept with neural network visualization', url: 'https://images.pexels.com/photos/2/ai.jpeg' }),
+      'business technology': [
+        photo({ alt: 'Business technology team working in a modern office', url: 'https://images.pexels.com/photos/2/ai.jpeg' }),
       ],
     });
-    const result = await searchImage(['Modern Business Culture in Practice', 'artificial intelligence technology']);
+    const result = await searchImage(['Modern Business Culture in Practice', 'business technology']);
     assert.equal(result.url, 'https://images.pexels.com/photos/2/ai.jpeg');
   });
 
@@ -272,11 +272,11 @@ describe('searchImage — real fetch behavior, mocked at the network boundary', 
       'Growing Business Innovation in Nepal': [
         photo({ alt: 'An artisan hand-weaving traditional handicraft on a loom, showing local craftsmanship and innovation', url: 'https://images.pexels.com/photos/1/handicraft.jpeg' }),
       ],
-      'artificial intelligence technology': [
-        photo({ alt: 'Artificial intelligence technology concept with neural network visualization', url: 'https://images.pexels.com/photos/2/ai.jpeg' }),
+      'business technology': [
+        photo({ alt: 'Business technology team working in a modern office', url: 'https://images.pexels.com/photos/2/ai.jpeg' }),
       ],
     });
-    const result = await searchImage(['Growing Business Innovation in Nepal', 'artificial intelligence technology']);
+    const result = await searchImage(['Growing Business Innovation in Nepal', 'business technology']);
     assert.equal(result.url, 'https://images.pexels.com/photos/2/ai.jpeg');
   });
 
@@ -300,4 +300,15 @@ describe('pexelsPhotoIdFromUrl', () => {
     assert.equal(pexelsPhotoIdFromUrl('https://example.com/a.jpg'), null);
     assert.equal(pexelsPhotoIdFromUrl(null), null);
   });
+});
+
+test('an AI or robot picture is used only for a post about AI', async () => {
+  process.env.PEXELS_API_KEY = 'k'; process.env.BLOG_IMAGES_ENABLED = 'true';
+  const robot = photo({ alt: 'White robot toy moving parent' });
+  const realFetch = global.fetch;
+  global.fetch = mockFetchReturning({ 'moving parent': [robot], 'robot moving parent': [robot] });
+  try {
+    assert.equal(await searchImage(['moving parent']), null);
+    assert.ok(await searchImage(['robot moving parent']));
+  } finally { global.fetch = realFetch; process.env = { ...ORIG_ENV }; }
 });

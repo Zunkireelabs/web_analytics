@@ -398,7 +398,7 @@ export async function run({
   }
 
   const facts = {
-    checkedPages: withScreenshots.map((p) => p.url),
+    checkedPages: Array.isArray(parsed) ? withScreenshots.map((p) => p.url) : [],
     candidatesFlagged: deduped.length,
     confirmedAutonomous: findings.length,
     manualReview: manualCreated,
@@ -410,5 +410,9 @@ export async function run({
       `${findings.length} confirmed safe to auto-fix and ${manualCreated} left for manual review.`
     : `Checked ${withScreenshots.length} real page(s); no visual defects of the known, fixable shapes were flagged.`;
 
+  // No readable answer from the vision model means nothing was looked at, which is not a clean result.
+  if (!Array.isArray(parsed)) {
+    return { meta, status: 'insufficient-data', facts, narrative: null, message: 'The visual check returned no readable answer, so no page was assessed.', generatedAt: new Date().toISOString() };
+  }
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString() };
 }

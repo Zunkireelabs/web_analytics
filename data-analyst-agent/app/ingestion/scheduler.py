@@ -132,7 +132,13 @@ async def _recover_after_start() -> None:
             return
         pass_id, attempts = found
         logger.warning("resuming interrupted analysis pass %s (attempt %s of %s): only its unfinished stages run", pass_id, attempts + 1, settings.analysis_resume_max_attempts)
-        await run_analysis_pass(owner=SCHEDULER, resume_pass_id=pass_id)
+        # Same deadline as the nightly pass: without one, a resumed pass ran 20+ hours (2026-12-20) and overlapped the next night's.
+        await run_with_deadline(run_analysis_pass(owner=SCHEDULER, resume_pass_id=pass_id), settings.analysis_pass_timeout_seconds, "Resumed analysis run")
+    except DeadlineExceeded:
+        try:
+            await recover_interrupted_runs(scheduler_owned_only=True)
+        except Exception:  # noqa: BLE001
+            logger.exception("closing the rows of the timed-out resumed analysis pass failed")
     except PassIncomplete as exc:
         logger.error("Resumed analysis pass did NOT complete: %s", exc)
     except Exception:  # noqa: BLE001

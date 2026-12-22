@@ -91,7 +91,7 @@ export async function run({ siteId, start, end, pageCache, params }) {
   const facts = {
     rangeStart: start, rangeEnd: end,
     batchSize: batch.length,
-    checkedPages: batch, // this run's rotation batch — see security-headers.js facts for why
+    checkedPages: batch.filter((p) => reachable.some((r) => r.page === p)), // only pages actually read: silence about an unread page is not a fix
     pagesChecked: reachable.length,
     avgInternalLinkCount: Math.round((reachable.reduce((s, r) => s + r.internalLinkCount, 0) / reachable.length) * 10) / 10,
     findings,

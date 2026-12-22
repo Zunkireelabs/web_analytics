@@ -4,7 +4,7 @@ recommendations -> Action Center -> auto-remediation path unchanged.
 
 Per active client, best-effort (one tenant failing never stops the others):
   1. resolve earlier predictions whose week has now fully landed (actual + error)
-  2. forecast next 3 weeks of clicks and impressions, log them
+  2. forecast next 4 weeks (28 days) of clicks and impressions, log them
   3. score every page's chance of losing clicks next week, keep the likely ones
   4. find queries that can grow
 Weekly, across ALL clients: retrain the pooled model on anonymous feature rows only."""

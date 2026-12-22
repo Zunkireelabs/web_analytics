@@ -16,7 +16,7 @@ import pandas as pd
 MIN_TRAIN = 6
 MIN_WEEKS = MIN_TRAIN + 3   # the backtest needs 3 scored origins; with 8 weeks it only gets 2 and forecasts nothing
 MAX_ORIGINS = 8
-HORIZON = 3
+HORIZON = 4  # 28 days ahead (owner decision 2026-12-22)
 
 
 def _pred_last(y: np.ndarray, h: int) -> float:

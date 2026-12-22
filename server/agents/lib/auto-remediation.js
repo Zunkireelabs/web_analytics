@@ -443,7 +443,13 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
   const allActEvidence = await listActionableAnalystEvidence(siteId).catch(() => []);
   const actEvidence = recentActEvidence(allActEvidence, { maxAgeMs: evidenceMaxAgeMs });
   if (allActEvidence.length && !actEvidence.length) console.warn(`[auto-remediation] ${clientLabel}: the analyst's evidence is older than ${Math.round(evidenceMaxAgeMs / 86_400_000)} days (${allActEvidence.length} finding(s), none recent) — the analyst lane uses the pages declining now instead.`);
-  const analystFindingIds = actEvidence.length ? new Set(actEvidence.map((e) => e.finding_id)) : null;
+  let analystFindingIds = actEvidence.length ? new Set(actEvidence.map((e) => e.finding_id)) : null;
+  // Predicted growth keywords are the analyst's work too, so they share its 20 slots. They have no evidence row of their own.
+  const predictedIds = candidates.flatMap((r) => r.finding_ids || []).filter((id) => String(id).startsWith('analyst-outlook:'));
+  if (predictedIds.length) {
+    const base = analystFindingIds || candidates.filter((r) => declines.has(r.params?.page || r.page)).flatMap((r) => r.finding_ids || []);
+    analystFindingIds = new Set([...base, ...predictedIds]);
+  }
   const decliningCandidates = analystFindingIds
     ? candidates.filter((r) => (r.finding_ids || []).some((fid) => analystFindingIds.has(fid)))
     : candidates.filter((r) => declines.has(r.params?.page || r.page));

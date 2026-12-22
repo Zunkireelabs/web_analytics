@@ -1,0 +1,6 @@
+plumbing:
+  - q: "Do you work weekends?"
+    a: "Yes, seven days a week."
+heating:
+  - q: "How long does a service take?"
+    a: "About an hour."
