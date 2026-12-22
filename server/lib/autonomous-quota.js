@@ -117,7 +117,9 @@ export function laneBudgets({
   // "never 100 analytics + 20 analyst" structurally impossible rather than a
   // convention.
   const analyticsCeiling = Math.max(0, ceiling - analystBudget);
-  const analyticsBudget = Math.min(Math.max(0, analyticsCandidates), analyticsCeiling);
+  // Analyst findings beyond its 20 compete for whatever other work leaves empty (owner, 2026-12-21): 20 is its floor, not its maximum.
+  const analystOverflow = Math.max(0, analystCandidates - ANALYST_MAX);
+  const analyticsBudget = Math.min(Math.max(0, analyticsCandidates) + analystOverflow, analyticsCeiling);
 
   const dailyLimit = analyticsBudget + analystBudget;
   // What is still shippable RIGHT NOW, after everything already shipped

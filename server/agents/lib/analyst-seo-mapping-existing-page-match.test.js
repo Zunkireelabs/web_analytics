@@ -43,6 +43,7 @@ mock.module(resolve('./page-content.js'), {
     isPrivateOrLocalHost: () => false,
     fetchResponseHeaders: async () => ({}),
     isCompressedEncoding: () => false,
+    fetchHtml: async () => ({ ok: false }),
   },
 });
 mock.module(resolve('../../llm.js'), {

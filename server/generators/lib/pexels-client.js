@@ -281,10 +281,18 @@ export function pexelsPhotoIdFromUrl(url) {
 // call.
 const MAX_PEXELS_PAGES = 2;
 
+// AI and robot pictures are only for posts about AI: a penalty was not enough (a robot on "Moving my mum", an "ARTIFICIAL INTELLIGENCE" typewriter on a scholarship post, 2026-12-20).
+const AI_PHOTO = /\b(artificial intelligence|robots?|robotic|humanoid|cyborg)\b/i;
+const AI_SUBJECT = /\b(ai|artificial|robots?|robotics|automation|machine learning)\b/i;
+
+const DEFAULT_FALLBACK = 'artificial intelligence technology';
+
 export async function searchImage(queries, { perPage = 5, excludePhotoIds } = {}) {
   const list = (Array.isArray(queries) ? queries : [queries]).filter(Boolean);
   if (!configured() || !list.length) return null;
 
+  // The built-in AI fallback says nothing about the post or the site, so it is not evidence of an AI subject.
+  const aboutAi = list.some((q) => q !== DEFAULT_FALLBACK && AI_SUBJECT.test(q));
   for (const query of list) {
     const terms = significantWords(query);
     if (!terms.length) continue;
@@ -301,6 +309,7 @@ export async function searchImage(queries, { perPage = 5, excludePhotoIds } = {}
       for (const photo of photos) {
         if (excludePhotoIds?.has(photo.id)) continue;
         if (hasSensitiveContent(photo.alt)) continue;
+        if (!aboutAi && AI_PHOTO.test(photo.alt || '')) continue;
         if (hasBrandMention(photo.alt)) continue;
         if (isOffTopicCliche(photo.alt)) continue;
         const score = scoreCandidate(photo, terms);
@@ -318,7 +327,7 @@ export async function searchImage(queries, { perPage = 5, excludePhotoIds } = {}
 // what a reader expects to see); a broad, always-on-topic fallback last, so a
 // post about a narrow product feature still has a shot at a relevant AI/tech
 // image rather than returning nothing.
-export function buildImageQueries({ title, topic, fallback = 'artificial intelligence technology' } = {}) {
+export function buildImageQueries({ title, topic, fallback = DEFAULT_FALLBACK } = {}) {
   const queries = [];
   if (title) queries.push(title);
   if (topic && topic !== title) queries.push(topic);

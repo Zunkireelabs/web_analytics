@@ -29,6 +29,7 @@ import { repairSiteTemplates } from '../agents/lib/template-repair.js';
 import { syncFromGrounded, getRecommendations, recheckRecommendation } from '../agents/lib/recommendation-coordinator.js';
 
 import { acceptDriftChange } from '../agents/lib/seo-drift-accept.js';
+import { dismissOwnRecommendation } from '../agents/lib/recommendation-dismiss.js';
 
 import { autoRemediateSafeRecommendations } from '../agents/lib/auto-remediation.js';
 
@@ -2414,6 +2415,16 @@ router.post('/action-center/recommendations/:id/accept-change', async (req, res,
     res.json(await acceptDriftChange(req.siteId, req.params.id));
   } catch (e) {
     if (e.status) return respondWithStatusError(res, e, 'This change could not be accepted right now.');
+    next(e);
+  }
+});
+
+// A person closes one open recommendation of their own project as "not worth acting on" (a sign-in or search page that is not content, for example).
+router.post('/action-center/recommendations/:id/dismiss', async (req, res, next) => {
+  try {
+    res.json(await dismissOwnRecommendation(req.siteId, req.params.id));
+  } catch (e) {
+    if (e.status) return respondWithStatusError(res, e, 'This recommendation could not be dismissed right now.');
     next(e);
   }
 });

@@ -154,3 +154,13 @@ describe('field shifts', () => {
   });
   test('no field figure, no field shift', () => assert.deepEqual(buildShifts({ industry: null }), []));
 });
+
+test('buildFound: each analyst finding says what happened to it, in plain words', async () => {
+  const { buildFound } = await import('./analyst-outlook.js');
+  const out = buildFound([
+    { id: 1, page: 'https://x.com/a::', issue: 'Growth opportunity on https://x.com/a:: — 1 corroborating signal(s)', recommendation_type: 'meta-title', created_at: 'c', draft_status: 'implemented', implemented_at: 'i' },
+    { id: 2, page: 'topic::moving costs', issue: 'Keyword gap: moving costs', recommendation_type: 'blog-outline', created_at: 'c', draft_status: null },
+  ]);
+  assert.deepEqual(out.map((f) => [f.where, f.stage, f.at]), [['/a', 'fixed', 'i'], ['moving costs', 'found', 'c']]);
+  assert.equal(out[0].reason, 'This page can win more searches');
+});

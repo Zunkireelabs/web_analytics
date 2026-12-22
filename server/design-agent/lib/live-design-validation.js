@@ -615,9 +615,11 @@ function profileVocabulary(profile) {
 function templateVocabulary(componentTemplates) {
   const out = new Set();
   for (const t of Object.values(componentTemplates || {})) {
-    for (const part of [t?.wrapper, t?.row]) {
+    // A related-guides card is stored as {card, section}; its renderer adds `not-prose` (a style opt-out, not new design).
+    for (const part of [t?.wrapper, t?.row, t?.card, t?.section]) {
       for (const m of String(part || '').matchAll(/class="([^"]*)"/g)) classTokens(m[1]).forEach((c) => out.add(c));
     }
+    if (t?.section) out.add('not-prose');
   }
   return out;
 }

@@ -1,4 +1,5 @@
 import { findOpenRecommendation, insertRecommendation, mergeIntoRecommendation, refreshRecommendationBlockState, listOpenRecommendations, listOpenBlockedRecommendations, closeStaleRecommendations, markRecommendationsUnfixable, getRecommendationById, closeRecommendation } from '../../store/recommendations.js';
+import { decideRecheck } from './nightly-recheck.js';
 import { isUnshippablePaginationFix } from './paginated-pages.js';
 import { getLiveDraftsByFindingId } from '../../store/drafts.js';
 import { attemptSummaryByFinding } from '../../store/recommendation-attempts.js';
@@ -698,6 +699,10 @@ export async function recheckRecommendation(siteId, recommendationId, { refreshE
       && recommendationPageKey({ generatorId: f.reportOnly.kind, params: { page: f.reportOnly.page || '' } }) === rec.page)
   ));
   if (!match) {
+    // Same rule as the nightly re-check: an agent that did not complete, or did not read this page, proves nothing.
+    if (decideRecheck({ ...rec, page: checkPage }, output, () => null) === 'unverified') {
+      return { status: 'open', changed: false, reason: 'This page could not be checked right now — it stays open until the next run.' };
+    }
     await closeRecommendation(rec.id);
     return { status: 'superseded', changed: true };
   }

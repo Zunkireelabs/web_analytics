@@ -53,12 +53,14 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { getSiteById } from '../store/read.js';
 import { getRepoTree, getFileContent } from '../github/client.js';
-import { baseBranch } from '../implementers/lib/github-ops.js';
+import { baseBranch, fileVersion } from '../implementers/lib/github-ops.js';
 import { enforceVisibleFaqCap } from './enforce-visible-faq-cap.js';
 import { repairSiteMarkerStyling } from './repair-site-marker-styling.js';
 import { repairNewContentFrontmatter } from './repair-newcontent-frontmatter.js';
 import { stripPlaceholderContent } from './strip-placeholder-content.js';
 import { fixCollectionSelfInclusion } from './fix-collection-self-inclusion.js';
+import { relatedEntries } from '../implementers/lib/related-front-matter.js';
+import { upgradeLinkLists } from '../implementers/lib/link-list-cards.js';
 import { enqueue as enqueueShippingWork, markPrepared as markShippingWorkPrepared } from '../store/shipping-queue.js';
 
 // Everything these repairs touch lives under src/ — SEOAI markers, Eleventy
@@ -127,9 +129,13 @@ export async function repairSiteContentLive(siteId, { dryRun = false } = {}) {
 
     // Diff every fetched file against what's now on disk in the temp dir.
     const edits = [];
+    // Folders whose posts list related articles in front matter: the layout draws them, so links belong in that list.
+    const dirOf = (p) => p.slice(0, p.lastIndexOf('/'));
+    const relatedDirs = new Set([...original].filter(([p, c]) => p.endsWith('.md') && relatedEntries(c) !== null).map(([p]) => dirOf(p)));
     for (const [relPath, before] of original) {
-      const after = await fsReadFile(path.join(tempDir, relPath), 'utf8').catch(() => null);
-      if (after != null && after !== before) edits.push({ path: relPath, content: after });
+      let after = await fsReadFile(path.join(tempDir, relPath), 'utf8').catch(() => null);
+      if (after != null) after = await upgradeLinkLists(site, after, { templates, usesRelated: relPath.endsWith('.md') && relatedDirs.has(dirOf(relPath)) });
+      if (after != null && after !== before) edits.push({ path: relPath, content: after, base: fileVersion(before) });
     }
 
     report.changedFiles = edits.map((e) => e.path);
@@ -152,7 +158,7 @@ export async function repairSiteContentLive(siteId, { dryRun = false } = {}) {
     // message can still describe exactly what changed.
     const commitMessage = `Repair shipped content to match the site's own design (${edits.length} file(s))\n\n`
       + 'No text changed. Re-renders SEOAI-marker and data-array content through this site\'s current '
-      + 'component templates, enforces visible_faq_cap, aligns generated blog front matter with its '
+      + 'component templates, turns plain internal-link lists into cards, enforces visible_faq_cap, aligns generated blog front matter with its '
       + 'directory\'s own contract, and removes any section that still carries an unresolved citation '
       + 'or an invented competitor.\n\n'
       + `${edits.map((e) => `- ${e.path}`).join('\n')}\n\n`

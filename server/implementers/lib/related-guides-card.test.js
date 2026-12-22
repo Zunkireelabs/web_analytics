@@ -92,3 +92,13 @@ test('a card slot the site fills with uncaptured data is dropped, and a decorati
   assert.match(r.html, /cv-card/);
   assert.deepEqual(findEmptyWrappers(r.html), []);
 });
+
+test('a background-image picture and a category label belong to one article, not to the design', async () => {
+  const { extractRelatedGuidesCard: extract, renderRelatedGuides: render } = await import('./related-guides-card.js');
+  const card = (n) => `<a href="/${n}" class="zb-card"><div class="zb-card__img" style="background-image:url('/own-${n}.jpg')"></div><div class="zb-card__body"><span class="zb-cat">Hair</span><h3>T${n}</h3><p>D</p></div></a>`;
+  const t = extract(`<section><h2>More guides</h2><div>${card(1)}${card(2)}</div></section>`);
+  const { html } = render(t, [{ url: '/a', title: 'A', image: '/a.jpg' }, { url: '/b', title: 'B' }]);
+  assert.match(html, /url\('\/a\.jpg'\)/);
+  assert.doesNotMatch(html, /own-|Hair/);
+  assert.equal((html.match(/zb-card__img/g) || []).length, 1, 'no picture, no empty box');
+});

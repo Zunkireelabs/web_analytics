@@ -112,9 +112,9 @@ jobs:
             # LLM_WORKER_FALLBACK is deliberately not set: with the laptop closed, the call waits for tomorrow instead of going to the paid API.
             LLM_WORKER_MODE=on
             LLM_WORKER_TOKEN=${{ secrets.LLM_WORKER_TOKEN }}
-            # The worker's day ends at 18:00 Nepal time (owner, 2026-12-08; was 16:00): fixes are written 10:30-18:00, each client's one PR opens at 18:00,
-            # and merged batches are promoted to main at 19:00 (lib/worker-session.js derives every one of these from this value).
-            WORKER_CUTOFF_TIME=18:00
+            # The worker's day and delivery time, Nepal time (owner, 2026-12-20; was 18:00): each client's one PR opens at 17:30
+            # and merged batches are promoted to main at 18:30 (lib/worker-session.js derives every one of these from this value).
+            WORKER_CUTOFF_TIME=17:30
 
             # ── Analyst findings reach the fix queue the same night ───────
             ANALYST_SYNC_CRON_SCHEDULE=0 0,3 * * *
@@ -123,6 +123,9 @@ jobs:
             BLOG_DAY_EVERY_N_DAYS=3
             BLOG_DAY_START=2026-11-25
             BLOG_DAY_MAX_BLOGS=5
+
+            # Self-repair may restore abandoned blogs that now pass the gate and fill a blog setting from the client's own posts (owner, 2026-12-20).
+            SELF_REPAIR_ACT=on
 
             # ── Visual gate (owner, 2026-12-07) ───────────────────────────
             VISUAL_GATE_MODE=log

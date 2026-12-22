@@ -17,6 +17,7 @@ const resolve = (p) => new URL(p, import.meta.url).href;
 let llmResponse;   // array, or an Error to reject with
 let llmQueue = []; // when set, answers for the first calls in order (then llmResponse)
 let pageFetch;
+let siteMap;
 let rankingPages;
 
 mock.module(resolve('../llm.js'), {
@@ -38,7 +39,7 @@ mock.module(resolve('../agents/lib/page-content.js'), {
 
 mock.module(resolve('../store/read.js'), {
   namedExports: {
-    getSiteById: async () => ({ id: 1, website_domain: 'example.com' }),
+    getSiteById: async () => ({ id: 1, website_domain: 'example.com', url_file_map: siteMap }),
     getSearchPerformanceRange: async () => rankingPages,
   },
 });
@@ -48,6 +49,7 @@ const { generate, meta } = await import('./internal-links.js');
 const SOURCE = 'https://example.com/source';
 
 beforeEach(() => {
+  siteMap = null;
   llmQueue = [];
   pageFetch = { ok: true, analysis: { bodyText: 'Real body text about hiking boots and trail maintenance.' } };
   rankingPages = [
@@ -108,6 +110,13 @@ describe('internal-links generator — candidate selection', () => {
     assert.deepEqual(content.suggestions, []);
     assert.match(content.note, /No other ranking pages/i);
     assert.match(summary, /No internal link candidates/i);
+  });
+
+  test('a target the page map cannot resolve is never offered', async () => {
+    siteMap = { pages: { '/boots': 'boots.html' } };
+    llmResponse = [{ anchorText: 'trails', targetUrl: 'https://example.com/trails', rationale: 'r' }];
+    const { content } = await generate({ siteId: 1, params: { page: SOURCE } });
+    assert.deepEqual(content.suggestions, []);
   });
 
   test('with no candidates it returns an empty draft instead of calling the model', async () => {

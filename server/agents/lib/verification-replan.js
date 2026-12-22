@@ -49,10 +49,10 @@ export async function planReplan(siteId, { db, getSite, probe = liveProbe, exclu
   if (!origin) throw new Error(`Site ${siteId} has no website domain, so a public URL cannot be built.`);
 
   const { rows } = await db.query(
-    `SELECT v.id, v.site_id, v.draft_id, v.generator_id, v.outcome, v.method, v.page_url, v.deployment_id, v.memory_ref_id,
+    `SELECT v.id, v.site_id, v.draft_id, v.generator_id, v.outcome, v.method, v.page_url, v.expected, v.deployment_id, v.memory_ref_id,
             d.status AS draft_status, d.action_type, d.target_file_path, d.content, d.input, d.finding_id, d.finding_origin, d.source
        FROM fix_verifications v JOIN drafts d ON d.id = v.draft_id AND d.site_id = v.site_id
-      WHERE v.site_id = $1 AND v.outcome = 'unverifiable' AND v.method = 'unverifiable'
+      WHERE v.site_id = $1 AND ((v.outcome = 'unverifiable' AND v.method = 'unverifiable') OR (v.outcome = 'still-present' AND v.method = 'page-content'))
         AND v.generator_id = ANY($2) AND d.status = 'implemented'
       ORDER BY v.id`,
     [siteId, [...REPLAN_GENERATORS]],
@@ -67,9 +67,10 @@ export async function planReplan(siteId, { db, getSite, probe = liveProbe, exclu
     if (!path) { hold(file ? `file is not inside the configured folder "${dirOf(site)}/" (or is not a post file): no public URL` : 'no file recorded and no title to derive a URL from'); continue; }
     const plan = verificationMethodFor(r, { siteOrigin: origin, newPageUrl: path });
     if (plan.method !== VERIFICATION_METHOD.PAGE_CONTENT) { hold(`would not become a page-content check (${plan.method})`); continue; }
+    if (r.outcome === 'still-present' && r.expected?.needle === plan.expected.needle) { hold('the live page was already checked for this exact title and did not have it'); continue; }
     const live = await probe(plan.target, plan.expected);
     if (!live.ok) { hold(live.reason); continue; }
-    eligible.push({ id: r.id, siteId, draftId: r.draft_id, file, dir: dirOf(site), url: plan.target, needle: plan.expected.needle, deploymentId: r.deployment_id, memoryRefId: r.memory_ref_id });
+    eligible.push({ id: r.id, siteId, draftId: r.draft_id, file, dir: dirOf(site), url: plan.target, needle: plan.expected.needle, deploymentId: r.deployment_id, memoryRefId: r.memory_ref_id, outcome: r.outcome, method: r.method });
   }
   return { siteId, candidates: rows.length, eligible: eligible.slice(0, cap(maxRows)), deferredByBatchLimit: Math.max(0, eligible.length - cap(maxRows)), held };
 }
@@ -90,22 +91,22 @@ export async function applyReplan(siteId, { db, getSite, probe, excludeIds, maxR
     if (inFlight.length && !dryRun) throw new Error(`in flight: ${inFlight.length}+ re-planned rows (site ${inFlight[0].site_id}, row ${inFlight[0].id}) are still waiting for the worker; wait for one pass or roll that run back first; nothing written`);
     const ids = plan.eligible.map((e) => e.id);
     const { rows: locked } = await client.query(
-      `SELECT * FROM fix_verifications WHERE id = ANY($1) AND site_id = $2 AND outcome = 'unverifiable' AND method = 'unverifiable' ORDER BY id FOR UPDATE`,
+      `SELECT * FROM fix_verifications WHERE id = ANY($1) AND site_id = $2 AND outcome IN ('unverifiable', 'still-present') ORDER BY id FOR UPDATE`,
       [ids, siteId],
     );
-    if (locked.length !== ids.length) throw new Error(`drift: ${ids.length} rows planned but ${locked.length} are still unverifiable; nothing written`);
+    if (locked.length !== ids.length) throw new Error(`drift: ${ids.length} rows planned but ${locked.length} can still be re-planned; nothing written`);
     const byId = new Map(locked.map((r) => [r.id, r]));
     const at = new Date().toISOString();
     for (const e of plan.eligible) {
       const prev = byId.get(e.id);
       if (prev.draft_id !== e.draftId) throw new Error(`drift: row ${e.id} now belongs to another draft; nothing written`);
       const previous = Object.fromEntries(SNAPSHOT_COLUMNS.map((c) => [c, prev[c] ?? null]));
-      const evidence = { replan: { runId, at, by, reason: 'urlPattern configured: public URL known, re-planned as page-content', previous } };
+      const evidence = { replan: { runId, at, by, reason: 're-planned as a title check on the public URL', previous } };
       const res = await client.query(
         `UPDATE fix_verifications
             SET method = 'page-content', page_url = $2, expected = $3::jsonb, outcome = 'pending', evidence = $4::jsonb, verify_after = now()
-          WHERE id = $1 AND site_id = $5 AND draft_id = $6 AND outcome = 'unverifiable' AND method = 'unverifiable'`,
-        [e.id, e.url, JSON.stringify({ needle: e.needle }), JSON.stringify(evidence), siteId, e.draftId],
+          WHERE id = $1 AND site_id = $5 AND draft_id = $6 AND outcome = $7 AND method = $8`,
+        [e.id, e.url, JSON.stringify({ needle: e.needle }), JSON.stringify(evidence), siteId, e.draftId, e.outcome, e.method],
       );
       if (res.rowCount !== 1) throw new Error(`row ${e.id} was not updated exactly once (${res.rowCount}); nothing written`);
       report.written += 1;
@@ -119,6 +120,28 @@ export async function applyReplan(siteId, { db, getSite, probe, excludeIds, maxR
   } finally {
     client.release();
   }
+}
+
+// The worker's own pass: no person, no route. Stops after the first site that writes, because applyReplan allows one unchecked batch at a time.
+// shortcut: held rows are fetched again on every pass; add a retry-after stamp if the held list grows past a few dozen.
+export async function autoReplan({ db, getSite, probe, apply = applyReplan } = {}) {
+  const { rows } = await db.query(
+    `SELECT DISTINCT v.site_id FROM fix_verifications v JOIN sites s ON s.id = v.site_id
+      WHERE v.generator_id = ANY($1) AND v.outcome IN ('unverifiable', 'still-present')
+        AND s.url_file_map->'newContentTargets'->'blog-outline'->>'urlPattern' IS NOT NULL
+      ORDER BY v.site_id`,
+    [[...REPLAN_GENERATORS]],
+  );
+  for (const { site_id: siteId } of rows) {
+    try {
+      const report = await apply(siteId, { db, getSite, probe, dryRun: false, by: 'worker' });
+      if (report.written) return { siteId, written: report.written, runId: report.runId };
+    } catch (err) {
+      if (/^in flight/.test(err.message)) return null;
+      console.error(`[verification-replan] site ${siteId}: ${err.message}`);
+    }
+  }
+  return null;
 }
 
 export async function rollbackReplan(siteId, runId, { db, dryRun = true } = {}) {

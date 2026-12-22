@@ -7,12 +7,26 @@ const site = { id: 3, url_file_map: { siteRoot: {
   designProfile: { typography: { body: 'text-base' }, pages: [{ url: 'https://x.test/blog/b', sections: [{ role: 'content', classes: 'captured-only-class' }] }] },
   componentTemplates: { faq: { wrapper: '<div class="faq-wrap">{{ROWS}}</div>', row: '<div class="faq-row">{{Q}}</div>' } },
 } } };
-const run = (after, { draft = { id: 1, action_type: 'faq', input: { page: '/blog/b' } }, mode = 'enforce', base = BASE } = {}) => {
+const run = (after, { draft = { id: 1, action_type: 'faq', input: { page: '/blog/b' } }, mode = 'enforce', base = BASE, saved = [] } = {}) => {
   const records = [];
-  return validatePageDesignIntegrity(site, draft, [{ path: 'src/b.njk', content: after }], { fetchFile: async () => (base == null ? null : { content: base }), mode, record: async (id, r) => records.push(r) }).then((r) => ({ r, records }));
+  return validatePageDesignIntegrity(site, draft, [{ path: 'src/b.njk', content: after }], { fetchFile: async () => (base == null ? null : { content: base }), mode, record: async (id, r) => records.push(r), savedMarkup: async () => saved }).then((r) => ({ r, records }));
 };
 
 describe('validatePageDesignIntegrity', () => {
+  test('a FAQ may use a class its own live page shows, whatever the file type; other edits may not', async () => {
+    const block = BASE.replace('</main>', '<div class="cta__copy">Q</div></main>');
+    const go = (action_type) => validatePageDesignIntegrity(site, { action_type, input: { page: '/blog/b' } }, [{ path: 'src/b.astro', content: block }], { fetchFile: async () => ({ content: BASE }), fetchPage: async () => '<div class="cta__copy"></div>', savedMarkup: async () => [], mode: 'enforce' });
+    assert.equal((await go('qa-content')).ok, true);
+    assert.equal((await go('expand-content')).ok, false);
+  });
+  test('a component saved from this site passes with its own classes and <style>; anything changed is still refused', async () => {
+    const style = '<style>[data-seoai-c="faq-1"]{color:red}</style>';
+    const saved = [`<div class="max-w-content divide-navy-100">{{ROWS}}${style}</div>`];
+    const block = (css) => BASE.replace('</main>', `<div class="max-w-content divide-navy-100">Q${css}</div></main>`);
+    assert.equal((await run(block(style), { saved })).r.ok, true);
+    assert.equal((await run(block(style))).r.ok, false, 'not saved from this site');
+    assert.equal((await run(block(style.replace('red', 'blue')), { saved })).r.ok, false, 'a different <style>');
+  });
   test('allowed vocabulary: the file\'s own classes, the captured design, verified templates and THIS page\'s captured sections', async () => {
     const { r } = await run(BASE.replace('</main>', '<div class="faq-wrap faq-row text-base captured-only-class post-wrap"></div></main>'));
     assert.equal(r.ok, true);
@@ -81,4 +95,15 @@ describe('an added content block must carry classes (unstyled-block)', () => {
   test('an edit that adds no block at all (a paragraph, a text change) is untouched', async () => {
     assert.equal((await run(BASE.replace('Body', 'Body, reworded.'))).r.ok, true);
   });
+});
+
+test('a Markdown FAQ in the style of the blog\'s other posts and the live page is not refused', async () => {
+  const faq = '<!-- SEOAI:FAQ:START --><div class="faq-box"><p class="faq-q">Q?</p></div><!-- SEOAI:FAQ:END -->';
+  const fetchFile = async (_s, p) => ({ content: p === 'blog/new.md' ? '# New' : `# Old\n${faq}` });
+  const args = [{ id: 'md-faq' }, { action_type: 'faq', input: { page: 'https://x.test/blog/new/' } }, [{ path: 'blog/new.md', content: `# New\n${faq.replace('faq-q', 'faq-q live-only')}` }]];
+  const opts = { mode: 'enforce', fetchFile, fetchPage: async () => '<p class="live-only">x</p>' };
+  const ok = await validatePageDesignIntegrity(...args, { ...opts, listTree: async () => ({ files: ['blog/old.md'] }) });
+  assert.equal(ok.ok, true, ok.error);
+  const refused = await validatePageDesignIntegrity({ id: 'md-faq-2' }, args[1], args[2], { ...opts, listTree: async () => ({ files: [] }) });
+  assert.equal(refused.ok, false);
 });

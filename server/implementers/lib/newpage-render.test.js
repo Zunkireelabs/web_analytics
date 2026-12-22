@@ -804,3 +804,10 @@ describe('blog front matter against a site with a fixed category list and an obj
     assert.match(renderBlogOutlineBody(content, {}, { fieldNames: {} }), /category: "Insights"/);
   });
 });
+
+test('a direct answer in the blog folder leaves the <h1> to the post layout', () => {
+  const content = { heading: 'What is X?', directAnswer: 'X is a thing.' };
+  const site = (dir) => ({ url_file_map: { newContentTargets: { 'blog-outline': { dir: 'src/blog' }, 'direct-answer': { dir } } } });
+  assert.doesNotMatch(renderDirectAnswerBody(content, site('src/blog')), /^# /m);
+  assert.match(renderDirectAnswerBody(content, site('src/answers')), /^# What is X\?/m);
+});

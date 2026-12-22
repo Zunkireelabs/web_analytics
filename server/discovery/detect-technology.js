@@ -154,6 +154,30 @@ function parsePackageJson(raw) {
 // files: string[] of repo-relative paths (github/client.js's getRepoTree
 // returns exactly this). packageJsonRaw: file contents or null — a repo
 // without one (Hugo, Jekyll) is normal, not an error.
+// Where content can live OUTSIDE the repository. A headless CMS with an adapter is editable through its API; one without is reported as
+// needing an adapter; a runtime database (pages rendered from rows) is content no repository edit can reach. Declared dependencies only.
+const CONTENT_PLATFORMS = [
+  { id: 'sanity', kind: 'headless-cms', dependencies: ['sanity', '@sanity/client', 'next-sanity', '@sanity/astro'], adapter: 'sanity-document' },
+  { id: 'contentful', kind: 'headless-cms', dependencies: ['contentful'], adapter: null },
+  { id: 'strapi', kind: 'headless-cms', dependencies: ['@strapi/strapi', '@strapi/client'], adapter: null },
+  { id: 'prismic', kind: 'headless-cms', dependencies: ['@prismicio/client'], adapter: null },
+  { id: 'storyblok', kind: 'headless-cms', dependencies: ['@storyblok/js', '@storyblok/react', 'storyblok-js-client'], adapter: null },
+  { id: 'payload', kind: 'headless-cms', dependencies: ['payload'], adapter: null },
+  { id: 'directus', kind: 'headless-cms', dependencies: ['@directus/sdk'], adapter: null },
+  { id: 'tina', kind: 'git-cms', dependencies: ['tinacms'], adapter: null },
+  { id: 'decap', kind: 'git-cms', dependencies: ['decap-cms', 'decap-cms-app', 'netlify-cms-app'], adapter: null },
+  { id: 'wordpress', kind: 'headless-cms', dependencies: ['@wordpress/api-fetch', 'wpapi'], adapter: null },
+  { id: 'supabase', kind: 'runtime-database', dependencies: ['@supabase/supabase-js', '@supabase/ssr'], adapter: null },
+  { id: 'prisma', kind: 'runtime-database', dependencies: ['@prisma/client', 'prisma'], adapter: null },
+];
+
+export function detectContentPlatforms(declared = {}) {
+  return CONTENT_PLATFORMS
+    .map((c) => ({ ...c, found: c.dependencies.filter((d) => declared[d]) }))
+    .filter((c) => c.found.length)
+    .map(({ id, kind, adapter, found }) => ({ id, kind, adapter, evidence: found.map((d) => ({ kind: 'dependency', detail: `package.json declares "${d}"`, source: 'package.json' })) }));
+}
+
 export function detectTechnology({ files = [], packageJsonRaw = null } = {}) {
   const fileSet = new Set(files);
   const pkg = parsePackageJson(packageJsonRaw);
@@ -249,6 +273,7 @@ export function detectTechnology({ files = [], packageJsonRaw = null } = {}) {
       evidence: d.files.filter((f) => fileSet.has(f)).map((f) => ({ kind: 'config-file', detail: `${f} present`, source: f })),
     })),
     templateLanguages,
+    contentPlatforms: detectContentPlatforms(declared),
     fileCount: files.length,
   };
 }

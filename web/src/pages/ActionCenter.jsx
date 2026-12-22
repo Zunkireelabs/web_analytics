@@ -737,6 +737,23 @@ export default function ActionCenter({ scope, isInternal = false }) {
     }
   };
 
+  // "Not worth acting on": closes this one recommendation for this project (a sign-in or search page that is not content, say). A fresh one opens only if the page truly regresses later.
+  const [dismissingId, setDismissingId] = useState(null);
+  const dismissRecommendation = async (item) => {
+    if (!window.confirm('Dismiss this recommendation? It will leave the list and only come back if the page really changes.')) return;
+    setDismissingId(item.id);
+    try {
+      await api.actionCenter.dismissRecommendation(item.id, siteId);
+      setSelectedRecommendation(null);
+      setDrawerOpen(false);
+      loadRecs();
+    } catch (e) {
+      setError(`${item.tag}: ${e.message || 'Could not dismiss this recommendation'}`);
+    } finally {
+      setDismissingId(null);
+    }
+  };
+
   const bucketFiltered = (recs?.items || []).filter((item) => sourceFilter === 'all' || item.bucket === sourceFilter);
   const grouped = bucketFiltered.reduce((acc, item) => {
     (acc[groupKey(item)] ||= []).push(item);
@@ -1117,6 +1134,10 @@ export default function ActionCenter({ scope, isInternal = false }) {
                           {acceptingId === sel.id ? 'Saving…' : 'This change is intended'}
                         </Button>
                       )}
+                      <Button variant="light" onClick={() => dismissRecommendation(sel)} disabled={dismissingId === sel.id}
+                        title="Not worth acting on: remove it from the list">
+                        {dismissingId === sel.id ? 'Dismissing…' : 'Dismiss'}
+                      </Button>
                       {sel.riskTier === 'safe' && (
                         <Button variant="light" onClick={() => generate(sel)} disabled={generatingId === sel.id || shippingId === sel.id}>
                           {generatingId === sel.id ? 'Drafting…' : 'Preview draft only'}

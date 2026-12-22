@@ -27,7 +27,8 @@ import { discoverPaginationRoutes, matchPaginationRoute, paginationBlockedReason
 import { healPaginationAdapter } from '../../implementers/lib/pagination-adapter-discovery.js';
 import { isUnshippablePaginationFix, PAGINATED_BLOCKED_REASON } from './paginated-pages.js';
 import { nestedIdsFromPageUrl } from '../../implementers/adapters/data-array-content.js';
-import { dataObjectLinksVerdict, hasManagedLinksSection } from '../../implementers/adapters/page-data-object.js';
+import { identifyTarget as identifyJsonPostTarget } from '../../implementers/adapters/json-post-edit.js';
+import { dataObjectLinksVerdict, hasManagedLinksSection, canHandleExpandContent, dataObjectFaqCount } from '../../implementers/adapters/page-data-object.js';
 import { evaluateLocationServiceGap, GAP_CLASS } from './location-service-gap.js';
 import { getCachedGapEvaluation, saveGapEvaluation } from '../../store/location-service-gaps.js';
 import { findOpenRecommendation, insertRecommendation } from '../../store/recommendations.js';
@@ -110,6 +111,8 @@ function createGatesForSite(siteId, initialSite, deps = {}) {
     // Does the live page itself still answer (2xx after redirects, through the free audit's guarded fetcher)? Used only to tell a
     // STALE MAPPING (file gone, page live) apart from a page that is really gone.
     checkPageLive = pageAnswersLive,
+    // Does the page answer at a DIFFERENT address (a permanent move)? Its findings then belong to the new URL: dropped, never "stale" or "unmapped".
+    checkPageMoved = pageMovedElsewhere,
     // Finds the file that now serves a live page whose mapped file was deleted (permalink evidence only; never guesses).
     repairStaleMapping = repairStaleFileMapping,
     designAgentStatus = getDesignAgentStatus,
@@ -297,6 +300,11 @@ function createGatesForSite(siteId, initialSite, deps = {}) {
       })());
     }
     return staleRepairCache.get(key);
+  };
+  const pageMovedCache = new Map();
+  const cachedPageMoved = async (pageUrl) => {
+    if (!pageMovedCache.has(pageUrl)) pageMovedCache.set(pageUrl, await checkPageMoved(pageUrl).catch(() => false));
+    return pageMovedCache.get(pageUrl);
   };
   const cachedPageLive = async (pageUrl) => {
     if (!pageLiveCache.has(pageUrl)) pageLiveCache.set(pageUrl, await checkPageLive(pageUrl).catch(() => false));
@@ -526,6 +534,7 @@ function createGatesForSite(siteId, initialSite, deps = {}) {
         if (!isPageMapped(site, page, generatorId)) {
           // Before asking anyone to map it, make sure the page is real.
           if (await isPageSoftNotFound(page)) return { drop: 'soft-404', blockedReason: null };
+          if (await cachedPageMoved(page)) return { drop: 'page-moved', blockedReason: null };
           mappingBlockedReason = `No url_file_map entry resolves ${page} to a file in this site's repo, and it could not be discovered automatically. Add a mapping via 'npm run connect-repo' (or 'npm run audit-url-file-map -- --site-id <id>' to see every gap) before this can be applied.`;
         }
       }
@@ -552,6 +561,7 @@ function createGatesForSite(siteId, initialSite, deps = {}) {
         const ref = baseBranch(site);
         const file = await cachedFetchFile(site, filePath, ref);
         if (!file && !unverifiableFiles.has(`${filePath}@${ref}`)) {
+          if (await cachedPageMoved(page)) return { drop: 'page-moved', blockedReason: null };
           // The mapped file is gone. That alone does not mean the FINDING is unreal: the site may have moved the page to another
           // file (zunkireelabs-web replaced its homepage template on 2 Oct 2026 and every homepage finding was silently dropped
           // as 'file-missing' from then on). If the page still answers, the mapping is stale: keep the finding visible, blocked,
@@ -595,7 +605,13 @@ function createGatesForSite(siteId, initialSite, deps = {}) {
         // related cards is an answer, not a failure; a template that takes relatedSlugs is a route that CAN carry them, so the template-driven block does not apply.
         const linksVerdict = file && generatorId === 'internal-links' ? await dataObjectLinksVerdict(site, filePath, file.content, cachedFetchFile, ref) : null;
         if (linksVerdict === 'own-cards' && !hasManagedLinksSection(file.content)) return { drop: 'template-shows-own-related-links', blockedReason: null };
-        const templateDriven = file && linksVerdict !== 'accepts' ? (templateDrivenBodyBlock(file.content, generatorId, filePath) || templateEmitsSchemaBlock(file.content, generatorId, filePath)) : null;
+        if (linksVerdict === 'no-slot') return { drop: 'template-has-no-links-slot', blockedReason: null };
+        // Expanded content on a data-object page with a `sections` array has a writer (page-data-object.js); the apply route already sends it there.
+        const expandRoute = file && generatorId === 'expand-content' && await canHandleExpandContent(site, page, cachedFetchFile, ref);
+        const templateDriven = file && linksVerdict !== 'accepts' && linksVerdict !== 'related-links' && !expandRoute ? (templateDrivenBodyBlock(file.content, generatorId, filePath) || templateEmitsSchemaBlock(file.content, generatorId, filePath)) : null;
+        // Q&A on a data-object page that already shows its FAQ from `faqItems` (its FAQ component also emits the FAQPage schema): qa-content adds nothing to a page that
+        // already shows an FAQ (generators/qa-content.js), so this is an answer, not a block.
+        if (templateDriven && generatorId === 'qa-content' && dataObjectFaqCount(file.content) > 0) return { drop: 'page-already-shows-faq', blockedReason: null };
         if (templateDriven && !resolveAdapter(site, page, generatorId)) return { drop: null, blockedReason: templateDriven };
         const schemaOnlyFaq = file ? faqSchemaOnlyBlock(file.content, generatorId, filePath) : null;
         if (schemaOnlyFaq && !resolveAdapter(site, page, generatorId)) return { drop: 'page-has-own-faq', blockedReason: null };
@@ -652,6 +668,11 @@ function createGatesForSite(siteId, initialSite, deps = {}) {
       // (about a quarter of Admizz's) is blocked ONCE with the reason, instead of spending an AI draft that the adapter would then refuse.
       if (adapterConfig?.id === 'portable-text-post-body') {
         const target = await identifyPostBodyTarget(site, page, adapterConfig, cachedFetchFile, baseBranch(site));
+        if (!target.ok) return { drop: null, blockedReason: target.error };
+      }
+      // json-post-edit (a blog post that is one JSON file, found from the site's blog settings): the post file must exist and be editable as it is.
+      if (adapterConfig?.id === 'json-post-edit') {
+        const target = await identifyJsonPostTarget(site, page, adapterConfig, cachedFetchFile, baseBranch(site));
         if (!target.ok) return { drop: null, blockedReason: target.error };
       }
       if (adapterConfig?.id === 'data-array-content'
@@ -791,6 +812,27 @@ async function pageAnswersLive(pageUrl) {
   try {
     const r = await fetchMainPage(normalizeUrl(pageUrl));
     return r.statusCode >= 200 && r.statusCode < 300;
+  } catch {
+    return false;
+  }
+}
+
+// True only on proof: the page answers 2xx, but at a DIFFERENT page than its own address. It was moved (Zunkiree's merged posts, Admizz's
+// "consultancy" -> "partner" pages), so its findings belong to the new URL, and a deleted file behind it is not a stale mapping. A trailing-slash
+// or www hop is the same page. A failed fetch is not proof of anything: false.
+export const samePageAddress = (a, b) => {
+  try {
+    const [x, y] = [new URL(a), new URL(b)];
+    const host = (u) => u.hostname.replace(/^www\./, '').toLowerCase();
+    const path = (u) => u.pathname.replace(/\/+$/, '') || '/';
+    return host(x) === host(y) && path(x) === path(y);
+  } catch { return false; }
+};
+async function pageMovedElsewhere(pageUrl) {
+  const { fetchMainPage, normalizeUrl } = await import('../../free-audit/fetchPage.js');
+  try {
+    const r = await fetchMainPage(normalizeUrl(pageUrl));
+    return r.statusCode >= 200 && r.statusCode < 300 && Boolean(r.finalUrl) && !samePageAddress(pageUrl, String(r.finalUrl));
   } catch {
     return false;
   }

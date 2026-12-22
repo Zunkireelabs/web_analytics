@@ -6,6 +6,7 @@
 
 import { knownDomain, hostnameOf } from '../../agents/lib/site-domain.js';
 import { urlInScope } from '../../agents/lib/site-scope.js';
+import { JSON_EDIT_ACTIONS, jsonPostConfigFor } from './json-post-target.js';
 
 // `pages`/`patterns` at the TOP of url_file_map are host-agnostic by
 // original design — every site used to have exactly one hostname, so a bare
@@ -486,7 +487,10 @@ export function resolveMarkers(site, pageUrl, actionType) {
 export function resolveAdapter(site, pageUrl, actionType) {
   const entry = getPageEntry(site, pageUrl);
   if (entry?.adapters?.[actionType]) return entry.adapters[actionType];
-  return getMatchingPattern(site, pageUrl)?.adapters?.[actionType] || null;
+  const own = getMatchingPattern(site, pageUrl)?.adapters?.[actionType];
+  if (own) return own;
+  // A page that is a JSON blog post (the site's own blog settings say so) is edited in its post file, with no map entry of its own.
+  return JSON_EDIT_ACTIONS.includes(actionType) && resolveOwnership(site, pageUrl).owner !== 'other' ? jsonPostConfigFor(site, pageUrl) : null;
 }
 
 // Additional candidate files broken-link-fix's Layer 1 should also check for

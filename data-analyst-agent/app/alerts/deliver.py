@@ -28,6 +28,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.metrics.direction import lower_is_better
+from app.predict.calibration import issue_disclosure
+from app.predict.run import _resolved_pairs
 from app.db.models import Client, Insight, MetricCatalog, AnalystRecommendations
 from app.db.session import SessionLocal
 from app.mcp_client.client import McpAuthError, McpToolError
@@ -82,11 +84,29 @@ async def _active_alerts(session: AsyncSession, client_id: int) -> list[dict]:
         query = query.where(Insight.evidence["source"].astext.is_distinct_from("predict"))
     rows = (await session.execute(query)).all()
 
+    resolved = None
     alerts = []
     for insight, rec, metric in rows:
         if rec is not None and rec.status == "resolved":
             continue
         e = insight.evidence
+        if e.get("source") == "predict":
+            # A page-decline prediction reaches a client only once that likelihood band is calibrated on THIS client's own resolved
+            # outcomes (same rule as the Outlook/Fixes pages, app/predict/calibration.py); its -N% is the model's threshold, not a projection.
+            if resolved is None:
+                resolved = await _resolved_pairs(session, client_id)
+            d = issue_disclosure(float(e.get("likelihood") or 0), resolved)
+            if not d["trusted"]:
+                continue
+            alerts.append({
+                "severity": insight.severity,
+                "title": f"{insight.dimension_value} — predicted decline",
+                "body": (rec.recommendation_text if rec else None) or (
+                    f"At risk of falling at least {abs(e.get('decline_threshold_pct', 20)):.0f}% below its recent weekly clicks in the week of "
+                    f"{e.get('predicted_date')}. Predictions like this came true {d['likelihoodPct']}% of the time for this site "
+                    f"({d['bandResolved']} checked)."),
+            })
+            continue
         default_body = (
             # a ranking worsens by RISING (position 3 -> 8), so "decline N%" would read backwards for it; every other metric's
             # wording is unchanged

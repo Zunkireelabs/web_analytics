@@ -27,7 +27,11 @@ import { fileURLToPath } from 'node:url';
 //     called from job.js/cron.js, so never part of the autonomous daily
 //     pipeline this rule governs. Confirmed by this test's own second check
 //     below: their non-presence in job.js's *ForAllSites exports.
+//   - title-field-repair.js: one-off restore of headlines an earlier title fix overwrote. Idempotent (skips if the
+//     branch has an open or merged PR), opens a PR only and never merges. Move it onto the shipping queue if it
+//     ever becomes a recurring generator.
 const ALLOWLIST = new Set([
+  'title-field-repair.js',
   'code-self-repair.js',
   'install-rendering-workflow.js',
   'repair-missing-tailwind-typography.js',

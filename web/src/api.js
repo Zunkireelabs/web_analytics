@@ -683,6 +683,7 @@ export const api = {
     recheckRecommendation: (recommendationId, siteId) => req(withSite(`/action-center/recommendations/${recommendationId}/recheck`, siteId), { method: 'POST' }),
     // "This change to the page is intended": the page's latest capture becomes its baseline and the item is dismissed (seo-drift only).
     acceptChange: (recommendationId, siteId) => req(withSite(`/action-center/recommendations/${recommendationId}/accept-change`, siteId), { method: 'POST' }),
+    dismissRecommendation: (recommendationId, siteId) => req(withSite(`/action-center/recommendations/${recommendationId}/dismiss`, siteId), { method: 'POST' }),
     getExecutionJob: (id, siteId) => req(withSite(`/action-center/execution-jobs/${id}`, siteId)),
 
     todayExecutionStats: (siteId) => req(withSite('/action-center/execution-stats/today', siteId)),

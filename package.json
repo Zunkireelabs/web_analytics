@@ -64,6 +64,7 @@
     "google-auth-library": "^9.15.0",
     "googleapis": "^144.0.0",
     "http-proxy-middleware": "^3.0.7",
+    "js-yaml": "^4.3.3",
     "lucide-react": "^1.23.0",
     "mammoth": "^1.13.0",
     "marked": "^18.0.12",

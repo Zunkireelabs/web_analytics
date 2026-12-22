@@ -41,7 +41,7 @@ export const meta = {
 
 const SYSTEM_GENERAL = 'You are a content strategist. Given a page\'s real body text and (if available) its target query, draft ' +
   '2-3 additional body sections covering real subtopics the page text does not yet cover. Each section is a ' +
-  'subheading plus 1-2 grounded paragraphs. Ground every claim ONLY in the page text and query given — never ' +
+  'subheading plus 1-2 grounded paragraphs. Write each subheading as natural English: never paste the search query into it word for word when that reads wrong. Ground every claim ONLY in the page text and query given — never ' +
   'invent a feature, price, policy, or fact not present in the excerpt. Respond with ONLY a JSON array: ' +
   '[{"heading": "...", "body": "..."}, ...]';
 

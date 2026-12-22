@@ -3,11 +3,11 @@ import { requireAuth } from './login.js';
 import { getIntegrationHealth } from '../store/read.js';
 import { callDataAnalystAgent } from '../lib/data-analyst-client.js';
 import { getLatestAgentRuns } from '../store/agent-runs.js';
-import { listRecentDraftsWithPage, listOpenRecommendationPages, listMeasuredDraftIds, listRisingQueries } from '../store/analyst-outlook.js';
+import { listRecentDraftsWithPage, listOpenRecommendationPages, listMeasuredDraftIds, listRisingQueries, listAnalystFound } from '../store/analyst-outlook.js';
 import { listMeasuredImpact } from '../store/fix-impact.js';
 import { draftForPredictedKeyword } from '../agents/lib/analyst-keyword-draft.js';
 import { findDraftByTopic } from '../store/ai-recommendation.js';
-import { buildOutlook, buildFixes, buildProblems, buildShifts, pathKey } from '../agents/lib/analyst-outlook.js';
+import { buildOutlook, buildFixes, buildProblems, buildShifts, buildFound, pathKey } from '../agents/lib/analyst-outlook.js';
 
 // Two client-only endpoints for the Analyst page that have no staff
 // equivalent to mirror (see the mirror in routes/dataAnalyst.js for the rest).
@@ -90,7 +90,8 @@ router.get('/analyst/fixes', async (req, res, next) => {
     const issuesRes = await pythonOrNull(`/clients/${req.siteId}/predicted-issues?weeks=3`);
     const { problems, drafts } = await problemContext(req.siteId, issuesRes?.issues || []);
     const measured = await listMeasuredImpact(req.siteId, 30);
-    res.json(buildFixes({ problems, measured, drafts }));
+    const found = buildFound(await listAnalystFound(req.siteId));
+    res.json({ ...buildFixes({ problems, measured, drafts }), found });
   } catch (e) { next(e); }
 });
 

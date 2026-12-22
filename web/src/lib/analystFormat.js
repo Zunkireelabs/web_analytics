@@ -172,6 +172,7 @@ export function supportingLine(insight, metric) {
     case 'trend_shift':
       return `${pct(e.pct_change)} · ${formatByUnit(e.prior_value, unit)} → ${formatByUnit(e.current_value, unit)}${dimensionNote}`;
     case 'forecast_risk':
+      if (e.source === 'predict') return `${predictedDeclineText(e)} · model ${e.model || '—'}`;
       return `${pct(e.pct_projected_change)} projected · model ${e.model || '—'}`;
     case 'milestone':
       return `${formatByUnit(e.prior_value, unit)} → ${formatByUnit(e.current_value, unit)}`;
@@ -182,6 +183,16 @@ export function supportingLine(insight, metric) {
 
 // A fuller, prose "AI Diagnosis" sentence — distinct from finding()'s
 // punchy headline, still derived only from the same real evidence fields.
+// A page-decline prediction (evidence.source 'predict'): its -N% is the model's decline threshold, not a projection, and its
+// likelihood is shown only once calibrated on this client's own outcomes (data-analyst-agent/app/predict/calibration.py).
+function predictedDeclineText(e) {
+  const week = e.predicted_date ? ` in the week of ${e.predicted_date}` : '';
+  const odds = e.confidence_basis && e.confidence_basis !== 'uncalibrated_model_likelihood' && e.confidence != null
+    ? ` (${Math.round(e.confidence * 100)}% of similar past predictions came true)`
+    : ' (early estimate: not yet checked against enough of this site\'s outcomes)';
+  return `at risk of falling at least ${Math.round(Math.abs(e.decline_threshold_pct ?? 20))}% below its recent weekly clicks${week}${odds}`;
+}
+
 export function diagnosisText(insight, metric) {
   const e = insight.evidence || {};
   const label = metric.display_name;
@@ -198,6 +209,7 @@ export function diagnosisText(insight, metric) {
       return `${label} ${dir} ${pct(e.pct_change)} ${window}, from ${formatByUnit(e.prior_value, unit)} to ${formatByUnit(e.current_value, unit)}.`;
     }
     case 'forecast_risk':
+      if (e.source === 'predict') return `${label}: ${predictedDeclineText(e)}.`;
       return `${label} is projected to change ${pct(e.pct_projected_change)} by ${e.predicted_date || 'the projected date'} if the current trend continues.`;
     case 'milestone':
       return `${label} crossed the ${e.crossed_band ?? ''} mark, moving ${e.direction === 'up' ? 'upward' : 'downward'} from ${formatByUnit(e.prior_value, unit)} to ${formatByUnit(e.current_value, unit)}.`;
@@ -225,6 +237,11 @@ export function evidenceBullets(insight, metric) {
       bullets.push(`${formatByUnit(e.prior_value, unit)} → ${formatByUnit(e.current_value, unit)}`);
       break;
     case 'forecast_risk':
+      if (e.source === 'predict') {
+        bullets.push(predictedDeclineText(e));
+        bullets.push(`Model: ${e.model || '—'} (${e.horizon_periods ?? 1}-week horizon)`);
+        break;
+      }
       bullets.push(`Projected to change ${pct(e.pct_projected_change)} by ${e.predicted_date || 'the projected date'}`);
       bullets.push(`Forecast model: ${e.model || '—'} (${e.horizon_periods ?? '—'}-day horizon)`);
       break;

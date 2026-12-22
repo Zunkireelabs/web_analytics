@@ -172,7 +172,7 @@ async function verifyAnalyticsInstall(row) {
     // a different one. findOpenRecommendation returns null if it was
     // already closed some other way (e.g. the slower closeStaleRecommend-
     // ations sweep beat this to it) — nothing to do in that case.
-    const rec = await findOpenRecommendation(row.site_id, row.page_url, row.generator_id);
+    const rec = await findOpenRecommendation(row.site_id, row.page_url, row.generator_id, row.finding_id ?? null);
     if (rec) await closeRecommendation(rec.id);
   } else if (row.watchlist_item_id) {
     await reopenIfClosed(row.site_id, row.watchlist_item_id);
@@ -454,7 +454,7 @@ const RECONCILE = {
 
 async function reconcileFailedVerification(row, kind, evidence) {
   try {
-    const rec = await findOpenRecommendation(row.site_id, row.page_url, row.generator_id);
+    const rec = await findOpenRecommendation(row.site_id, row.page_url, row.generator_id, row.finding_id ?? null);
     if (rec?.id) await reopenRecommendation(rec.id);
     await recordAttempt(row.site_id, {
       recommendationId: rec?.id ?? null,
@@ -516,7 +516,7 @@ async function verifyByMethod(row, site) {
     }
     await recordVerificationOutcome(row.id, 'verified-fixed', evidence);
     await learnFromOutcome(row, 'verified-fixed', []);
-    const rec = await findOpenRecommendation(row.site_id, row.page_url, row.generator_id);
+    const rec = await findOpenRecommendation(row.site_id, row.page_url, row.generator_id, row.finding_id ?? null);
     if (rec) await closeRecommendation(rec.id);
     return { id: row.id, outcome: 'verified-fixed' };
   }

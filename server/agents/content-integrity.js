@@ -506,7 +506,7 @@ export async function run({ siteId, start, end, pageCache, params }) {
   const facts = {
     rangeStart: start, rangeEnd: end,
     batchSize: batch.length,
-    checkedPages: batch,
+    checkedPages: fetched.filter((r) => r.result.ok).map((r) => r.page), // only pages actually read: silence about an unread page is not a fix
     pagesChecked: reachable.length,
     findings,
   };

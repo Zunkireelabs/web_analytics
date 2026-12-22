@@ -1113,6 +1113,14 @@ export function faqTemplateUsableForQa(faqTemplate) {
 // substitute the same placeholder faq's own row template does. Harmless
 // no-op for a plain DEFAULT_QA_TEMPLATE/static template with no {{INDEX}}
 // token — fillTemplate only replaces tokens that are actually present.
+/** Pure. The sections whose heading the page does not already have in its own text (our earlier added block does not count, so a re-apply keeps its sections). */
+export function newSectionsOnly(fileContent, sections) {
+  const own = String(fileContent || '').replace(/<!--\s*SEOAI:EXPANDEDCONTENT:START\s*-->[\s\S]*?<!--\s*SEOAI:EXPANDEDCONTENT:END\s*-->/g, '');
+  const plain = (t) => String(t || '').replace(/<[^>]+>|[*_`#?:]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const have = new Set([...own.matchAll(/^#{1,3}\s+(.+)$|<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]>/gm)].map((x) => plain(x[1] ?? x[2])));
+  return sections.filter((s) => !have.has(plain(s?.heading)));
+}
+
 export function renderQaHtml(items, template = DEFAULT_QA_TEMPLATE) {
   const rows = items.map((qa, i) => fillTemplate(template.row, {
     INDEX: String(i + 1), QUESTION: escapeHtml(qa.question), ANSWER: escapeHtml(qa.answer),
@@ -1550,7 +1558,9 @@ function withoutRepeatedHeading(html, heading, pageHtml) {
   if (!heading || !pageHtml) return html;
   const re = new RegExp(`(<h[1-6][^>]*>)\\s*${heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*(?=</h)`, 'i');
   // Our own earlier block is not the page's: it is what this one replaces.
-  return re.test(pageHtml.replace(/<!-- SEOAI:INTERNALLINKS:START -->[\s\S]*?<!-- SEOAI:INTERNALLINKS:END -->/g, '')) ? html.replace(re, '$1Related guides') : html;
+  const own = pageHtml.replace(/<!-- SEOAI:INTERNALLINKS:START -->[\s\S]*?<!-- SEOAI:INTERNALLINKS:END -->/g, '');
+  // Under ANY usual related heading of the page's own, not only the same words: the site's build allows one such section.
+  return re.test(own) || /<h[23][^>]*>\s*(?:related (?:insights|reading|resources|articles)|more from the blog|more insights|keep reading)\s*</i.test(own) ? html.replace(re, '$1Related guides') : html;
 }
 
 export function buildMergeValues(actionType, content, mode = 'visible', componentTemplates = {}, designProfile = null, options = {}) {

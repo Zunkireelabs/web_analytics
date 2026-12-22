@@ -18,8 +18,9 @@ import { searchRepoLocalForStrings } from './lib/repo-local-search.js';
 import { planRedirect } from './lib/redirect-writer.js';
 import { planSecurityHeaders } from './lib/host-headers-writer.js';
 import { HEADER_BY_KEY } from '../generators/security-headers.js';
-import { buildMergeValues, spliceMarkers, getMarkerContent, ANALYTICS_PROVIDER_FIELDS, findMarkerCorruption, findUnbalancedBlockHtml } from './lib/marker-merge.js';
+import { buildMergeValues, newSectionsOnly, spliceMarkers, getMarkerContent, ANALYTICS_PROVIDER_FIELDS, findMarkerCorruption, findUnbalancedBlockHtml } from './lib/marker-merge.js';
 import { resolveInsertion, buildUnresolvedInsertionFailure } from './lib/insertion-engine.js';
+import { addRelated, relatedEntries } from './lib/related-front-matter.js';
 import { validatePageDesignIntegrity } from './lib/page-design-integrity-gate.js';
 import { pageDesignIntegrityMode } from '../design-agent/lib/live-design-validation.js';
 import { layoutSlotsContent, layoutTitleKeysFor } from './lib/layout-slot.js';
@@ -1456,6 +1457,13 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
     if (!visibility.ok) return { ok: false, reason: visibility.code, error: visibility.error };
   }
 
+  // An added section whose heading the page already has in its own text is never written a second time (zunkireelabs-web #189, "When Headless Is the Right Choice" twice).
+  if (draft.action_type === 'expand-content' && Array.isArray(draft.content?.sections)) {
+    const sections = newSectionsOnly(file.content, draft.content.sections);
+    if (!sections.length) return { ok: false, reason: 'already-covered', error: 'This page already has every section in this draft, so nothing was added.' };
+    if (sections.length !== draft.content.sections.length) draft = { ...draft, content: { ...draft.content, sections } };
+  }
+
   // A link the page ALREADY has (in its own content, not inside one of our markers) is never added a second time —
   // e.g. a "Related guides" list that already points at the target. Only links still missing are written.
   if (draft.action_type === 'internal-links' && Array.isArray(draft.content?.suggestions)) {
@@ -1472,6 +1480,14 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
       return { ok: false, reason: 'already-linked', error: 'This page already links to every suggested target, so nothing was added.' };
     }
     if (missing.length !== draft.content.suggestions.length) draft = { ...draft, content: { ...draft.content, suggestions: missing } };
+  }
+
+  // A blog that lists related posts in front matter gets the links there, where its layout draws them as its own cards; never a second related block.
+  if (draft.action_type === 'internal-links' && isMarkdownFile(filePath) && draft.content?.suggestions?.length) {
+    const usesRelated = relatedEntries(file.content) !== null
+      || ((await loadSiblingMarkdown(site, filePath, { getRepoTree, getFileContent, ref: branch }).catch(() => null)) || []).some((s) => relatedEntries(s) !== null);
+    const added = usesRelated ? addRelated(file.content, draft.content.suggestions.map((s) => s.targetUrl)) : null;
+    if (added && added !== file.content) return { ok: true, filePath, oldContent: file.content, newContent: added, changedRegions: [{ field: 'related', markerName: 'front matter', before: (relatedEntries(file.content) || []).join(', '), after: relatedEntries(added).join(', ') }] };
   }
 
   // A Markdown/MDX page is written in the site's own Markdown, learned from its sibling pages (markdown-native.js),

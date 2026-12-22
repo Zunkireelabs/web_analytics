@@ -64,3 +64,22 @@ export async function impactByGeneratorAllSites(minTimes = 3) {
   );
   return rows.map((r) => ({ generatorId: r.generator_id, times: r.times, avgClicksDelta: Number(r.avg_clicks_delta), pctPositive: Number(r.pct_positive) }));
 }
+
+// What the Analyst itself found (not the next-week predictions): each recommendation it raised, with the state of the newest draft made for it.
+export async function listAnalystFound(siteId, limit = 500) {
+  const { rows } = await query(
+    `SELECT r.id, r.page, r.issue, r.recommendation_type, r.created_at, r.status AS rec_status, d.status AS draft_status, d.implemented_at
+       FROM recommendations r
+       LEFT JOIN LATERAL (
+         SELECT status, implemented_at FROM drafts
+          WHERE drafts.site_id = r.site_id AND drafts.finding_id = ANY(r.finding_ids)
+          ORDER BY (status = 'implemented') DESC, created_at DESC LIMIT 1
+       ) d ON true
+      WHERE r.site_id = $1 AND r.detecting_agents && ARRAY['analyst-fusion','analyst-keyword-gaps','growth-opportunities','analyst-outlook']
+        AND (r.status = 'open' OR d.status = 'implemented')
+      ORDER BY d.implemented_at DESC NULLS LAST, r.created_at DESC
+      LIMIT $2`,
+    [siteId, limit]
+  );
+  return rows;
+}

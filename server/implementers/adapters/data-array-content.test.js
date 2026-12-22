@@ -1036,8 +1036,11 @@ describe('data-array-content: FAQ items written with the data file\'s own key na
   });
   test('without itemKeys the original question/answer behaviour is unchanged', async () => {
     const plain = citySite({ faq: cityConfig({ itemsField: 'localFaqs' }) });
-    const r = await computeChange(plain, draft, fetchCities);
+    const spelled = CITIES.replaceAll('"q":', '"question":').replaceAll('"a":', '"answer":');
+    const r = await computeChange(plain, draft, async () => ({ content: spelled }));
     assert.equal(JSON.parse(r.newContent).find((c) => c.slug === 'kettering').localFaqs[1].question, 'Do you offer parking help in Kettering?');
+    // Against a { q, a } file those same default names would publish a blank question, so that is refused.
+    assert.equal((await computeChange(plain, draft, fetchCities)).reason, 'invalid-config');
   });
   test('malformed itemKeys are refused before any file is read', async () => {
     let reads = 0;
@@ -1097,4 +1100,24 @@ describe('data-array-content: internal-links written as a STRUCTURED related-pos
     const r = await computeChange(htmlSite, draft([sug('/blog/a/', 'A')]), fetchCities);
     assert.ok(r.ok === false || /internalLinksHtml/.test(r.newContent || ''), 'takes the scalar-field path, not the list path');
   });
+});
+
+test('a FAQ setting that disagrees with the file it writes is refused; the matching one creates, edits and keeps hand-written items', async () => {
+  let content = 'export default [\n  { id: "a", faq: [{ q: "Hand?", a: "Kept" }] },\n  { id: "b" },\n];\n';
+  const site = (extra) => ({ id: 9, url_file_map: { patterns: [{ match: '^/compare/([^/]+)$', adapters: { faq: { id: 'data-array-content', format: 'js-export-array', dataFile: 'd.js', idField: 'id', ...extra } } }] } });
+  const run = (config, page, question) => computeChange(site(config), { action_type: 'faq', content: { page: `https://x.com/compare/${page}`, items: [{ question, answer: 'A.' }] } }, async () => ({ content }));
+  for (const wrong of [{ itemsField: 'faqs' }, { itemsField: 'faq' }]) {
+    const r = await run(wrong, 'a', 'New?');
+    assert.equal(r.ok, false);
+    assert.equal(r.reason, 'invalid-config');
+  }
+  const right = { itemsField: 'faq', itemKeys: { question: 'q', answer: 'a' } };
+  for (const [page, question] of [['a', 'First?'], ['a', 'Second?'], ['b', 'Created?']]) {
+    const r = await run(right, page, question);
+    assert.equal(r.ok, true, r.error);
+    content = r.newContent;
+  }
+  const data = new Function(content.replace('export default', 'return'))();
+  assert.deepEqual(data[0].faq.map((f) => f.q), ['Hand?', 'Second?']);
+  assert.deepEqual(data[1].faq.map((f) => f.q), ['Created?']);
 });

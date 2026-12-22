@@ -11,6 +11,7 @@ import {
 import { openPrWithSnapshot, rollbackFromSnapshot } from './lib/data-file-writer.js';
 import { buildEdit as buildContentIntegrityEdit } from '../lib/content-integrity-inject.js';
 import { applyExactMatchPatches, describePatchFailure } from '../lib/exact-match-patch.js';
+import { readDataEntries, faqShapes } from '../../discovery/content-sources.js';
 
 // Generic, config-driven writer for "array of objects, one per URL"
 // content files (Eleventy pagination data, a plain JSON collection,
@@ -583,6 +584,19 @@ export async function computeChange(site, draft, fetchFile = getFileContent, bef
 
   const file = await fetchFile(site, config.dataFile, beforeRef);
   if (!file) return { ok: false, reason: 'file-not-found', error: `${config.dataFile} does not exist on branch "${beforeRef}".` };
+
+  // A setting that disagrees with the file it writes ({question, answer} into a list of {q, a}, or a second FAQ field beside the real
+  // one) publishes blank or invisible questions. The file's own lists are the evidence; a file with none is left to the setting.
+  if (!flatArray && !config.nestedField) {
+    const shapes = faqShapes(readDataEntries(config.dataFile, file.content).entries);
+    const want = config.itemsParentField ? `${config.itemsParentField}.${config.itemsField}` : config.itemsField;
+    const has = shapes.get(want);
+    const used = keys || { question: 'question', answer: 'answer' };
+    if (shapes.size && (!has || has.question !== used.question || has.answer !== used.answer)) {
+      const found = [...shapes].map(([path, k]) => `${path} {${k.question}, ${k.answer}}`).join(', ');
+      return { ok: false, reason: 'invalid-config', error: `The FAQ setting writes "${want}" {${used.question}, ${used.answer}}, but ${config.dataFile} keeps its FAQs as ${found}. Correct the setting before writing.` };
+    }
+  }
 
   let arrayRange;
   let objRange = null;

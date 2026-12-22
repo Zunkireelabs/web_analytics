@@ -103,3 +103,11 @@ describe('autonomous-quota', () => {
     assert.ok(!AUTONOMOUS_DRAFT_SOURCES.includes('code-self-repair'), 'code-self-repair repairs the platform itself — the documented exception');
   });
 });
+
+test('analyst findings beyond 20 fill the slots other work leaves empty, inside the site limit', () => {
+  const day = (analyticsCandidates, analystCandidates) => laneBudgets({ analyticsCandidates, analystCandidates, siteLimitOverride: 60 }).dailyLimit;
+  assert.equal(day(10, 100), 60); // analyst 20 reserved + 40: other work 10, then 30 more analyst findings
+  assert.equal(day(10, 25), 35);  // never more than really exists
+  assert.equal(day(200, 100), 60);
+  assert.equal(laneBudgets({ analyticsCandidates: 200, analystCandidates: 5, siteLimitOverride: 60 }).analyticsBudget, 55);
+});

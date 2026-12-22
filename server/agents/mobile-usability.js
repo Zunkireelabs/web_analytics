@@ -215,7 +215,7 @@ export async function run({ siteId, start, end, pageCache, params }) {
   const facts = {
     rangeStart: start, rangeEnd: end,
     batchSize: batch.length,
-    checkedPages: batch, // this run's rotation batch — see security-headers.js facts for why
+    checkedPages: fetched.filter((r) => r.result.ok).map((r) => r.page), // only pages actually read: silence about an unread page is not a fix
     pagesChecked: reachable.length,
     pagesMissingViewport: missingViewport.length,
     pagesWithWrongViewport: wrongViewport.length,

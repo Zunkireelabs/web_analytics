@@ -772,7 +772,7 @@ export async function listPullRequestFiles(site, prNumber) {
     if (!res.ok) throw new Error(`listPullRequestFiles failed (${res.status}): ${await res.text()}`);
     // eslint-disable-next-line no-await-in-loop
     const data = await res.json();
-    for (const f of Array.isArray(data) ? data : []) out.push({ path: f.filename, status: f.status, previousPath: f.previous_filename ?? null });
+    for (const f of Array.isArray(data) ? data : []) out.push({ path: f.filename, status: f.status, previousPath: f.previous_filename ?? null, patch: f.patch ?? '' });
     if (!Array.isArray(data) || data.length < 100) break;
   }
   return out;

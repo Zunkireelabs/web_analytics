@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { planReplan, applyReplan, rollbackReplan, liveProbe } from './verification-replan.js';
+import { planReplan, applyReplan, rollbackReplan, liveProbe, autoReplan } from './verification-replan.js';
 
 const site = (extra = {}) => ({ id: 7, website_domain: 'example.com', url_file_map: { newContentTargets: { 'blog-outline': { dir: 'src/blog', extension: '.md', urlPattern: '/blog/{slug}/', ...extra } } } });
 const row = (id, file, title = `Post number ${id} about something`) => ({
@@ -68,7 +68,7 @@ describe('applyReplan transaction', () => {
     assert.equal(run.written, 2);
     assert.deepEqual(b.log.map((l) => l.s), ['BEGIN', 'SELECT', 'SELECT', 'SELECT', 'UPDATE', 'UPDATE', 'COMMIT', 'RELEASE']);
     const upd = b.log.find((l) => l.s === 'UPDATE');
-    assert.match(upd.sql, /WHERE id = \$1 AND site_id = \$5 AND draft_id = \$6 AND outcome = 'unverifiable' AND method = 'unverifiable'/);
+    assert.match(upd.sql, /WHERE id = \$1 AND site_id = \$5 AND draft_id = \$6 AND outcome = \$7 AND method = \$8/);
     assert.doesNotMatch(upd.sql, /INSERT/i);
     const ev = JSON.parse(upd.params[3]);
     assert.deepEqual([ev.replan.runId, ev.replan.by, ev.replan.previous.outcome, ev.replan.previous.evidence], ['run-1', 'tester', 'unverifiable', { reason: 'x' }]);
@@ -109,5 +109,21 @@ describe('rollbackReplan', () => {
     assert.equal(a.log.filter((l) => l.s === 'UPDATE').length, 1);
     assert.match(a.log.find((l) => l.s === 'UPDATE').sql, /outcome = 'pending' AND evidence->'replan'->>'runId' = \$11/);
     assert.ok(a.log.some((l) => l.s === 'COMMIT'));
+  });
+});
+
+describe('automatic re-plan', () => {
+  test('re-queues a still-present blog judged on a body excerpt, holds one already judged on its title', async () => {
+    const still = (id, needle) => ({ ...row(id, `src/blog/p${id}.md`), outcome: 'still-present', method: 'page-content', expected: { needle } });
+    const plan = await planReplan(7, { db: dbWith([still(1, 'a testimonial from the page template'), still(2, 'Post number 2 about something')]), getSite: async () => site(), probe: live });
+    assert.deepEqual([plan.eligible.map((e) => e.id), plan.held.map((h) => h.id)], [[1], [2]]);
+  });
+  test('writes for one site per pass and stops while a batch is still unchecked', async () => {
+    const db = { query: async () => ({ rows: [{ site_id: 1 }, { site_id: 2 }, { site_id: 3 }] }) };
+    const seen = [];
+    const apply = async (id) => { seen.push(id); return { written: id === 2 ? 4 : 0, runId: 'r' }; };
+    assert.deepEqual(await autoReplan({ db, apply }), { siteId: 2, written: 4, runId: 'r' });
+    assert.deepEqual(seen, [1, 2]);
+    assert.equal(await autoReplan({ db, apply: async () => { throw new Error('in flight: 1+ rows'); } }), null);
   });
 });

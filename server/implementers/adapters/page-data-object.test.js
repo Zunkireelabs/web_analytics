@@ -465,7 +465,7 @@ ${LIST}`);
   test('when every suggested target is already linked it says so (counted as done), and a file with no `sections` array is refused honestly', async () => {
     const done = await computeChange(SITE, draft([{ targetUrl: 'https://noc.moest.gov.np', anchorText: 'portal' }]), fetcher(POST_FIXTURE), 'main');
     assert.deepEqual([done.ok, done.reason], [false, 'already-linked']);
-    const none = await computeChange(SITE, draft(SUGG), fetcher(POST_FIXTURE.replace('"sections"', '"parts"')), 'main');
+    const none = await computeChange(SITE, draft(SUGG), byPath(POST_FIXTURE.replace('"sections"', '"parts"'), null), 'main'); // template unreadable: nothing proven
     assert.deepEqual([none.ok, none.reason], [false, 'no-insertion-marker']);
   });
 
@@ -621,5 +621,89 @@ describe('SRANK-49: one answer for "can this data-object page carry links", befo
     const fetchFile = async (_s, p) => (files[p] ? { content: files[p] } : null);
     const sugg = ['/study-in-australia', 'https://admizzeducation.com/study-in-australia', '/register', '/affiliate-dashboard', 'https://other.example/x'].map((targetUrl) => ({ targetUrl }));
     assert.deepEqual(await realPostSlugs(site, sugg, 'src/components/GeneratedBlogPost.tsx', fetchFile, 'main'), ['study-in-australia']);
+  });
+});
+
+// ---- internal links into a template's own `relatedLinks` (Admizz NepalVariantTemplate), no-slot templates, qa-content FAQ count ----------------------------------------
+import { dataObjectLinksVerdict, sitePathOfTarget, relatedLinkItems, dataObjectFaqCount } from './page-data-object.js';
+
+const NV_PAGE = `import NepalVariantTemplate from "@/components/ui/NepalVariantTemplate";
+import type { NepalVariantData } from "@/components/ui/NepalVariantTemplate";
+
+const pageData: NepalVariantData = {
+  countryName: "India",
+  faqItems: [
+    { question: "Is it cheap?", answer: "Yes." },
+  ],
+  sources: [{ label: "Gov", href: "https://example.gov" }],
+};
+
+export default function Page() {
+  return <NepalVariantTemplate data={pageData} blogPosts={[]} />;
+}
+`;
+const NV_TPL = 'export default function NepalVariantTemplate({ data }) { return [data.sources, data.relatedLinks?.map((l) => l.href)]; }';
+const NO_SLOT_TPL = 'export default function CountryPageTemplate({ data }) { return data.countryName; }';
+const nvSite = { id: 8862, website_domain: 'admizzeducation.com', url_file_map: { pages: { '/study-in-india-from-nepal': { file: 'src/app/study-in-india-from-nepal/page.tsx' } } } };
+const byPath = (page, tpl) => async (_s, path) => ({ content: path.includes('components') ? tpl : page, sha: 'x' });
+const linksDraft = (suggestions) => ({ action_type: 'internal-links', content: { page: 'https://admizzeducation.com/study-in-india-from-nepal', suggestions } });
+
+describe('page-data-object relatedLinks route', () => {
+  test('verdict: relatedLinks template accepts, template without a links field is no-slot, unreadable stays null', async () => {
+    assert.equal(await dataObjectLinksVerdict(nvSite, 'src/app/x/page.tsx', NV_PAGE, byPath(NV_PAGE, NV_TPL), 'main'), 'related-links');
+    assert.equal(await dataObjectLinksVerdict(nvSite, 'src/app/x/page.tsx', NV_PAGE, byPath(NV_PAGE, NO_SLOT_TPL), 'main'), 'no-slot');
+    assert.equal(await dataObjectLinksVerdict(nvSite, 'src/app/x/page.tsx', NV_PAGE, async () => null, 'main'), null);
+  });
+  test('a page with no sources gets no lone half-width box: no-slot (its category cards carry the related reading)', async () => {
+    const noSources = NV_PAGE.replace(/  sources: \[.*\],\n/, '');
+    assert.notEqual(noSources, NV_PAGE);
+    assert.equal(await dataObjectLinksVerdict(nvSite, 'src/app/x/page.tsx', noSources, byPath(noSources, NV_TPL), 'main'), 'no-slot');
+  });
+  test('sitePathOfTarget keeps same-site paths only', () => {
+    assert.equal(sitePathOfTarget('https://www.admizzeducation.com/study-in-uk/?x=1', 'admizzeducation.com'), '/study-in-uk');
+    assert.equal(sitePathOfTarget('/ielts-guide', 'admizzeducation.com'), '/ielts-guide');
+    assert.equal(sitePathOfTarget('https://evil.com/a', 'admizzeducation.com'), null);
+    assert.equal(sitePathOfTarget('//evil.com/a', 'admizzeducation.com'), null);
+    assert.equal(sitePathOfTarget('/a"b', 'admizzeducation.com'), null);
+  });
+  test('relatedLinkItems skips links already present, duplicates and the page itself', () => {
+    const items = relatedLinkItems([
+      { targetUrl: '/a', anchorText: 'A' }, { targetUrl: '/a', anchorText: 'A again' }, { targetUrl: '/b', anchorText: 'B' }, { targetUrl: '/self', anchorText: 'Self' },
+    ], '{ "href": "/b" }', 'admizzeducation.com', '/self');
+    assert.deepEqual(items, [{ question: 'A', answer: '/a' }]);
+  });
+  test('computeChange creates relatedLinks with a managed region; re-apply replaces it in place', async () => {
+    const r = await computeChange(nvSite, linksDraft([{ targetUrl: 'https://admizzeducation.com/study-in-uk-from-nepal', anchorText: 'Study in the UK from Nepal' }]), byPath(NV_PAGE, NV_TPL), 'main');
+    assert.equal(r.ok, true, r.error);
+    assert.match(r.newContent, /relatedLinks: \[[\s\S]*SEOAI:INTERNALLINKS:START[\s\S]*label: "Study in the UK from Nepal"[\s\S]*href: "\/study-in-uk-from-nepal"/);
+    assert.match(r.newContent, /faqItems: \[\n    \{ question: "Is it cheap\?", answer: "Yes." \},\n  \]/, 'hand-written data untouched');
+    const again = await computeChange(nvSite, linksDraft([{ targetUrl: '/ielts', anchorText: 'IELTS' }]), byPath(r.newContent, NV_TPL), 'main');
+    assert.equal(again.ok, true, again.error);
+    assert.equal((again.newContent.match(/SEOAI:INTERNALLINKS:START/g) || []).length, 1);
+    assert.doesNotMatch(again.newContent, /study-in-uk-from-nepal/);
+    assert.match(again.newContent, /href: "\/ielts"/);
+  });
+  test('no-slot template answers already-linked; canHandleInternalLinks routes relatedLinks pages', async () => {
+    const r = await computeChange(nvSite, linksDraft([{ targetUrl: '/a', anchorText: 'A' }]), byPath(NV_PAGE, NO_SLOT_TPL), 'main');
+    assert.equal(r.reason, 'already-linked');
+    assert.equal(await canHandleInternalLinks(nvSite, '/study-in-india-from-nepal', byPath(NV_PAGE, NV_TPL), 'main'), true);
+    assert.equal(await canHandleExpandContent(nvSite, '/study-in-india-from-nepal', byPath(NV_PAGE, NV_TPL), 'main'), false, 'expand-content still needs sections or explicit config');
+  });
+  test('dataObjectFaqCount counts the page object\'s own FAQ items', () => {
+    assert.equal(dataObjectFaqCount(NV_PAGE), 1);
+    assert.equal(dataObjectFaqCount(NV_PAGE.replace(/\{ question[^}]*\},/, '')), 0);
+    assert.equal(dataObjectFaqCount('<p>plain</p>'), 0);
+  });
+});
+
+describe('page-data-object expand-content into a template\'s own extraSections', () => {
+  const XS_TPL = 'function GuideBlock({ section }) { return <section id={section.id}><h2>{section.title}</h2><p>{section.intro}</p></section>; }\nexport default function T({ data }) { return data.extraSections?.map((s) => <GuideBlock section={s} />); }';
+  const draft = { action_type: 'expand-content', content: { page: 'https://admizzeducation.com/study-in-india-from-nepal', sections: [{ heading: 'Living costs', body: 'Rent is low.\n\nFood is cheap.' }] } };
+  test('a template that draws data.extraSections takes the draft with no map config; one without it does not', async () => {
+    assert.equal(await canHandleExpandContent(nvSite, '/study-in-india-from-nepal', byPath(NV_PAGE, XS_TPL), 'main'), true);
+    assert.equal(await canHandleExpandContent(nvSite, '/study-in-india-from-nepal', byPath(NV_PAGE, NO_SLOT_TPL), 'main'), false);
+    const r = await computeChange(nvSite, draft, byPath(NV_PAGE, XS_TPL), 'main');
+    assert.equal(r.ok, true, r.error);
+    assert.match(r.newContent, /extraSections: \[[\s\S]*SEOAI:EXPAND:START[\s\S]*title: "Living costs"[\s\S]*intro: "Rent is low. Food is cheap."[\s\S]*id: "living-costs"/);
   });
 });

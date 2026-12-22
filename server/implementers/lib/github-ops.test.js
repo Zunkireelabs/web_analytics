@@ -375,6 +375,23 @@ describe('beginBatchPush / endBatchPush', () => {
     }
   });
 
+  test('a staged file whose live version changed while it waited is dropped, with its commit entry; the rest ship', async () => {
+    const { commits } = stubCommitAndRef();
+    let live = 'as staged from';
+    defaults.getFileContent = async (s, path) => ({ content: path === 'a.njk' ? live : 'same' });
+    try {
+      beginBatchPush(site, batchBranch);
+      await pushDraftBranch(site, { ...draft, id: 1 }, [{ path: 'a.njk', content: 'x' }], { branchName: batchBranch, exists: true });
+      await pushDraftBranch(site, { ...draft, id: 2 }, [{ path: 'b.njk', content: 'y' }], { branchName: batchBranch, exists: true });
+      live = 'fixed by a person';
+      assert.deepEqual(await endBatchPush(site, batchBranch), { ok: true, pushed: 1 });
+      assert.deepEqual(commits[0].files.map((f) => f.path), ['b.njk']);
+      assert.doesNotMatch(commits[0].message, /draft #1/);
+    } finally {
+      resetDefaults();
+    }
+  });
+
   test('endBatchPush with nothing queued is a no-op — never calls updateRef', async () => {
     const { refUpdates } = stubCommitAndRef();
     try {
@@ -937,7 +954,7 @@ describe('held batch: save before 16:00, push at the delivery', () => {
       const r = await endBatchPush(site, batchBranch, { hold: true, staging });
       assert.deepEqual(r, { ok: true, pushed: 1, held: true });
       assert.equal(commits.length, 0); assert.equal(refUpdates.length, 0, 'no commit and no ref move before the delivery');
-      assert.deepEqual(staging.rows.get(`${site.id}:${batchBranch}`).files, [{ path: 'a.njk', content: 'x' }]);
+      assert.deepEqual(staging.rows.get(`${site.id}:${batchBranch}`).files.map(({ path, content }) => ({ path, content })), [{ path: 'a.njk', content: 'x' }]);
     } finally { reset(); }
   });
 

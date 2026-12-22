@@ -56,7 +56,7 @@ def industry_outlook(per_project: dict[int, pd.Series], own: pd.Series | None, s
     idx = demand_index(per_project)
     if len(idx) < MIN_WEEKS:
         return None
-    f = forecast_series(idx)
+    f = forecast_series(idx, horizon=3)  # the "next 3 weeks" field-demand line, separate from the site forecast
     if f["status"] != "ok":
         return None
     last4 = float(idx.iloc[-RECENT:].mean())

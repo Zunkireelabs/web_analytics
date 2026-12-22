@@ -8,7 +8,7 @@ duplicates — recommendations cascade-delete with their insight and get
 regenerated fresh."""
 from datetime import date, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Anomaly, Client, Insight, MetricCatalog, MetricObservation, MetricPeriodStats, AnalystRecommendations
@@ -55,6 +55,11 @@ async def _replace_insight(session: AsyncSession, *, client_id, metric_key, dime
     ).scalar_one_or_none()
 
     if existing is not None:
+        if existing.severity == severity and existing.evidence == evidence:
+            # Same finding as last time: keep the row (and with it its recommendation, root cause and sent alerts) and only mark it seen
+            # again. Delete + reinsert cost four round trips each and made every later stage redo it under a new id.
+            existing.generated_at = func.now()
+            return
         rec = (
             await session.execute(select(AnalystRecommendations).where(AnalystRecommendations.insight_id == existing.id))
         ).scalar_one_or_none()
@@ -146,7 +151,7 @@ async def _trend_shift_insights(session: AsyncSession, client_id: int) -> None:
     rows = (
         await session.execute(select(MetricPeriodStats).where(MetricPeriodStats.client_id == client_id))
     ).scalars().all()
-    for r in rows:
+    for r in latest_period_rows(rows):
         if r.pct_change is None:
             continue
         threshold = TREND_SHIFT_THRESHOLD_PCT.get(r.period_type)
@@ -165,6 +170,19 @@ async def _trend_shift_insights(session: AsyncSession, client_id: int) -> None:
                       "pct_change": float(r.pct_change),
                       "correlated_anomalies": correlated},
         )
+
+
+def latest_period_rows(rows):
+    """Only the newest period of each (metric, dimension type, period type). metric_period_stats keeps one row per series per
+    night, so reading all of it re-raised every past shift as a fresh insight each night (2026-12-20: ~23,700 instead of ~2,100),
+    and root cause re-analysed them all. A value with no row in that period (a page that stopped appearing) raises nothing,
+    as in _latest_anomalies."""
+    newest: dict[tuple, date] = {}
+    for r in rows:
+        key = (r.metric_key, r.dimension_type, r.period_type)
+        if key not in newest or r.period_end > newest[key]:
+            newest[key] = r.period_end
+    return [r for r in rows if r.period_end == newest[(r.metric_key, r.dimension_type, r.period_type)]]
 
 
 async def _content_decay_insights(session: AsyncSession, client_id: int) -> None:

@@ -302,7 +302,7 @@ export async function run({ siteId, start, end, pageCache, params }) {
     llmsReadiness,
     webMcpReadiness,
     pages: prioritized,
-    checkedPages: batch, // this run's rotation batch — see security-headers.js facts for why
+    checkedPages: fetched.filter((r) => r.result.ok).map((r) => r.page), // only pages actually read: silence about an unread page is not a fix
     findings,
     unanalyzedCount: pages.length - scoredPages.length,
     note: 'Category and overall scores are computed only from real, verifiable signals on the page\'s own fetched ' +

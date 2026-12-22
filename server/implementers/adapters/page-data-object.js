@@ -202,20 +202,81 @@ export function slugOfTarget(url, domain) {
  *   'accepts'     its template takes `relatedSlugs` and draws them as its own related cards
  *   'own-cards'   its template draws its own related cards and takes no hand-picked links (GeneratedBlogPost): nothing to draft
  *   'unknown'     a data-object page whose template could not be read
+ *   'related-links' no `sections`, but the page's OWN object feeds a template that draws a `relatedLinks` list ({ label, href }) in its own "Related guides" card beside its Sources card (Admizz NepalVariantTemplate); a page with no `sources` is 'no-slot'
+ *   'no-slot'     no `sections`, and the template takes no hand-picked links at all (Admizz CountryPageTemplate, CityLandingTemplate): adding one would be a design change
  * Never throws.
  */
 export async function dataObjectLinksVerdict(site, filePath, fileContent, fetchFile = getFileContent, ref = baseBranch(site)) {
   try {
     if (!filePath || !isJsxFile(filePath) || !fileContent) return null;
     if (detectInsertionPoint(fileContent, filePath).reason !== 'self-closing-root-no-body') return null;
+    if (!(DATA_PROP_PATTERN.test(fileContent) || SPREAD_PROP_PATTERN.test(fileContent))) return null;
     const { range } = findPageDataObjectRange(fileContent);
-    if (!range || !findArrayFieldRange(fileContent, range, 'sections')) return null;
-    if (ALLOW_LINK_LIST_SECTION) return 'accepts';
+    const hasSections = Boolean(range && findArrayFieldRange(fileContent, range, 'sections'));
+    if (hasSections && ALLOW_LINK_LIST_SECTION) return 'accepts';
     const tplPath = templateImportPath(fileContent);
     const tpl = tplPath ? await fetchFile(site, tplPath, ref).catch(() => null) : null;
-    if (!tpl?.content) return 'unknown'; // unreadable proves nothing: the gate carries on, the apply step still refuses
-    return new RegExp(`\\b${RELATED_FIELD}\\b`).test(tpl.content) ? 'accepts' : 'own-cards';
+    if (!tpl?.content) return hasSections ? 'unknown' : null; // unreadable proves nothing: the gate carries on, the apply step still refuses
+    if (hasSections) return new RegExp(`\\b${RELATED_FIELD}\\b`).test(tpl.content) ? 'accepts' : 'own-cards';
+    // The site only ever shows this box BESIDE a Sources box (all four Admizz pages that have it also have `sources`); alone it sits at half width, a layout the site never uses.
+    // A page without sources gets no box: its related reading is the site's own category cards (StudyAbroadInsights), which need no hand-picked link.
+    if (/\bdata\.relatedLinks\b/.test(tpl.content)) return !range ? 'unknown' : (/\bdata\.sources\b/.test(tpl.content) && !/\bsources\s*:/.test(fileContent.slice(range.start, range.end)) ? 'no-slot' : 'related-links'); // shortcut: an imported data module is not followed for links; add when a page needs it
+    return /\bdata\.(relatedSlugs|relatedLinks|links)\b/.test(tpl.content) ? 'unknown' : 'no-slot';
   } catch { return null; }
+}
+
+/** Pure. How many items the page's own data object already has in `faqItems` (what its template shows as the visible FAQ, schema included). 0 when none or not a data-object page. */
+export function dataObjectFaqCount(fileContent) {
+  const { range } = findPageDataObjectRange(fileContent || '');
+  const arr = range && findArrayFieldRange(fileContent, range, 'faqItems');
+  return arr ? (fileContent.slice(arr.start, arr.end).match(/["']?question["']?\s*:/g) || []).length : 0;
+}
+
+// ---- INTERNAL LINKS into the template's own `relatedLinks` list ------------------------------------------------------------------------------------------------------------
+// NepalVariantTemplate draws `data.relatedLinks` ({ label, href, description? }) as its own "Related guides" card. Links go there as one managed region at the end of the
+// list (hand-written entries untouched, re-applying replaces the region); the field is created when the page has none yet. Same-site paths only.
+const RELATED_LINKS_FIELD = 'relatedLinks';
+const RELATED_LINKS_KEYS = { question: 'label', answer: 'href' };
+const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Pure. The site-relative path a suggestion points at ("/x/y"), or null when it is off-site, not a page path, or malformed. */
+export function sitePathOfTarget(url, domain) {
+  const u = clean(url);
+  if (!u || /\s/.test(u)) return null;
+  let path = u;
+  if (/^https?:\/\//i.test(u)) {
+    try { const x = new URL(u); if (!domain || x.hostname.replace(/^www\./, '') !== String(domain).replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '')) return null; path = x.pathname; } catch { return null; }
+  } else if (!u.startsWith('/') || u.startsWith('//')) return null;
+  path = path.split(/[?#]/)[0].replace(/\/+$/, '') || '/';
+  return /^\/[a-z0-9/_-]*$/i.test(path) ? path : null;
+}
+
+/** Pure. { label, href } items (as question/answer for the splice) for suggestions the file does not already link; the page's own path is skipped. */
+export function relatedLinkItems(suggestions, fileContent, domain, ownPath = null) {
+  const items = []; const seen = new Set(ownPath ? [ownPath] : []);
+  for (const sg of suggestions || []) {
+    const href = sitePathOfTarget(sg?.targetUrl, domain); const label = clean(sg?.anchorText);
+    if (!href || !label || seen.has(href)) continue;
+    seen.add(href);
+    if (new RegExp(`["']?href["']?\\s*:\\s*["']${escRe(href)}/?["']`).test(fileContent)) continue;
+    items.push({ question: label, answer: href });
+  }
+  return items;
+}
+
+function computeRelatedLinksChange(site, page, draft, filePath, file) {
+  const stripped = withoutManagedLinksSection(file.content);
+  const items = relatedLinkItems(draft.content?.suggestions, stripped, site.website_domain, sitePathOfTarget(page, site.website_domain));
+  if (!items.length) return { ok: false, reason: 'already-linked', error: 'This page already links to every suggested target, so nothing was added.' };
+  const objRange = findPageDataObjectRange(file.content).range;
+  let content = file.content;
+  let arr = findArrayFieldRange(content, objRange, RELATED_LINKS_FIELD);
+  if (!arr) { content = addEmptyArrayField(content, objRange, RELATED_LINKS_FIELD); arr = findArrayFieldRange(content, findPageDataObjectRange(content).range, RELATED_LINKS_FIELD); }
+  const newContent = spliceMarkedArray(content, arr, items, 'js-export-array', RELATED_LINKS_KEYS, LINKS_MARKERS);
+  return {
+    ok: true, filePath, oldContent: file.content, newContent,
+    changedRegions: [{ field: RELATED_LINKS_FIELD, markerName: 'AI-managed', before: '(previously AI-added links)', after: `${items.length} link(s) in the page's Related guides card` }],
+  };
 }
 
 /**
@@ -271,7 +332,12 @@ async function computeLinksChange(site, draft, fetchFile, beforeRef) {
   const { range: objRange, error: objError } = findPageDataObjectRange(file.content);
   if (!objRange) return { ok: false, reason: 'no-insertion-marker', error: `${filePath}: ${objError}` };
   const sections = findArrayFieldRange(file.content, objRange, 'sections');
-  if (!sections) return { ok: false, reason: 'no-insertion-marker', error: `${filePath}'s data object has no "sections" array for the related-guides section to be written into.` };
+  if (!sections) {
+    const verdict = await dataObjectLinksVerdict(site, filePath, file.content, fetchFile, beforeRef);
+    if (verdict === 'related-links') return computeRelatedLinksChange(site, page, draft, filePath, file);
+    if (verdict === 'no-slot') return { ok: false, reason: 'already-linked', error: 'This page\'s template has no place for hand-picked links (it draws its own cards or none), so a list is not added.' };
+    return { ok: false, reason: 'no-insertion-marker', error: `${filePath}'s data object has no "sections" array for the related-guides section to be written into.` };
+  }
   // NEVER a bulleted "Related guides" list (Admizz, 2026-12-07: bare Markdown bullets in posts whose template draws its own Related Articles cards and whose own rule is that nothing adds
   // design to the page). If the page's template accepts `relatedSlugs`, the links go there and the template draws them as cards. If it does not, this is an ANSWER ("already linked"),
   // not a draft: it closes the recommendation instead of shipping a list that does not match the site.
@@ -308,7 +374,7 @@ async function computeLinksChange(site, draft, fetchFile, beforeRef) {
  * Whether internal links for this page go through this adapter: only when the marker route CANNOT work (the page's root is one self-closing template call) AND the page's data
  * object has a `sections` array to write into. Pages that take markers keep taking markers. Never throws: null/false means "use the normal route".
  */
-export async function canHandleInternalLinks(site, page, fetchFile = getFileContent, ref = baseBranch(site)) {
+async function hasSectionsRoute(site, page, fetchFile, ref, { orRelatedLinks = false } = {}) {
   try {
     const filePath = resolveFile(site, page);
     if (!filePath || !isJsxFile(filePath)) return false;
@@ -316,9 +382,13 @@ export async function canHandleInternalLinks(site, page, fetchFile = getFileCont
     if (!file?.content) return false;
     if (detectInsertionPoint(file.content, filePath).reason !== 'self-closing-root-no-body') return false;
     const { range } = findPageDataObjectRange(file.content);
-    return Boolean(range && findArrayFieldRange(file.content, range, 'sections'));
+    if (range && findArrayFieldRange(file.content, range, 'sections')) return true;
+    if (orRelatedLinks) return await dataObjectLinksVerdict(site, filePath, file.content, fetchFile, ref) === 'related-links';
+    return Boolean(await templateExpandConfig(site, file.content, fetchFile, ref));
   } catch { return false; }
 }
+// Internal links also take a template's own `relatedLinks` list (NepalVariantTemplate).
+export const canHandleInternalLinks = (site, page, fetchFile = getFileContent, ref = baseBranch(site)) => hasSectionsRoute(site, page, fetchFile, ref, { orRelatedLinks: true });
 
 // ---- EXPANDED CONTENT into the page's own data object --------------------------------------------------------------------------------------------------------------------
 // expand-content drafts are `{ heading, body }` sections. A page that is one self-closing template call has no JSX body to hold them, but its data object already has a list
@@ -401,10 +471,27 @@ export function expandSectionRange(content, sectionsRange) {
   return { start: r.start, end: r.start + before.length };
 }
 
+// A template's own extra-sections list, read from its source (Admizz NepalVariantTemplate: `data.extraSections` drawn by GuideBlock from section.id / .title / .intro,
+// intro printed as ONE paragraph). Only for a page whose own object has no `sections`; an explicit adapters['expand-content'] config always wins. null when not proven.
+const EXTRA_SECTIONS_CONFIG = { id: 'page-data-object', field: 'extraSections', itemKeys: { heading: 'title', body: 'intro' }, idKey: 'id', paragraphs: false };
+export async function templateExpandConfig(site, pageContent, fetchFile, ref) {
+  const { range } = findPageDataObjectRange(pageContent || '');
+  if (!range || findArrayFieldRange(pageContent, range, 'sections')) return null;
+  const tplPath = templateImportPath(pageContent);
+  const tpl = tplPath ? await fetchFile(site, tplPath, ref).catch(() => null) : null;
+  const src = tpl?.content || '';
+  return /\bdata\.extraSections\b/.test(src) && ['id', 'title', 'intro'].every((k) => new RegExp(`\\bsection\\.${k}\\b`).test(src)) ? EXTRA_SECTIONS_CONFIG : null;
+}
+
 async function computeExpandChange(site, draft, fetchFile, beforeRef) {
   const page = draft.content?.page || draft.input?.page;
   if (!page) return { ok: false, reason: 'draft-not-ready', error: 'Draft has no page URL' };
-  const cfg = readExpandConfig(resolveAdapter(site, page, 'expand-content'));
+  let rawCfg = resolveAdapter(site, page, 'expand-content');
+  if (!rawCfg && resolveFile(site, page)) {
+    const pageFile = await fetchFile(site, resolveFile(site, page), beforeRef);
+    rawCfg = pageFile?.content ? await templateExpandConfig(site, pageFile.content, fetchFile, beforeRef) : null;
+  }
+  const cfg = readExpandConfig(rawCfg);
   if (!cfg.ok) return { ok: false, reason: 'invalid-config', error: cfg.error };
   const filePath = cfg.dataFile || resolveFile(site, page);
   if (!filePath) return { ok: false, reason: 'no-file-mapping', error: `No url_file_map file mapping for ${page}` };
@@ -438,7 +525,8 @@ async function computeExpandChange(site, draft, fetchFile, beforeRef) {
  * Whether expanded content for this page goes through this adapter by default: same condition as internal links (the marker route cannot work because the page is one
  * self-closing template call, and the data object has a `sections` array). An explicit adapters['expand-content'] config bypasses this and is resolved by the caller.
  */
-export const canHandleExpandContent = (...args) => canHandleInternalLinks(...args);
+// Also a template's own `extraSections` list (templateExpandConfig).
+export const canHandleExpandContent = (site, page, fetchFile = getFileContent, ref = baseBranch(site)) => hasSectionsRoute(site, page, fetchFile, ref);
 
 export async function computeChange(site, draft, fetchFile = getFileContent, beforeRef = baseBranch(site)) {
   if (draft.action_type === 'expand-content') return computeExpandChange(site, draft, fetchFile, beforeRef);

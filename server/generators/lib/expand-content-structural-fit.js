@@ -54,8 +54,8 @@ const declaresFrontMatterFaq = (content) => { const fm = /^---\r?\n([\s\S]*?)\r?
 async function dataObjectRoute(site, pageUrl, actionType) {
   if (actionType !== 'expand-content' && actionType !== 'internal-links') return false;
   if (resolveAdapter(site, pageUrl, actionType)?.id === 'page-data-object') return true;
-  const { canHandleInternalLinks } = await import('../../implementers/adapters/page-data-object.js');
-  return canHandleInternalLinks(site, pageUrl);
+  const { canHandleInternalLinks, canHandleExpandContent } = await import('../../implementers/adapters/page-data-object.js');
+  return (actionType === 'expand-content' ? canHandleExpandContent : canHandleInternalLinks)(site, pageUrl);
 }
 
 export async function checkExpandContentStructuralFit(site, pageUrl, { actionType = 'expand-content', fetchLayout = layoutSlotsContent, dataObject = dataObjectRoute } = {}) {

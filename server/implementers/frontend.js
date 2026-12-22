@@ -1,3 +1,5 @@
+import { findFrontMatterTarget } from './lib/front-matter-page.js';
+import { fetchHtml } from '../agents/lib/page-content.js';
 import { resolveConvertedBlogPost } from './lib/converted-blog-resolve.js';
 import { resolveConvertedLandingPage } from './lib/converted-landing-resolve.js';
 import { resolveFile, resolveNewContentTarget, resolveNewContentTargetConfig, resolveNewContentUrl, resolveNewContentLayout, resolveTranslationTarget, resolveMissingPageTarget, slugifyTitle } from './lib/url-file-map.js';
@@ -106,7 +108,8 @@ export async function resolveTargetAndBody(site, draft, repoDeps = {}) {
   // through to a fresh, correct recompute below — never a stale cached body.
   // A converted-site landing page (MOBILISE) is a full HTML page plus its own head file, hub card, sitemap line and footer link. The stored body is only the page, so it is never reused:
   // labelled 'markdown' it was refused by the render check ("NOT Markdown-safe" .njk, drafts 4735/4736), and even if let through it would ship without its head file.
-  const convertedLanding = draft.action_type === 'landing-page' && resolveNewContentTargetConfig(site, 'landing-page').mode === 'clone-sibling';
+  // A page fed into the site's own template (content.fields, lib/front-matter-page.js) is rebuilt too: its target is found from the site's pages, not stored.
+  const convertedLanding = draft.action_type === 'landing-page' && (resolveNewContentTargetConfig(site, 'landing-page').mode === 'clone-sibling' || Boolean(draft.content?.fields));
   // Sources added to a draft after its body was prepared (not through the editor, so nothing cleared it) would be left off the page: rebuild it (Admizz 5134/5136/5198).
   const staleBody = draft.action_type === 'blog-outline' && (draft.content?.sources || []).some((x) => /^https:\/\//.test(x?.url || '') && !String(draft.rendered_body).includes(x.url));
   if (draft.rendered_body != null && draft.target_file_path != null && !convertedLanding && !staleBody) {
@@ -151,6 +154,13 @@ export async function resolveTargetAndBody(site, draft, repoDeps = {}) {
   // written at one slug and declare it lives at another.
   if (actionType === 'landing-page') {
     const title = content.metaTitle || content.headline || content.target;
+    if (content.fields) {
+      const readFile = repoDeps.getFileContent || getFileContent;
+      const feed = await findFrontMatterTarget(site, { readFile, fetchPage: repoDeps.fetchHtml || fetchHtml, ref: baseBranch(site), topic: content.target || title, referencePage: content.referencePage });
+      if (!feed) return { ok: false, reason: 'no-file-mapping', error: 'This page was written for the site\'s own page template, but no page of the site could be confirmed as that template just now. Nothing was written.' };
+      const filePath = `${feed.dir}/${slugifyTitle(title)}${feed.extension}`;
+      return resolveConvertedLandingPage(site, content, feed, { filePath, readFile, ref: baseBranch(site) });
+    }
     const built = builtLandingSite(site); if (built.refusal) return built.refusal; site = built.site;
     const filePath = resolveNewContentTarget(site, 'landing-page', title);
     if (!filePath) {
