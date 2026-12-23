@@ -140,6 +140,10 @@ export async function generate({ siteId, params }) {
     );
   }
 
+  if (!clean.length && !dropped) {
+    return { content: { page, suggestions: [], note: 'None of the candidate pages is related closely enough to link to, so there is nothing to add.' }, summary: 'No related page to link to.' };
+  }
+
   const content = { page, suggestions: clean, droppedHallucinated: dropped };
   return { content, summary: `${clean.length} internal link suggestion(s)` + (dropped ? ` (${dropped} dropped — not a real candidate URL)` : '') };
 }

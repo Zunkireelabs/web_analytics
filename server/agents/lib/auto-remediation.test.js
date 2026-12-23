@@ -2075,6 +2075,7 @@ describe('isAlreadyLinkedEmptyDraft', () => {
     const { isAlreadyLinkedEmptyDraft } = await import('./auto-remediation.js');
     const empty = { content: { suggestions: [], note: 'This page already links to every candidate target, so there is nothing to add.' } };
     assert.equal(isAlreadyLinkedEmptyDraft('internal-links', empty), true);
+    assert.equal(isAlreadyLinkedEmptyDraft('internal-links', { content: { suggestions: [], note: 'None of the candidate pages is related closely enough to link to, so there is nothing to add.' } }), true);
     assert.equal(isAlreadyLinkedEmptyDraft('faq', empty), false);
     assert.equal(isAlreadyLinkedEmptyDraft('internal-links', { content: { suggestions: [], note: 'No other ranking pages found in the recent window to link to.' } }), false);
     assert.equal(isAlreadyLinkedEmptyDraft('internal-links', { content: { suggestions: [{ anchorText: 'a', targetUrl: 'https://x/y' }], note: 'already links to every candidate' } }), false);
@@ -2134,6 +2135,14 @@ describe('autoRemediateSafeRecommendations — worker-led fixing', () => {
     const result = await autoRemediateSafeRecommendations(1);
     assert.deepEqual(calls.generated.sort(), ['f1', 'f3'], '#2 was just attempted, so it waits; #1 is retried');
     assert.equal(result.shipped, 2, 'the retry ships with the rest');
+  });
+
+  test('what already failed today goes behind what was not tried, even when it is high priority', async () => {
+    attemptsLastAt = new Map([['f1', { lastAt: new Date() }]]);
+    recommendations = [{ ...rec(1), priority: 'high' }, { ...rec(2), priority: 'low' }, { ...rec(3), priority: 'low' }];
+    await autoRemediateSafeRecommendations(1);
+    assert.equal(calls.generated.length, 3, 'nothing is dropped');
+    assert.equal(calls.generated.at(-1), 'f1');
   });
 
   test('a change to a page that earns clicks is drafted for approval, never shipped unattended', async () => {

@@ -10,6 +10,7 @@ import { workerSessionTimezone } from '../../lib/worker-session.js';
 import { resolveFile, resolveMarkers } from '../../implementers/lib/url-file-map.js';
 import { generateDraft, approveAndPublishDraftUnattended, autoSelectMetaTitle, finalizeBatchPr, pushDraftBranch, openDraftPr } from '../../routes/action-center.js';
 import { baseBranch, batchBranchName, beginBatchPush, resumeStagedBatch, pushDraftBranch as pushFileEditsOntoBatch } from '../../implementers/lib/github-ops.js';
+import { validateNoOpenPrCollision } from '../../implementers/lib/open-pr-collision-gate.js';
 import { classifyRecommendation, AUTONOMY_DECISION } from './autonomy-decision.js';
 import { getLearnedConfidenceMap, recordOutcome, PROBATION_COOLDOWN_MS } from './generator-learning.js';
 import { maybeEscalateToCodeRepair } from './code-self-repair.js';
@@ -391,7 +392,11 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
 
   // Each item's last attempt: the worker is told why it was refused, and what was tried today goes behind what was not.
   const attempts = workerLed ? await attemptSummaryByFinding(siteId).catch(() => new Map()) : new Map();
-  const triedToday = (r) => Number(Date.now() - new Date(attempts.get(r.finding_ids?.[0])?.lastAt || 0).getTime() < 86_400_000);
+  // A generator's own refusal (quality-gate-exhausted, not enough page text) leaves no draft and so no attempt row: it is read from generator_outcomes.
+  const refusedToday = new Set(workerLed ? (await query(
+    `SELECT DISTINCT recommendation_id FROM generator_outcomes WHERE site_id = $1 AND recommendation_id IS NOT NULL AND outcome <> 'shipped' AND created_at > now() - interval '12 hours'`, [siteId],
+  ).catch(() => ({ rows: [] }))).rows.map((r) => Number(r.recommendation_id)) : []);
+  const triedToday = (r) => Number(refusedToday.has(Number(r.id)) || Date.now() - new Date(attempts.get(r.finding_ids?.[0])?.lastAt || 0).getTime() < 12 * 3_600_000);
 
   // Daily budget. `remaining` can go negative if the limit was lowered
   // mid-day after work was already done — Math.max keeps that a clean "no
@@ -583,8 +588,9 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
   // the budget is then filled with medium and low by growth score, and what does not fit goes first tomorrow.
   const queuedIds = new Set(scoredQueue.map((item) => item.rec.id));
   const extraHigh = applyBlogDay(urgentCandidates, blogDayMode(), promptDayMode()).filter((r) => !queuedIds.has(r.id)).map((rec) => ({ rec, factors: ['done today'] }));
-  // Internal links first, then FAQs, then the analyst's findings and high priority, then the rest by growth score (sort is stable).
-  const queue = [...scoredQueue, ...extraHigh].sort((a, b) => rankOf(a.rec) - rankOf(b.rec) || triedToday(a.rec) - triedToday(b.rec));
+  // What already failed today goes behind everything not yet tried, whatever its priority: on 2026-12-22 a few items were rewritten every pass while 43 were never reached.
+  // Then internal links, FAQs, the analyst's findings and high priority, and the rest by growth score (sort is stable).
+  const queue = [...scoredQueue, ...extraHigh].sort((a, b) => triedToday(a.rec) - triedToday(b.rec) || rankOf(a.rec) - rankOf(b.rec));
   const budgeted = queue.map((item) => item.rec);
   if (extraHigh.length) console.log(`[auto-remediation] ${clientLabel}: ${extraHigh.length} item(s) added past today's budget — internal links, FAQs, analyst findings and high priority are always done the same day.`);
   const scoreById = new Map(queue.map((item) => [item.rec.id, item]));
@@ -1484,22 +1490,29 @@ export async function autoRemediateSafeRecommendations(siteId, {
 // Throws on any failure — callers decide what a failure means (auto-
 // remediation leaves the recommendation open; the learned-repair path also
 // records a failed reuse against the memory it borrowed).
-/** True for an internal-links draft the generator itself marked "already links to every candidate" (no suggestions, no model call made). */
+/** True for an internal-links draft the generator itself marked as having nothing to add: the page already links to every candidate, or no candidate is related. */
 export function isAlreadyLinkedEmptyDraft(generatorId, draft) {
   if (generatorId !== 'internal-links') return false;
   const c = draft?.content;
-  return Array.isArray(c?.suggestions) && c.suggestions.length === 0 && /already links to every candidate/i.test(String(c.note || ''));
+  return Array.isArray(c?.suggestions) && c.suggestions.length === 0 && /already links to every candidate|related closely enough/i.test(String(c.note || ''));
 }
 
 export async function shipDraftForRecommendation(siteId, { generatorId, params, findingId, source, findingOrigin = null, memoryRefId = null, waitForDesignAgent = false, deferPr = false, batchBranch = null, reviewFirst = false, holdUnknownPageType = false, site = null }) {
+  // A page another open pull request already changes is refused at push time (open-pr-collision-gate.js), so it is asked BEFORE the text is written, not after.
+  const pageFile = site && params?.page ? resolveFile(site, params.page) : null;
+  if (pageFile) {
+    const free = await validateNoOpenPrCollision(site, { action_type: generatorId }, [{ path: pageFile }], { base: baseBranch(site), ownBranch: batchBranch });
+    if (!free.ok) throw Object.assign(new Error(free.error), { refusal: true, temporary: true, userFacing: true, status: 409, reason: free.reason });
+  }
+
   const draft = await generateDraft(siteId, { generatorId, params, source, findingOrigin, findingId, memoryRefId, waitForDesignAgent });
 
   // An internal-links draft with nothing to add because the page already links to every candidate is an ANSWER, not a draft to ship. It used to go on to
   // apply, be abandoned ("already links to every suggested target"), and the same page was redrafted on the next pass (17 abandoned drafts in 30 hours, one
   // page three times). It is dropped here and the caller closes the recommendation as already resolved (refusal + alreadyResolved).
   if (isAlreadyLinkedEmptyDraft(generatorId, draft)) {
-    await markDraftAbandoned(siteId, draft.id, 'This page already links to every candidate target, so there is nothing to add.', null).catch(() => {});
-    throw Object.assign(new Error('This page already links to every candidate target, so there is nothing to add.'), { refusal: true, alreadyResolved: true, userFacing: true, status: 422, reason: 'already-linked' });
+    await markDraftAbandoned(siteId, draft.id, draft.content.note, null).catch(() => {});
+    throw Object.assign(new Error(draft.content.note), { refusal: true, alreadyResolved: true, userFacing: true, status: 422, reason: 'already-linked' });
   }
 
   const autoSelected = autoSelectMetaTitle(generatorId, draft.content);

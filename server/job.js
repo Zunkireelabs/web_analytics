@@ -2432,6 +2432,21 @@ async function isShipLockHeld(site) {
   return !ran;
 }
 
+// A review-first project's drafts are approved by a person and then waited for two more clicks ("push", "open the PR"), which the screen only offers once NOTHING else is undecided:
+// four approved MOBILISE pages sat for days behind 42 undecided drafts. What a person approved is delivered with the day's work; merging the PR stays a person's decision.
+export async function deliverApprovedDrafts(sites, deps = {}) {
+  const { isReviewFirst } = await import('./lib/ship-mode.js');
+  const { push, openPr, isLocked = isShipLockHeld } = deps.push ? deps : await import('./routes/action-center.js').then((m) => ({ push: m.pushApprovedDrafts, openPr: m.openPrForPushedDrafts }));
+  for (const site of sites.filter((s) => isReviewFirst(s) && s.repo_owner && s.repo_name)) {
+    try {
+      if (await isLocked(site)) continue; // a pass is running; the close retries come back
+      const pushed = await push(site.id);
+      const pr = await openPr(site.id);
+      if (pushed.pushed || pushed.failed || pr.opened || !pr.ok) console.log(`[delivery-approved] site ${site.id}: ${pushed.pushed} approved draft(s) pushed, ${pushed.failed} not applied${pr.prUrl ? `, PR ${pr.prUrl}` : ''}${[pushed.error, ...(pushed.errors || []), pr.error].filter(Boolean).map((e) => ` | ${String(e).slice(0, 200)}`).join('')}`);
+    } catch (err) { console.error(`[delivery-approved] site ${site.id} failed:`, err.message); }
+  }
+}
+
 // PHASE 4's deadline step: each project's validated work is brought to ONE pull request, or preserved with the exact reason (lib/delivery-consolidation.js).
 export async function runDeliveryConsolidation({ now = new Date(), sites = null } = {}) {
   const { consolidationMode } = await import('./lib/delivery-modes.js');
@@ -2442,6 +2457,7 @@ export async function runDeliveryConsolidation({ now = new Date(), sites = null 
   const { recoverUnopenedBatchPrs } = await import('./lib/batch-pr-recovery.js');
   const { getBranchSha, listCommitSubjectsAheadOfBase } = await import('./github/client.js');
   const list = sites || (await listConnectedSites()).filter(isActiveSite);
+  if (mode === 'on') await deliverApprovedDrafts(list);
   const results = await consolidateDay({
     sites: list, now, timezone: workerSessionTimezone(), dryRun: mode === 'log',
     isLocked: isShipLockHeld,

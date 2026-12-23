@@ -2823,7 +2823,7 @@ router.get('/action-center/drafts/:id/preview', async (req, res, next) => {
 // apply() used) before the separate open-PR step below.
 // Exported so the MCP `push_draft_branch` tool reuses this exact logic.
 export async function pushDraftBranch(siteId, draftId, { renderMode } = {}) {
-  const draft = await getDraft(siteId, draftId);
+  let draft = await getDraft(siteId, draftId);
   if (!draft || draft.status !== 'approved') throw httpError(404, 'Draft not found, or not yet approved');
 
   let site = await getSiteById(siteId);
@@ -2836,6 +2836,9 @@ export async function pushDraftBranch(siteId, draftId, { renderMode } = {}) {
   // someone to remember to run it and re-apply the output. Every implementer
   // routes through this one push path, so fixing it here covers all of them
   // at once instead of retrofitting each resolveFile() call site.
+  // A post approved while no source could be verified gets another search here, so a corrected trusted-domain list reaches it.
+  draft = await ensureRequiredSources(site, draft, { save: (content) => updateDraftContentInPlace(siteId, draft.id, { content, includeApproved: true }) });
+
   const page = draft.content?.page;
   if (page && !resolveFile(site, page)) {
     const healed = await autoHealFileMapping(site, page, draft.action_type).catch((err) => {

@@ -381,10 +381,18 @@ const RULES = [
     // "Already on staging: ..." (a stage-branch client whose staging site already carries the fix; it reaches live when staging is
     // promoted) and "This page already links to every suggested target, so nothing was added." Both are answers, not failures: the
     // work is done, so they must not wear the "blocked / agent logic is wrong" label or be retried.
-    match: (r) => /^already on stag(e|ing)\b/i.test(r) || /already links to every suggested target/i.test(r) || /nothing was added/i.test(r) && /already links/i.test(r),
+    match: (r) => /^already on stag(e|ing)\b/i.test(r) || /already links to every (suggested|candidate) target/i.test(r) || /None of the candidate pages is related closely enough/i.test(r) || /nothing was added/i.test(r) && /already links/i.test(r),
     failureClass: null,
     policy: RETRY_POLICY.ALREADY_RESOLVED,
     summary: 'This is already done (on staging, or the page already has everything suggested), so there is nothing to add.',
+  },
+
+  {
+    // open-pr-collision-gate.js: the page is waiting for another pull request to merge. Nothing is wrong with the item, so it must not count toward its failure cap.
+    match: (r) => /Another open pull request already changes this page/i.test(r),
+    failureClass: null,
+    policy: RETRY_POLICY.RETRY,
+    summary: 'Another open pull request already changes this page. This is retried once that pull request is merged.',
   },
 
   // ---- Waiting on a human ----------------------------------------------

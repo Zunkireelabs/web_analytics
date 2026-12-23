@@ -807,6 +807,7 @@ describe('pass 2 (reclaimStalledDrafts) — person-driven sites', () => {
     assert.match(stallSelectSql, /auto_remediation_enabled = false/);
     assert.match(stallSelectSql, /auto_remediation_resume_at IS NULL/);
     assert.match(stallSelectSql, /NOT EXISTS/);
+    assert.match(stallSelectSql, /status = 'submitted_for_approval' AND source = 'auto-remediation'/);
   });
 });
 

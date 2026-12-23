@@ -23,6 +23,12 @@ describe('internal-links: a link to the target WITH the anchor, never the ration
     assert.equal(matchLinksPresent('<a href="/other/">study in the UK</a>', expected).present, false);
     assert.equal(matchLinksPresent('<a href="/study-in-uk/">click here</a>', expected).present, false);
   });
+  test('a live card titled with the target page\'s own title counts, without our markers', () => {
+    const live = { origin: 'https://site.test', links: [{ href: 'https://site.test/10-interesting-facts-about-india', anchor: 'Study in India' }] };
+    assert.equal(matchLinksPresent('<a href="/10-interesting-facts-about-india"><span>Other</span><h3>10 Interesting Facts about India</h3></a>', live).present, true);
+    assert.equal(matchLinksPresent('<a href="/10-interesting-facts-about-india">Read more</a>', live).present, false);
+    assert.equal(matchLinksPresent('<a href="/other">10 Interesting Facts about India</a>', live).present, false);
+  });
   test('a rationale sentence in the content proves nothing', () => {
     const html = '<p>This anchors the page to a high-intent destination.</p>';
     assert.equal(matchLinksPresent(html, expected).present, false);

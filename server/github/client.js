@@ -907,8 +907,18 @@ export async function searchCodeForString(site, literal, { maxResults = 5 } = {}
 // GitHub Actions job (installed via scripts/install-rendering-workflow.js)
 // reports its result here, and this app reads it back rather than trusting
 // a locally-run build it never actually performed.
+// A GitHub App without "Checks"/"Actions" read is refused (403) on a PRIVATE repository, so build results could not be read (superrank-web). The site's own token
+// is tried for these READS only; when it is refused too, the App's answer is the one reported.
+async function readBuild(site, path) {
+  const res = await githubRequest(site, 'GET', path);
+  const token = process.env[githubTokenEnvVar(site)];
+  if (res.status !== 403 || !token || !usesGithubApp(site)) return res;
+  const retry = await fetch(`${API_BASE}${path}`, { headers: { Authorization: `token ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }, signal: AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS) });
+  return retry.ok ? retry : res;
+}
+
 export async function getCheckRunsForRef(site, ref) {
-  const res = await githubRequest(site, 'GET', `/repos/${repoPath(site)}/commits/${encodeURIComponent(ref)}/check-runs`);
+  const res = await readBuild(site, `/repos/${repoPath(site)}/commits/${encodeURIComponent(ref)}/check-runs`);
   if (!res.ok) throw new Error(`getCheckRunsForRef failed (${res.status}): ${await res.text()}`);
   const data = await res.json();
   return (data.check_runs || []).map((r) => ({ name: r.name, status: r.status, conclusion: r.conclusion }));
@@ -917,7 +927,7 @@ export async function getCheckRunsForRef(site, ref) {
 // The same check runs, with the ids and links the build-repair loop (lib/pr-build-repair.js) needs to read WHY one failed. For a GitHub Actions job the
 // check run id is the job id, which is what getJobLogText takes.
 export async function getCheckRunsDetailedForRef(site, ref) {
-  const res = await githubRequest(site, 'GET', `/repos/${repoPath(site)}/commits/${encodeURIComponent(ref)}/check-runs?per_page=100`);
+  const res = await readBuild(site, `/repos/${repoPath(site)}/commits/${encodeURIComponent(ref)}/check-runs?per_page=100`);
   if (!res.ok) throw new Error(`getCheckRunsDetailedForRef failed (${res.status}): ${await res.text()}`);
   const data = await res.json();
   return (data.check_runs || []).map((r) => ({ id: r.id, name: r.name, status: r.status, conclusion: r.conclusion, url: r.html_url ?? null, completedAt: r.completed_at ?? null }));
@@ -926,7 +936,7 @@ export async function getCheckRunsDetailedForRef(site, ref) {
 // The plain-text log of one GitHub Actions job (GitHub answers with a redirect to the log file; fetch follows it). Truncated to the LAST `maxChars`:
 // the error is at the end of a build log, and a long install step above it is noise.
 export async function getJobLogText(site, jobId, { maxChars = 120000 } = {}) {
-  const res = await githubRequest(site, 'GET', `/repos/${repoPath(site)}/actions/jobs/${jobId}/logs`);
+  const res = await readBuild(site, `/repos/${repoPath(site)}/actions/jobs/${jobId}/logs`);
   if (!res.ok) throw new Error(`getJobLogText failed (${res.status}): ${await res.text()}`);
   const text = await res.text();
   return text.length > maxChars ? text.slice(-maxChars) : text;

@@ -63,6 +63,15 @@ function extractLinksFrom(text) {
   return out;
 }
 
+// On the LIVE page our block's markers are gone and the link is a card titled with the target page's own title, not the suggested anchor. Such a card is recognised by the
+// words of the target's address: at least two of them, and most of them, must be in the link's text ("click here" to the same page still proves nothing).
+function namesTarget(text, href) {
+  const words = [...new Set(String(href || '').replace(/[#?].*$/, '').replace(/\/+$/, '').split('/').pop().toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !/^(the|and|for|with|your|our|from|how|what|why)$/.test(w)))];
+  const inText = new Set(text.split(/[^a-z0-9]+/));
+  const shared = words.filter((w) => inText.has(w)).length;
+  return shared >= 2 && shared / words.length >= 0.6;
+}
+
 /** expected: { links: [{ href, anchor }], origin? } — at least one suggested (target, anchor) pair must exist as a real link. */
 export function matchLinksPresent(content, expected) {
   const wanted = (expected?.links || []).filter((l) => l?.href && l?.anchor);
@@ -73,7 +82,7 @@ export function matchLinksPresent(content, expected) {
   const cards = extractLinks((String(content ?? '').match(/<!-- SEOAI:INTERNALLINKS:START -->[\s\S]*?<!-- SEOAI:INTERNALLINKS:END -->/g) || []).join('\n'));
   const to = (h, w) => normHref(h.href, expected.origin) === normHref(w.href, expected.origin);
   const listed = (relatedEntries(content) || []).map((href) => ({ href }));
-  const hits = wanted.filter((w) => listed.some((h) => to(h, w)) || have.some((h) => to(h, w) && h.text.includes(normalizeForMatch(w.anchor))) || cards.some((h) => to(h, w)));
+  const hits = wanted.filter((w) => listed.some((h) => to(h, w)) || have.some((h) => to(h, w) && (h.text.includes(normalizeForMatch(w.anchor)) || namesTarget(h.text, w.href))) || cards.some((h) => to(h, w)));
   return { present: hits.length > 0, evidence: { suggested: wanted.length, found: hits.length, missing: wanted.filter((w) => !hits.includes(w)).map((w) => ({ href: w.href, anchor: w.anchor })).slice(0, 5) } };
 }
 
