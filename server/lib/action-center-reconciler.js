@@ -105,6 +105,7 @@ export const IDLE_RECLAIM_HOURS = 24;
 // States a stalled draft can be reclaimed FROM. Everything here is a state
 // the system itself is responsible for advancing, so no progress means the
 // system dropped it.
+// ('submitted_for_approval' is added in the query for auto-remediation's own drafts only: the loop submits and approves in one step, so a restart in between leaves one nobody will ever approve.)
 const RECLAIMABLE_STATUSES = ['draft', 'edited', 'approved', 'branch_pushed'];
 
 // The abandon reason written on reclaim. An exact sentinel, not prose, and
@@ -236,7 +237,7 @@ async function reclaimStalledDrafts(siteId, { idleHours, apply, log }) {
        FROM drafts
       WHERE site_id = $1
         AND ${SITE_IS_PERSON_DRIVEN_SQL}
-        AND status = ANY($2)
+        AND (status = ANY($2) OR (status = 'submitted_for_approval' AND source = 'auto-remediation'))
         AND pr_number IS NULL
         AND updated_at < now() - ($3 || ' hours')::interval
       ORDER BY updated_at ASC`,

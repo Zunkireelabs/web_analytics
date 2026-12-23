@@ -23,6 +23,7 @@ import logging
 
 from datetime import datetime, timedelta, timezone
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -66,6 +67,9 @@ async def deliver_predictive_alerts() -> None:
             # (a read_only-tier token) — either way, this client's alerts
             # just don't go out tonight; never blocks any other client.
             logger.warning("deliver_predictive_alerts: client %s alert push failed, skipping: %s", client.id, e)
+        except httpx.TimeoutException:
+            # The app may still be sending, so it is not retried (that could email twice); the next client goes ahead.
+            logger.warning("deliver_predictive_alerts: client %s alert push not confirmed in time", client.id)
 
 
 async def _active_alerts(session: AsyncSession, client_id: int) -> list[dict]:

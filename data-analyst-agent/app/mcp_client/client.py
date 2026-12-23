@@ -16,7 +16,9 @@ READ_TIMEOUT_S = float(os.environ.get("MCP_READ_TIMEOUT_SECONDS", "90"))
 
 
 def timeout_for(tool_name: str) -> float:
-    return READ_TIMEOUT_S if tool_name.startswith("get_") else DEFAULT_TIMEOUT_S
+    # push_predictive_alert is answered only after the app has sent its emails, which 30 s did not cover (2026-12-23).
+    slow = tool_name.startswith("get_") or tool_name == "push_predictive_alert"
+    return READ_TIMEOUT_S if slow else DEFAULT_TIMEOUT_S
 
 
 class McpToolError(Exception):

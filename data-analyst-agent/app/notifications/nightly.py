@@ -44,6 +44,9 @@ async def send_nightly_notifications() -> bool:
         logger.info("nightly notifications already sent today: not sending them again")
         return False
     async with track(NOTIFY_TASK):
-        await deliver_predictive_alerts()
-        await generate_morning_briefing()
+        # The briefing is written even when alert delivery fails (2026-12-23: httpx.ReadTimeout). The failure still propagates, so the alerts are retried.
+        try:
+            await deliver_predictive_alerts()
+        finally:
+            await generate_morning_briefing()
     return True
