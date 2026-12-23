@@ -272,6 +272,11 @@ export function verificationMethodFor(draft, { siteOrigin = null, newPageUrl = n
     if (!page) return { method: VERIFICATION_METHOD.UNVERIFIABLE, reason: 'No page URL was recorded for this change, so its links cannot be re-checked.' };
     return { method: VERIFICATION_METHOD.LINKS_PRESENT, target: page, expected: { links, origin: siteOrigin } };
   }
+  // A references section is a list of links. The longest-prose needle cuts through the Markdown ("https://...) - host - [Next title"), which no page ever shows.
+  if (type === 'expand-content' && draft?.content?.focus === 'external-citations' && page) {
+    const links = (draft.content.sections || []).flatMap((s) => [...String(s?.body || '').matchAll(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g)].map((m) => ({ href: m[2], anchor: m[1] })));
+    if (links.length) return { method: VERIFICATION_METHOD.LINKS_PRESENT, target: page, expected: { links, origin: siteOrigin } };
+  }
   if (type === 'schema-repair') {
     const c = draft?.content || {};
     if (!page) return { method: VERIFICATION_METHOD.UNVERIFIABLE, reason: 'No page URL was recorded for this change, so its structured data cannot be re-checked.' };

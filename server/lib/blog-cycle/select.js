@@ -15,6 +15,7 @@ import { topicsOnlyFor } from '../../agents/lib/client-topics.js';
 import { topicTokens, topicMatch } from '../content-index/normalize.js';
 import { blogCycleCeiling, blogGateMode } from './ceiling.js';
 import { operatorDetail } from '../errors.js';
+import { audiencesFor } from '../site-policy.js';
 import { resolveAudience, evidenceOfRec, stampOf, audienceGateMode, destinationIssue } from '../audience-fit.js';
 
 const BLOG = 'blog-outline';
@@ -31,6 +32,9 @@ async function defaultDeps() {
     checkIndex: ne.checkTopicAgainstIndex,
     record: (siteId, d, opts) => log.recordTopicDecision(siteId, d, opts),
     recentRelevance: (siteId, keys) => log.recentRelevanceVerdicts(siteId, keys),
+    judgeAudience: async (site, topic) => (await (await import('../../llm.js')).callLLMForJson(
+      'Decide which ONE of these readers a blog topic is written for. Respond with ONLY JSON: {"id": "<one of the ids>"}, or {"id": null} if it is not clearly for one of them.',
+      `Readers:\n${audiencesFor(site).map((a) => `- ${a.id}: ${[...(a.terms || []), ...(a.ctas || [])].join(', ')}`).join('\n')}\n\nTopic: ${topic}`, { maxTokens: 100, siteId: site.id }))?.id || null,
     newsEnabled: async (siteId) => !!(await (await import('../../store/site-news-config.js')).getNewsConfig(siteId))?.enabled,
   };
 }
@@ -59,13 +63,19 @@ function fitProblems(evaluated, { site, newsOn }) {
  * picked. The audience is stamped on the recommendation (params.audience) so generation, validation and the shipping decision all carry it; a topic whose
  * audience cannot be established is held (a person's own request is left for the generator, which refuses it). Other sites: no-op, params untouched.
  */
-function audienceProblems(evaluated, { site, mode }) {
+async function audienceProblems(evaluated, { site, mode, judge }) {
   const out = new Map();
   if (mode === 'off') return out;
   for (const { rec, topic } of evaluated) {
     if (!topic) continue;
-    const r = resolveAudience(site, evidenceOfRec(rec));
+    let r = resolveAudience(site, evidenceOfRec(rec));
     if (r.status === 'none') continue;
+    // The site's words settle nothing: the worker picks one of the site's OWN declared readers, or none, and none is still held (owner, 2026-12-23).
+    if (r.status === 'unresolved' && mode === 'enforce') {
+      const id = await Promise.resolve().then(() => judge(site, topic)).catch(() => null);
+      const picked = audiencesFor(site).find((a) => a.id === id);
+      if (picked) r = { status: 'resolved', audience: picked, source: 'worker' };
+    }
     if (r.status === 'resolved') {
       rec.params = { ...(rec.params || {}), audience: r.audience.id, audienceSource: r.source };
       // Where the post would really be published must be this reader's section; otherwise it is held before anything is written.
@@ -119,7 +129,7 @@ export async function applyBlogEvidenceGate(site, eligible, { mode = blogGateMod
     }
 
     const aMode = audienceGateMode(site);
-    for (const [rec, why] of audienceProblems(evaluated, { site, mode: aMode })) {
+    for (const [rec, why] of await audienceProblems(evaluated, { site, mode: aMode, judge: d.judgeAudience })) {
       unfit.set(rec, why);
       const e = evaluated.find((x) => x.rec === rec);
       e.result = { ...e.result, decision: 'rejected', priority: null, reasons: [why, ...e.result.reasons] };

@@ -45,6 +45,18 @@ describe('one project, end to end with stand-ins', () => {
     assert.deepEqual([out.fixed, out.stillOpen, out.unverified], [2, 1, 1]);
     assert.ok(stamped.includes(2) && stamped.includes(4) && !stamped.includes(3));
   });
+  test('a blog topic, landing or comparison idea is never closed by a page re-check, and no agent is run for it', async () => {
+    const closed = []; const ran = [];
+    const out = await recheckOpenIssuesForSite(9, { deps: {
+      query: async (sql) => (/^\s*SELECT/i.test(sql) ? { rows: [
+        rec(1, 'topic::packing service', { recommendation_type: 'blog-outline', detecting_agents: ['ai-recommendation'] }),
+        rec(2, 'landing::Leeds', { recommendation_type: 'landing-page', detecting_agents: ['country-intelligence'] }),
+        rec(3, 'comparison::a vs b', { recommendation_type: 'comparison-page', detecting_agents: ['keyword-narrative'] }), rec(4, '/fixed')] } : { rows: [] }),
+      getSiteById: async () => ({ timezone: 'UTC' }), coord: { recommendationPageKey: ({ params }) => params.page },
+      runAgent: async (id) => { ran.push(id); return { facts: { findings: [] } }; }, close: async (id) => { closed.push(id); },
+    } });
+    assert.deepEqual(closed, [4]); assert.deepEqual(ran, ['seo']); assert.equal(out.notCheckable, 3);
+  });
   test('an agent that fails leaves its issues exactly as they are', async () => {
     const closed = [];
     const out = await recheckOpenIssuesForSite(9, { deps: {

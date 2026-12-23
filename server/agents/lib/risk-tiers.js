@@ -4,9 +4,8 @@
 // everything else always goes through the existing stepped
 // Generate -> Submit -> Approve flow with a human decision at each step.
 //
-// Re-confirmed with the user 2026-08-15: only two generators are still
-// deliberately kept manual — landing-page and translation (see the bottom
-// of this file for why). Every other generator either already refuses
+// Only translation is still deliberately kept manual (see the bottom of this
+// file for why). Every other generator either already refuses
 // cleanly instead of guessing (broken-link-fix, duplicate-id-fix,
 // analytics-install), is structurally inert until a site configures a
 // target for it (geo-audit, direct-answer), or now has a real programmatic
@@ -185,6 +184,8 @@ const SAFE_GENERATOR_IDS = new Set([
   // the daily run ships whatever is genuinely open, rather than inventing a
   // topic every morning.
   'blog-outline',
+  // Owner, 2026-12-23: landing pages publish without approval. Every render, design and quality gate still applies.
+  'landing-page',
   // Same exact-match-or-refuse shape as schema-repair/content-integrity-repair
   // above: the actual file patch (implementers/lib/soft-404-inject.js) only
   // ever applies when the exact known-vulnerable `try_files ... /index.html;`
@@ -236,14 +237,12 @@ const SAFE_GENERATOR_IDS = new Set([
 // Everything NOT in the set above is manual, and stays that way for a stated
 // reason rather than by omission. Recorded here so a future audit re-litigates
 // evidence instead of guessing at intent (all 29 generator ids reviewed
-// 2026-08-12, re-reviewed 2026-08-15 — only these two remain):
+// 2026-08-12, re-reviewed 2026-08-15; landing-page released 2026-12-23):
 //
 //   translation  — publishes a whole machine-translated, indexable page.
 //                 Quality and brand risk, unreviewed — no programmatic check
 //                 here plays the same role legal-fact-guard.js plays for
 //                 the legal generators above, so this stays manual.
-//   landing-page — net-new page, and unlike blog-outline it has no
-//                 word-count floor or expansion retry of its own.
 
 export function riskTierForGenerator(generatorId) {
   return SAFE_GENERATOR_IDS.has(generatorId) ? 'safe' : 'manual';

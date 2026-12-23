@@ -17,7 +17,7 @@ test('only relevant, never-seen predicted keywords are queued, at most three a n
   assert.deepEqual(added, ['a', 'b', 'c']);
 });
 
-test('a landing-page site gets a landing page with the keyword, drafted for approval, never a blog', async () => {
+test('a landing-page site gets a landing page with the keyword, never a blog', async () => {
   const added = [], drafted = [];
   const site = { id: 2, url_file_map: { newContentTargets: { 'landing-page': { mode: 'clone-sibling', topicsAsLandingPages: true } } } };
   await queuePredictedKeywords(site, {
@@ -28,7 +28,7 @@ test('a landing-page site gets a landing page with the keyword, drafted for appr
     insert: async (_s, rec) => added.push(rec), draft: async (_s, req) => drafted.push(req),
   });
   assert.equal(added[0].recommendationType, 'landing-page');
-  assert.equal(added[0].riskTier, 'manual');
+  assert.equal(added[0].riskTier, 'safe');
   assert.match(drafted[0].params.context, /"office movers"/);
 });
 

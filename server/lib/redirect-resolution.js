@@ -5,6 +5,7 @@
 // Read-only: plain GETs (redirect:'manual'), same-site hops only, at most MAX_HOPS, never to a private address. A hop to another site is
 // reported as `leftSite` and is never followed.
 import { isPrivateOrLocalHost } from '../agents/lib/page-content.js';
+import { withFetchDeadline } from './fetch-deadline.js';
 
 const MAX_HOPS = 5;
 const TIMEOUT_MS = 10000;
@@ -34,12 +35,10 @@ export async function resolvePageMove(url, { fetchImpl = fetch } = {}) {
     let host;
     try { host = new URL(current).hostname; } catch { return { ok: false, moved: false, finalUrl: url, status, permanent: false, hops, error: 'invalid-url' }; }
     if (isPrivateOrLocalHost(host)) return { ok: false, moved: false, finalUrl: url, status, permanent: false, hops, error: 'private-address' };
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
     let res;
     try {
-      res = await fetchImpl(current, { redirect: 'manual', signal: controller.signal, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ZunkireeAnalyticsBot/1.0; +opportunity-agent)' } });
-    } catch { return { ok: false, moved: false, finalUrl: url, status, permanent: false, hops, error: 'unreachable' }; } finally { clearTimeout(timer); }
+      res = await withFetchDeadline(TIMEOUT_MS, (signal) => fetchImpl(current, { redirect: 'manual', signal, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ZunkireeAnalyticsBot/1.0; +opportunity-agent)' } }));
+    } catch { return { ok: false, moved: false, finalUrl: url, status, permanent: false, hops, error: 'unreachable' }; }
     status = res.status;
     if (status >= 300 && status < 400) {
       const loc = res.headers?.get?.('location');

@@ -63,13 +63,18 @@ export async function listQuarantinedArticles(siteId, { limit = 50, query = defa
   return rows;
 }
 
-/** The newest earlier relevance verdict per topic key within `days` (accept or reject only; 'unknown' is never reused so it is retried). Saves a model call per topic per pass. */
+/** The newest earlier relevance verdict per topic key within `days` (accept or reject only; 'unknown' is never reused so it is retried, nor is the
+ * word-match 'deterministic' reject used while the AI judge was away: reusing it kept a topic from being judged for two weeks). On a site with
+ * several reader groups a verdict made without them (no `readers`) is judged again too. Saves a model call per topic per pass. */
 export async function recentRelevanceVerdicts(siteId, topicKeys, { days = 14, query = defaultQuery } = {}) {
   const keys = [...new Set((topicKeys || []).filter(Boolean))];
   if (!keys.length) return new Map();
   const { rows } = await query(
     `SELECT DISTINCT ON (topic_key) topic_key, relevance FROM topic_decisions
-      WHERE site_id = $1 AND topic_key = ANY($2::text[]) AND relevance IS NOT NULL AND relevance->>'verdict' IN ('accept', 'reject') AND created_at > now() - ($3::int * interval '1 day')
+      WHERE site_id = $1 AND topic_key = ANY($2::text[]) AND relevance IS NOT NULL AND relevance->>'verdict' IN ('accept', 'reject')
+        AND relevance->>'source' IS DISTINCT FROM 'deterministic' AND created_at > now() - ($3::int * interval '1 day')
+        AND (relevance ? 'readers' OR NOT EXISTS (SELECT 1 FROM sites s WHERE s.id = $1 AND jsonb_typeof(s.url_file_map->'sitePolicy'->'audiences') = 'array'
+              AND jsonb_path_exists(s.url_file_map, '$.sitePolicy.audiences[1]')))
       ORDER BY topic_key, id DESC`, [siteId, keys, days]);
   return new Map(rows.map((r) => [r.topic_key, r.relevance]));
 }

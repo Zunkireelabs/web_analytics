@@ -72,6 +72,14 @@ function namesTarget(text, href) {
   return shared >= 2 && shared / words.length >= 0.6;
 }
 
+// A blog post stored as JSON has no <a>: the site's template draws its links from `related` ({ url } or the slug of another post) and `sources` ({ url }).
+function jsonPostLinks(content) {
+  if (!/^\s*\{/.test(String(content ?? ''))) return { hrefs: [], slugs: [] };
+  let post; try { post = JSON.parse(content); } catch { return { hrefs: [], slugs: [] }; }
+  const list = (v) => (Array.isArray(v) ? v : []);
+  return { hrefs: [...list(post.related), ...list(post.sources)].map((r) => r?.url).filter((u) => typeof u === 'string'), slugs: list(post.related).filter((r) => typeof r === 'string') };
+}
+
 /** expected: { links: [{ href, anchor }], origin? } — at least one suggested (target, anchor) pair must exist as a real link. */
 export function matchLinksPresent(content, expected) {
   const wanted = (expected?.links || []).filter((l) => l?.href && l?.anchor);
@@ -81,8 +89,10 @@ export function matchLinksPresent(content, expected) {
   // A card in our own block is titled with the target page's title, not the suggested anchor: there the target alone is the proof.
   const cards = extractLinks((String(content ?? '').match(/<!-- SEOAI:INTERNALLINKS:START -->[\s\S]*?<!-- SEOAI:INTERNALLINKS:END -->/g) || []).join('\n'));
   const to = (h, w) => normHref(h.href, expected.origin) === normHref(w.href, expected.origin);
-  const listed = (relatedEntries(content) || []).map((href) => ({ href }));
-  const hits = wanted.filter((w) => listed.some((h) => to(h, w)) || have.some((h) => to(h, w) && (h.text.includes(normalizeForMatch(w.anchor)) || namesTarget(h.text, w.href))) || cards.some((h) => to(h, w)));
+  const json = jsonPostLinks(content);
+  const listed = [...(relatedEntries(content) || []), ...json.hrefs].map((href) => ({ href }));
+  const isSlug = (w) => json.slugs.includes(normHref(w.href, expected.origin).split('/').pop());
+  const hits = wanted.filter((w) => isSlug(w) || listed.some((h) => to(h, w)) || have.some((h) => to(h, w) && (h.text.includes(normalizeForMatch(w.anchor)) || namesTarget(h.text, w.href))) || cards.some((h) => to(h, w)));
   return { present: hits.length > 0, evidence: { suggested: wanted.length, found: hits.length, missing: wanted.filter((w) => !hits.includes(w)).map((w) => ({ href: w.href, anchor: w.anchor })).slice(0, 5) } };
 }
 

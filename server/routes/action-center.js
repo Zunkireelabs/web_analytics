@@ -2444,11 +2444,11 @@ router.post('/action-center/recommendations/:id/approve-and-ship', async (req, r
 // branch, as one commit and one push. No pull request is opened here: that is the next question. It reuses exactly what the safe-fix batch
 // uses (beginBatchPush, pushDraftBranch, endBatchPush), so there is no second way of pushing. A draft that cannot be applied is counted and
 // left alone; it never blocks the others. If the push fails, the drafts that were applied are left re-attemptable, not lost.
-export async function pushApprovedDrafts(siteId, { scope } = {}, deps = {}) {
+export async function pushApprovedDrafts(siteId, { scope, only = () => true } = {}, deps = {}) {
   const { siteFn = getSiteById, listFn = listDrafts, pushFn = pushDraftBranch, beginFn = beginBatchPush, endFn = endBatchPush, branchFn = batchBranchName, failFn = recordMergeFailure } = deps;
   const site = await siteFn(siteId);
   if (!site?.repo_owner || !site?.repo_name) throw httpError(400, 'This site has no repository configured yet, so there is nothing to push to.');
-  const approved = (await listFn(siteId, { status: 'approved' })).filter((d) => inDraftScope(d.action_type, scope));
+  const approved = (await listFn(siteId, { status: 'approved' })).filter((d) => inDraftScope(d.action_type, scope) && only(d));
   if (!approved.length) return { ok: true, pushed: 0, failed: 0, errors: [] };
 
   const branchName = branchFn(site);

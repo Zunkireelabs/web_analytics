@@ -41,9 +41,19 @@ describe('topic research and the decision log against a real Postgres (migration
     await log.recordTopicDecision(SITE, { topic: 'ielts preparation guide', decision: 'rejected', relevance: { verdict: 'reject' } });
     await log.recordTopicDecision(SITE, { topic: 'ielts preparation guide', decision: 'accepted', relevance: { verdict: 'accept' } });
     await log.recordTopicDecision(SITE, { topic: 'scholarships guide students', decision: 'deferred', relevance: { verdict: 'unknown' } });
+    await log.recordTopicDecision(SITE, { topic: 'hackerrank github', decision: 'rejected', relevance: { verdict: 'reject', source: 'deterministic' } });
     const { topicKey } = await import('../content-index/normalize.js');
-    const m = await log.recentRelevanceVerdicts(SITE, [topicKey('ielts preparation guide'), topicKey('scholarships guide students')]);
+    const m = await log.recentRelevanceVerdicts(SITE, [topicKey('ielts preparation guide'), topicKey('scholarships guide students'), topicKey('hackerrank github')]);
     assert.equal(m.get(topicKey('ielts preparation guide')).verdict, 'accept'); assert.equal(m.has(topicKey('scholarships guide students')), false);
+    assert.equal(m.has(topicKey('hackerrank github')), false, 'the word-match stand-in used while the judge was away is judged again');
+    const { rows: [before] } = await db.query('SELECT url_file_map FROM sites WHERE id = $1', [SITE]);
+    const setMap = (map) => db.query(`UPDATE sites SET url_file_map = $2::jsonb || jsonb_build_object('_rev', COALESCE((url_file_map->>'_rev')::bigint, 0)) WHERE id = $1`, [SITE, map]);
+    try {
+      await setMap({ sitePolicy: { audiences: [{ id: 'a' }, { id: 'b' }] } });
+      await log.recordTopicDecision(SITE, { topic: 'facial cost near me', decision: 'accepted', relevance: { verdict: 'accept', readers: true } });
+      const two = await log.recentRelevanceVerdicts(SITE, [topicKey('ielts preparation guide'), topicKey('facial cost near me')]);
+      assert.deepEqual([...two.keys()], [topicKey('facial cost near me')], 'a verdict made without the reader groups is judged again');
+    } finally { await setMap(before.url_file_map); }
   });
 
   test('quarantine keeps the failed article\'s full content and its exact issues, and lists it back', async () => {

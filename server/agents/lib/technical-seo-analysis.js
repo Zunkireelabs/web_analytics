@@ -4,6 +4,7 @@ import { fetchCoreWebVitals, configured as pagespeedConfigured } from '../../ing
 import { listTitlesForSite } from '../../store/technical-seo-checks.js';
 import { describeFetchFailure } from '../../lib/errors.js';
 import { classifyLinkProbe, VERDICT } from './verdict.js';
+import { withFetchDeadline } from '../../lib/fetch-deadline.js';
 
 // Rotation-batch selection now lives in agents/lib/candidate-pages.js
 // (selectCandidatePages, called from technical-seo.js with an adapter over
@@ -131,24 +132,20 @@ async function followRedirects(startUrl, maxHops = MAX_REDIRECT_HOPS, headers = 
     try { hostname = new URL(current).hostname; } catch { return { chain, finalStatus: null, hops: chain.length, error: 'invalid URL' }; }
     if (isPrivateOrLocalHost(hostname)) return { chain, finalStatus: null, hops: chain.length, error: 'blocked: private/local address' };
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
     let res;
     try {
-      res = await fetch(current, { method: 'HEAD', redirect: 'manual', signal: controller.signal, headers });
-      // Some servers reject HEAD outright (405) or answer it differently from
-      // GET — nvlpubs.nist.gov returns 404 to HEAD and 200 to GET for the same
-      // PDF, which reported a working citation as dead (zunkireelabs.com,
-      // 2026-10-13). A "not found" HEAD is therefore confirmed with a GET before
-      // it is trusted. 403/429/503 are left to followRedirectsWithRetry's own
-      // bot-protection retry.
-      if (HEAD_UNRELIABLE_STATUSES.has(res.status)) {
-        res = await fetch(current, { method: 'GET', redirect: 'manual', signal: controller.signal, headers });
-      }
+      res = await withFetchDeadline(timeoutMs, async (signal) => {
+        const head = await fetch(current, { method: 'HEAD', redirect: 'manual', signal, headers });
+        // Some servers reject HEAD outright (405) or answer it differently from
+        // GET — nvlpubs.nist.gov returns 404 to HEAD and 200 to GET for the same
+        // PDF, which reported a working citation as dead (zunkireelabs.com,
+        // 2026-10-13). A "not found" HEAD is therefore confirmed with a GET before
+        // it is trusted. 403/429/503 are left to followRedirectsWithRetry's own
+        // bot-protection retry.
+        return HEAD_UNRELIABLE_STATUSES.has(head.status) ? fetch(current, { method: 'GET', redirect: 'manual', signal, headers }) : head;
+      });
     } catch (err) {
       return { chain, finalStatus: null, hops: chain.length, error: describeFetchFailure('technical-seo-analysis.followRedirects', err) };
-    } finally {
-      clearTimeout(timeout);
     }
 
     const location = res.headers.get('location');
@@ -226,22 +223,20 @@ export async function fetchSoftNotFoundFingerprint(origin) {
   try { hostname = new URL(origin).hostname; } catch { return null; }
   if (isPrivateOrLocalHost(hostname)) return null;
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), REDIRECT_HOP_TIMEOUT_MS);
   try {
-    const res = await fetch(`${origin}/__seo-audit-nonexistent-check__`, { method: 'GET', redirect: 'manual', signal: controller.signal, headers: UA_HEADER });
-    const text = normalizeBody(await res.text());
-    // A soft-404 is a 2xx that serves "nothing here" content. Anything else
-    // (a true 404, or a 301 to the canonical host — confirmed live on
-    // zunkireelabs.com's www host, where a nonexistent path AND every real
-    // page answer an identical 17-byte 301) is not a soft-404 fingerprint, and
-    // comparing real pages against it flags every one of them.
-    if (res.status < 200 || res.status >= 300 || !text) return null;
-    return { origin, status: res.status, text };
+    return await withFetchDeadline(REDIRECT_HOP_TIMEOUT_MS, async (signal) => {
+      const res = await fetch(`${origin}/__seo-audit-nonexistent-check__`, { method: 'GET', redirect: 'manual', signal, headers: UA_HEADER });
+      const text = normalizeBody(await res.text());
+      // A soft-404 is a 2xx that serves "nothing here" content. Anything else
+      // (a true 404, or a 301 to the canonical host — confirmed live on
+      // zunkireelabs.com's www host, where a nonexistent path AND every real
+      // page answer an identical 17-byte 301) is not a soft-404 fingerprint, and
+      // comparing real pages against it flags every one of them.
+      if (res.status < 200 || res.status >= 300 || !text) return null;
+      return { origin, status: res.status, text };
+    });
   } catch {
     return null;
-  } finally {
-    clearTimeout(timeout);
   }
 }
 
@@ -259,17 +254,15 @@ export async function isSoftNotFound(url, fingerprint) {
     if (fingerprint.origin && u.origin !== fingerprint.origin) return false;
   } catch { return false; }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), REDIRECT_HOP_TIMEOUT_MS);
   try {
-    const res = await fetch(url, { method: 'GET', redirect: 'manual', signal: controller.signal, headers: UA_HEADER });
-    if (res.status !== fingerprint.status) return false;
-    const text = normalizeBody(await res.text());
-    return !!text && text === fingerprint.text;
+    return await withFetchDeadline(REDIRECT_HOP_TIMEOUT_MS, async (signal) => {
+      const res = await fetch(url, { method: 'GET', redirect: 'manual', signal, headers: UA_HEADER });
+      if (res.status !== fingerprint.status) return false;
+      const text = normalizeBody(await res.text());
+      return !!text && text === fingerprint.text;
+    });
   } catch {
     return false;
-  } finally {
-    clearTimeout(timeout);
   }
 }
 

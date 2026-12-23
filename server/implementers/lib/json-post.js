@@ -49,11 +49,12 @@ export function postProblems(p) {
 }
 
 /** The file text as it will be written, checked: valid JSON, valid post, a published description length. Run before every write, prepared body included. */
-export function checkJsonPost(raw) {
+// The 160 limit on a business post's description is ours, not the site's: an edit that leaves a live post's own description alone passes `checkDescription: false`.
+export function checkJsonPost(raw, { checkDescription = true } = {}) {
   let data; try { data = JSON.parse(raw); } catch { return notReady('The post file is not valid JSON; nothing was written.'); }
   if (looksLikeMarketplace(data)) { const mp = marketplaceProblems(data); return mp.length ? notReady(`This post would not pass the site's own blog rules, so the site would leave it out: ${mp.slice(0, 6).join('; ')}. Nothing was written.`) : { ok: true, data }; }
   const problems = postProblems(data);
-  if (typeof data?.description === 'string' && data.description.length > 160) problems.push('"description" is over 160 characters');
+  if (checkDescription && typeof data?.description === 'string' && data.description.length > 160) problems.push('"description" is over 160 characters');
   return problems.length ? notReady(`This post would not pass the site's own blog rules, so the site would leave it out: ${problems.slice(0, 6).join('; ')}. Nothing was written.`) : { ok: true, data };
 }
 

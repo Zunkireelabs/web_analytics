@@ -13,6 +13,10 @@
 export const MAX_PAGES_PER_AGENT_RUN = 20;
 export const MAX_RECHECKS_PER_SITE = 200;
 
+// New-content ideas are keyed by topic (recommendationPageKey), not by a page. Given to a page agent, "topic::x" is never reported back, which read as
+// "fixed" and closed almost every blog topic each morning just before the blogs were written (2026-12-22). closeSatisfiedIdeasForSite judges blog topics.
+const isIdeaKey = (page) => /^(topic|landing|comparison)::/.test(page || '');
+
 /**
  * Pure. Decide what one open recommendation's re-check means.
  *   output   the agent's result for the pages it was given ({ facts: { findings, checkedPages? } })
@@ -84,9 +88,11 @@ export async function recheckOpenIssuesForSite(siteId, { deps = {}, deadlineAt =
   const pastDeadline = () => deadlineAt != null && now() >= deadlineAt;
   const step = (s) => { progress.step = s; };
 
-  const { rows } = await query(
+  const { rows: open } = await query(
     `SELECT id, page, recommendation_type, detecting_agents, params, last_rechecked_at FROM recommendations
       WHERE site_id = $1 AND status = 'open'`, [siteId]);
+  const rows = open.filter((r) => !isIdeaKey(r.page));
+  out.notCheckable += open.length - rows.length;
   const { links, groups } = planRechecks(rows);
   const touch = (ids) => ids.length && !isAborted() ? query(`UPDATE recommendations SET last_rechecked_at = now() WHERE site_id = $1 AND id = ANY($2::int[])`, [siteId, ids]) : null;
   const site = await (deps.getSiteById || getSiteById)(siteId);

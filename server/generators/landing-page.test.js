@@ -95,6 +95,11 @@ describe('landing-page generator — design context reaches generation', () => {
     assert.match(llmCalls[0].user, /hero -> social-proof/);
   });
 
+  test('a connected website with no page template to copy gets no free-form landing page', async () => {
+    site = { id: 1, url_file_map: { newContentTargets: { 'landing-page': { dir: 'docs', extension: '.md' } } } };
+    await assert.rejects(generate({ siteId: 1, params: { topic: 'Austin' } }), (e) => e.reason === 'no-page-template');
+  });
+
   test('a site with no design profile at all still generates — prompt unchanged from before this feature existed', async () => {
     site = { id: 1 };
     await generate({ siteId: 1, params: { city: 'Austin' } });

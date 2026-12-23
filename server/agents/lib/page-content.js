@@ -2,6 +2,7 @@ import * as cheerio from 'cheerio';
 import { describeFetchFailure, describeHttpFailure } from '../../lib/errors.js';
 import { parseRobotsGroups, evaluateAccess } from '../../free-audit/robotsAccess.js';
 import { ANSWER_CRAWLER_TOKENS } from '../../ai-crawlers/bots.js';
+import { withFetchDeadline } from '../../lib/fetch-deadline.js';
 
 // Live-fetches a landing page and checks what's actually on it, so the
 // Opportunity Agent's recommendations are grounded in the real page instead
@@ -92,29 +93,27 @@ export async function fetchHtml(url) {
   try { hostname = new URL(url).hostname; } catch { return { ok: false, error: 'invalid URL' }; }
   if (isPrivateOrLocalHost(hostname)) return { ok: false, error: 'blocked: private/local address' };
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ZunkireeAnalyticsBot/1.0; +opportunity-agent)' },
+    return await withFetchDeadline(FETCH_TIMEOUT_MS, async (signal) => {
+      const res = await fetch(url, {
+        signal,
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ZunkireeAnalyticsBot/1.0; +opportunity-agent)' },
+      });
+      if (!res.ok) return { ok: false, error: describeHttpFailure(res.status) };
+      // Harmless when every caller only ever passes a known page URL (from
+      // GSC), but the site-wide crawler (site-discovery.js) follows arbitrary
+      // discovered hrefs — some of which are PDFs/images/etc, not HTML —
+      // and cheerio parsing binary content as HTML is a waste at best.
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('html')) return { ok: false, error: 'not HTML' };
+      // `res.url` is the real final URL after `fetch`'s default redirect-follow
+      // — lets a caller notice "this link redirected back to the page it was
+      // linked from" (trust-compliance.js's dead cookie/privacy/terms link
+      // check) without a second request.
+      return { ok: true, html: await res.text(), url: res.url };
     });
-    if (!res.ok) return { ok: false, error: describeHttpFailure(res.status) };
-    // Harmless when every caller only ever passes a known page URL (from
-    // GSC), but the site-wide crawler (site-discovery.js) follows arbitrary
-    // discovered hrefs — some of which are PDFs/images/etc, not HTML —
-    // and cheerio parsing binary content as HTML is a waste at best.
-    const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('html')) return { ok: false, error: 'not HTML' };
-    // `res.url` is the real final URL after `fetch`'s default redirect-follow
-    // — lets a caller notice "this link redirected back to the page it was
-    // linked from" (trust-compliance.js's dead cookie/privacy/terms link
-    // check) without a second request.
-    return { ok: true, html: await res.text(), url: res.url };
   } catch (err) {
     return { ok: false, error: describeFetchFailure('page-content.fetchHtml', err) };
-  } finally {
-    clearTimeout(timeout);
   }
 }
 
@@ -1185,19 +1184,15 @@ export async function fetchResponseHeaders(url) {
   try { hostname = new URL(url).hostname; } catch { return { ok: false, error: 'invalid URL' }; }
   if (isPrivateOrLocalHost(hostname)) return { ok: false, error: 'blocked: private/local address' };
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    const res = await fetch(url, {
-      signal: controller.signal,
+    const res = await withFetchDeadline(FETCH_TIMEOUT_MS, (signal) => fetch(url, {
+      signal,
       headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ZunkireeAnalyticsBot/1.0; +security-headers-agent)' },
-    });
+    }));
     if (!res.ok) return { ok: false, error: describeHttpFailure(res.status) };
     return { ok: true, headers: res.headers, status: res.status };
   } catch (err) {
     return { ok: false, error: describeFetchFailure('page-content.fetchResponseHeaders', err) };
-  } finally {
-    clearTimeout(timeout);
   }
 }
 
@@ -1214,23 +1209,21 @@ export async function fetchTextIfExists(url) {
   try { hostname = new URL(url).hostname; } catch { return { ok: false, reason: 'fetch-error' }; }
   if (isPrivateOrLocalHost(hostname)) return { ok: false, reason: 'fetch-error' };
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    const res = await fetch(url, { signal: controller.signal, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ZunkireeAnalyticsBot/1.0)' } });
-    if (!res.ok) return { ok: false, status: res.status, reason: res.status === 404 || res.status === 410 ? 'not-found' : 'fetch-error' };
-    // A 200 alone isn't proof the file exists — a client-side-routed site with
-    // a catch-all fallback route returns its homepage (200, text/html) for any
-    // unknown path, including llms.txt/robots.txt/sitemap.xml. None of those
-    // are ever legitimately served as HTML, so that content-type is treated
-    // the same as a real 404: file not found.
-    const contentType = res.headers.get('content-type') || '';
-    if (contentType.toLowerCase().includes('text/html')) return { ok: false, status: res.status, reason: 'wrong-type' };
-    return { ok: true, text: await res.text() };
+    return await withFetchDeadline(FETCH_TIMEOUT_MS, async (signal) => {
+      const res = await fetch(url, { signal, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ZunkireeAnalyticsBot/1.0)' } });
+      if (!res.ok) return { ok: false, status: res.status, reason: res.status === 404 || res.status === 410 ? 'not-found' : 'fetch-error' };
+      // A 200 alone isn't proof the file exists — a client-side-routed site with
+      // a catch-all fallback route returns its homepage (200, text/html) for any
+      // unknown path, including llms.txt/robots.txt/sitemap.xml. None of those
+      // are ever legitimately served as HTML, so that content-type is treated
+      // the same as a real 404: file not found.
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.toLowerCase().includes('text/html')) return { ok: false, status: res.status, reason: 'wrong-type' };
+      return { ok: true, text: await res.text() };
+    });
   } catch {
     return { ok: false, reason: 'fetch-error' };
-  } finally {
-    clearTimeout(timeout);
   }
 }
 
@@ -1289,19 +1282,15 @@ export async function checkWebMcpPresence(origin) {
 // found" (a catch-all-SPA guard correct for llms.txt/robots.txt), which
 // would misreport a perfectly normal HTML homepage as HTTPS-unreachable.
 async function fetchFinalUrl(url) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    const res = await fetch(url, {
-      signal: controller.signal,
+    const res = await withFetchDeadline(FETCH_TIMEOUT_MS, (signal) => fetch(url, {
+      signal,
       redirect: 'follow',
       headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ZunkireeAnalyticsBot/1.0)' },
-    });
+    }));
     return { ok: true, finalUrl: res.url };
   } catch (err) {
     return { ok: false, error: describeFetchFailure('page-content.fetchFinalUrl', err) };
-  } finally {
-    clearTimeout(timeout);
   }
 }
 export async function checkHttpsStatus(hostname) {

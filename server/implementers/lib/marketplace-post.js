@@ -39,7 +39,7 @@ export function marketplaceProblems(p) {
 }
 
 /** The draft's Markdown body as plain-text paragraphs and one bullet list; anything else (tables, code, headings, a second list) is refused, not flattened. */
-function plainSection(heading, body) {
+export function plainSection(heading, body) {
   const paras = []; let bullets = [];
   for (const block of String(body || '').split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean)) {
     const lines = block.split('\n').map((l) => l.trim());

@@ -2434,14 +2434,18 @@ async function isShipLockHeld(site) {
 
 // A review-first project's drafts are approved by a person and then waited for two more clicks ("push", "open the PR"), which the screen only offers once NOTHING else is undecided:
 // four approved MOBILISE pages sat for days behind 42 undecided drafts. What a person approved is delivered with the day's work; merging the PR stays a person's decision.
+// On an auto project only a post held for missing sources is retried (pushing searches for them again): otherwise it is thrown away after 24 idle hours and
+// rewritten days later. Its PR is opened by the consolidation step that follows.
+const heldForSources = (d) => d.action_type === 'blog-outline' && /requires .*sources.* on every new post/i.test(d.apply_error || '');
 export async function deliverApprovedDrafts(sites, deps = {}) {
   const { isReviewFirst } = await import('./lib/ship-mode.js');
   const { push, openPr, isLocked = isShipLockHeld } = deps.push ? deps : await import('./routes/action-center.js').then((m) => ({ push: m.pushApprovedDrafts, openPr: m.openPrForPushedDrafts }));
-  for (const site of sites.filter((s) => isReviewFirst(s) && s.repo_owner && s.repo_name)) {
+  for (const site of sites.filter((s) => s.repo_owner && s.repo_name)) {
     try {
       if (await isLocked(site)) continue; // a pass is running; the close retries come back
-      const pushed = await push(site.id);
-      const pr = await openPr(site.id);
+      const reviewFirst = isReviewFirst(site);
+      const pushed = reviewFirst ? await push(site.id) : await push(site.id, { only: heldForSources });
+      const pr = reviewFirst ? await openPr(site.id) : { ok: true };
       if (pushed.pushed || pushed.failed || pr.opened || !pr.ok) console.log(`[delivery-approved] site ${site.id}: ${pushed.pushed} approved draft(s) pushed, ${pushed.failed} not applied${pr.prUrl ? `, PR ${pr.prUrl}` : ''}${[pushed.error, ...(pushed.errors || []), pr.error].filter(Boolean).map((e) => ` | ${String(e).slice(0, 200)}`).join('')}`);
     } catch (err) { console.error(`[delivery-approved] site ${site.id} failed:`, err.message); }
   }
@@ -2564,6 +2568,9 @@ export async function runFixVerificationsForAllSites() {
     const { closeVerifiedStillOpen } = await import('./store/recommendations.js');
     const closed = await closeVerifiedStillOpen();
     if (closed) console.log(`[job] fix verification: closed ${closed} item(s) already confirmed live`);
+    const { releaseUnfixedDrafts } = await import('./store/drafts.js');
+    const released = await releaseUnfixedDrafts();
+    if (released) console.log(`[job] fix verification: ${released} shipped fix(es) did not work, their items are open to the worker again`);
     return results;
   } catch (err) {
     console.error('[job] fix verification failed:', err.message);

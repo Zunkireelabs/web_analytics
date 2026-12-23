@@ -40,14 +40,14 @@ const endOfLastWeek = (now) => { const d = new Date(now); d.setUTCHours(0, 0, 0,
 /**
  * One project, one run. Never throws (returns { error }). Safe to call as often as wanted: a full pool costs two cheap reads and nothing else.
  */
-export async function runTopicResearchForSite(site, { mode = topicResearchMode(), deps = null, now = new Date(), log = console.log } = {}) {
+export async function runTopicResearchForSite(site, { mode = topicResearchMode(), deps = null, now = new Date(), log = console.log, want = 0 } = {}) {
   const out = { siteId: site.id, mode, pool: null, target: null, need: null, candidates: 0, accepted: 0, proposed: 0, rejected: 0, deferred: 0, skipped: null };
   if (mode === 'off') return { ...out, skipped: 'off' };
   try {
     const d = { ...(await defaultDeps()), ...(deps || {}) };
     const tz = site.timezone || undefined;
     const cap = maxProposalsPerCycle(); const target = poolTarget();
-    out.pool = await d.poolCount(site.id); out.target = target; out.need = Math.max(0, target - out.pool);
+    out.pool = await d.poolCount(site.id); out.target = target; out.need = want > 0 ? want : Math.max(0, target - out.pool); // want: a blog day short of usable topics, whatever the pool holds
     if (out.need === 0) {
       await d.record(site.id, { topic: `(research run ${now.toISOString().slice(0, 10)})`, decision: 'deferred', origin: 'research-run', evidence: { poolFull: true, pool: out.pool, target }, enforced: mode === 'on' }, { dedupeToday: true, now, timezone: tz }).catch(() => null);
       return { ...out, skipped: 'pool-full' };
@@ -104,7 +104,7 @@ export async function runTopicResearchForSite(site, { mode = topicResearchMode()
     }
     if (!evaluated.length) return noCandidates({ businessProfile: out.profile || null });
     const alreadyThisCycle = await d.recentProposals(site.id).catch(() => 0);
-    const room = Math.max(0, Math.min(out.need, cap - alreadyThisCycle));
+    const room = Math.max(0, Math.min(out.need, want > 0 ? want : cap - alreadyThisCycle));
     const chosen = ranked.slice(0, room);
     const turnedAway = evaluated.filter((e) => e.result.decision !== 'accepted');
     const alternatives = turnedAway.slice(0, 8).map((e) => ({ topic: e.c.topic, decision: e.result.decision, why: e.result.reasons[0] || null }));

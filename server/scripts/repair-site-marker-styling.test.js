@@ -69,6 +69,21 @@ describe('repairSiteMarkerStyling — FAQ on a blog (.md) post gets the same bar
     }
   });
 
+  test('a service page written in .md keeps its accordion; a post in any content folder is still prose (web-chayce-properties #99)', async () => {
+    const accordion = `<!-- SEOAI:QACONTENT:START -->${SITE_TEMPLATES.qaContent.wrapper.replace('{{ROWS}}', SITE_TEMPLATES.qaContent.row.replace('{{QUESTION}}', 'How does it work?').replace('{{ANSWER}}', 'One coordinator plans it.'))}<!-- SEOAI:QACONTENT:END -->`;
+    const page = `---\nlayout: "base.njk"\n---\n\n${accordion}\n`;
+    const dir = await writeRepo({ 'fully-managed-moving-services.md': page, 'areas/northampton.md': page, 'content/articles/post.md': page });
+    const read = (rel) => readFile(path.join(dir, 'src', rel), 'utf8');
+    try {
+      await repairSiteMarkerStyling(dir, SITE_TEMPLATES, { write: true });
+      assert.equal(await read('fully-managed-moving-services.md'), page);
+      assert.equal(await read('areas/northampton.md'), page);
+      assert.doesNotMatch(await read('content/articles/post.md'), /<details>/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test('QACONTENT on the same blog post still gets its own existing bare treatment (regression guard)', async () => {
     const region = [
       '<!-- SEOAI:QACONTENT:START -->',

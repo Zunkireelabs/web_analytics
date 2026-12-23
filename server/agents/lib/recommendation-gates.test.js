@@ -605,6 +605,25 @@ describe('createRecommendationGates — a missing mapped file on a live page is 
   });
 });
 
+describe('createRecommendationGates — Zennly pages that were blocked for no good reason', () => {
+  const site = {
+    id: 1, repo_owner: 'acme', repo_name: 'site', repo_default_branch: 'main', auto_remediation_enabled: true,
+    url_file_map: {
+      pages: { '/businesses/blog/one': { file: 'src/app/one/page.tsx' }, '/nepal': { file: 'src/app/[...unmatched]/page.tsx' } },
+      sitePolicy: { audiences: [{ id: 'business', blogTarget: { dir: 'src/content/business-blog', extension: '.json', urlPattern: '/businesses/blog/{slug}' } }] },
+    },
+  };
+  const fetchFile = async (_s, path) => (path === 'src/content/business-blog/one.json' ? { content: '{"title":"T","body":"<p>x</p>"}' } : path.includes('unmatched') ? { content: 'export default () => null' } : null);
+  test('a JSON post is not blocked by an old page entry whose file is gone', async () => {
+    const gates = createRecommendationGates(1, site, { ...neutralDeps(), fetchFile, checkPageLive: async () => true });
+    assert.deepEqual(await gates.evaluate('meta-title', { page: 'https://acme.com/businesses/blog/one' }), { drop: null, blockedReason: null });
+  });
+  test('a shared-template address that redirects elsewhere is dropped; one that does not stays blocked', async () => {
+    const run = (moved) => createRecommendationGates(1, site, { ...neutralDeps(), fetchFile, checkPageMoved: async () => moved }).evaluate('meta-title', { page: 'https://acme.com/nepal' });
+    assert.equal((await run(true)).drop, 'page-moved'); assert.match((await run(false)).blockedReason, /shared template/);
+  });
+});
+
 // Gate-level behaviour of the automatic repair (module-level cases live in stale-mapping-repair.test.js).
 describe('createRecommendationGates — stale mapping repair continues or blocks', () => {
   const site = {

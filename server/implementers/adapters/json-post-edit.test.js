@@ -4,6 +4,8 @@ import { resolveAdapter } from '../lib/url-file-map.js';
 import { jsonPostConfigFor } from '../lib/json-post-target.js';
 import { resolveFaqRenderMode } from '../lib/faq-render-mode.js';
 import { computeChange, editPost, verifyEdit, meta } from './json-post-edit.js';
+import { checkContentAgainstExpectation } from '../../agents/lib/fix-verification.js';
+import { verificationMethodFor } from '../../store/fix-verifications.js';
 
 const cta = (h) => ({ heading: h, text: 'Book a demo.' });
 const post = (over = {}) => ({
@@ -87,8 +89,13 @@ describe('refusals', () => {
     const r = await computeChange(site, draft('faq', { items: [{ question: 'Q?', answer: 'A.' }] }), files({}), 'main');
     assert.equal(r.ok, false); assert.equal(r.reason, 'target-not-identified');
   });
-  test('a file not in the standard layout is not reformatted', async () => {
-    const r = await computeChange(site, draft('faq', { items: [{ question: 'Q?', answer: 'A.' }] }), files({ [FILE]: JSON.stringify(post()) }), 'main');
+  test('a file in another layout keeps it: only the edited field changes', async () => {
+    const before = JSON.stringify(post());
+    const r = await computeChange(site, draft('faq', { items: [{ question: 'Q?', answer: 'A.' }] }), files({ [FILE]: before }), 'main', new Date('2026-12-22T00:00:00Z'));
+    assert.equal(r.ok, true, r.error); assert.ok(r.newContent.startsWith(before.slice(0, before.indexOf('"updated"')))); assert.ok(!r.newContent.includes('\n'));
+  });
+  test('a file that names a field twice is refused', async () => {
+    const r = await computeChange(site, draft('faq', { items: [{ question: 'Q?', answer: 'A.' }] }), files({ [FILE]: raw(post()).replace('{', '{\n  "title": "x",') }), 'main');
     assert.equal(r.reason, 'no-insertion-marker');
   });
   test('an edit that would leave the post failing the site rules (description over 160 is skipped; bad body is refused)', async () => {
@@ -96,9 +103,61 @@ describe('refusals', () => {
     assert.equal(r.ok, true); assert.equal(JSON.parse(r.newContent).description, 'About booking.');
     assert.equal((await run(draft('faq', { items: [{ question: 'Q?', answer: 'A.' }] }), post({ body: '<script>x</script>' }))).ok, false);
   });
+  test('a live post whose own description is over 160 can still be edited, and a new description fixes it', async () => {
+    const long = post({ description: 'x'.repeat(163) });
+    const faq = await run(draft('faq', { items: [{ question: 'Q?', answer: 'A.' }] }), long);
+    assert.equal(faq.ok, true, faq.error); assert.equal(JSON.parse(faq.newContent).description, long.description);
+    assert.equal(JSON.parse((await run(draft('meta-title', { selectedTitle: 'New title', metaDescription: 'Short one.' }), long)).newContent).description, 'Short one.');
+  });
   test('the proof catches a change outside the edited fields', () => {
     assert.equal(verifyEdit(raw(post()), raw(post({ h1: 'Other' })), ['title']).ok, false);
     assert.equal(verifyEdit(raw(post()), raw(post({ title: 'x' })), ['title']).ok, true);
   });
   test('an unsupported action', () => { assert.equal(editPost(post(), { action_type: 'schema', content: {} }).reason, 'unsupported-action'); assert.equal(meta.id, 'json-post-edit'); });
+});
+
+describe('customer posts (plain-text sections, { q, a } FAQ, sources, related slugs)', () => {
+  const cpost = (over = {}) => ({
+    slug: 'gel-nails', title: 'Gel nails price in Kathmandu', description: 'd'.repeat(130), h1: 'Gel nails', keyword: 'gel nails', category: 'Nails', published: '2026-12-15', readMinutes: 5,
+    answer: 'a'.repeat(80), intro: ['Hi "there", {ok}: [yes].'], sections: [{ h2: 'Prices', body: ['Text.'], table: { head: ['A', 'B'], rows: [['1', '2']] } }],
+    faq: [1, 2, 3].map((n) => ({ q: `Q${n}?`, a: 'Yes.' })), studios: ['nuad'], related: ['spa-prices'], sources: [], ...over,
+  });
+  // The site's hand-written layout: 1-space indent, short lists on one line, no newline at the end.
+  const text = (p) => JSON.stringify(p, null, 1).replace(/\[\s+"nuad"\s+\]/, '["nuad"]');
+  const csite = { ...site, name: 'Zennly', url_file_map: { ...site.url_file_map, sitePolicy: { audiences: [{ id: 'marketplace', blogTarget: { dir: 'src/content/blog', extension: '.json', urlPattern: '/blogs/{slug}', holdReason: null } }] } } };
+  const URL_ = 'https://zennly.io/blogs/gel-nails'; const F = 'src/content/blog/gel-nails.json';
+  const go = (type, content, p = cpost(), more = {}) => computeChange(csite, { action_type: type, content: { page: URL_, ...content } }, files({ [F]: text(p), ...more }), 'main');
+  const approves = (type, content, r) => { const v = verificationMethodFor({ action_type: type, content: { page: URL_, ...content } }, { siteOrigin: 'https://zennly.io' }); return checkContentAgainstExpectation(v.method, v.expected, r.newContent, v.target).present; };
+
+  test('citations become sources; every other byte of the file stays, and approval recognises them', async () => {
+    const c = { focus: 'external-citations', sections: [{ heading: 'References', body: '- [Nail safety: gels](https://www.fda.gov/nail) — fda.gov\n- [Bad](http://plain.test) — x' }] };
+    const r = await go('expand-content', c); assert.equal(r.ok, true, r.error);
+    assert.deepEqual(JSON.parse(r.newContent).sources, [{ label: 'Nail safety: gels', url: 'https://www.fda.gov/nail' }]);
+    const before = text(cpost()); const at = before.indexOf('"sources":');
+    assert.equal(r.newContent.slice(0, at), before.slice(0, at)); assert.ok(!r.newContent.endsWith('\n')); assert.equal(approves('expand-content', c, r), true);
+    assert.equal((await go('expand-content', c, JSON.parse(r.newContent))).reason, 'already-satisfied');
+  });
+  test('title: the brand the template adds is not written; over 62 characters is refused; a short description is left alone', async () => {
+    const r = await go('meta-title', { selectedTitle: 'Gel nails cost in Kathmandu | Zennly', metaDescription: 'Too short.' });
+    assert.equal(r.ok, true, r.error); assert.equal(JSON.parse(r.newContent).title, 'Gel nails cost in Kathmandu'); assert.equal(JSON.parse(r.newContent).description, cpost().description);
+    assert.equal((await go('meta-title', { selectedTitle: 'x'.repeat(63) })).ok, false);
+  });
+  test('faq and sections are added in the post\'s own shape; markup it cannot show is refused', async () => {
+    assert.deepEqual(JSON.parse((await go('faq', { items: [{ question: 'Q1', answer: 'dup' }, { question: 'New?', answer: '**Yes**.' }] })).newContent).faq.at(-1), { q: 'New?', a: 'Yes.' });
+    const r = await go('expand-content', { sections: [{ heading: 'Care', body: 'Keep dry.\n\n- one\n- two', table: [{ K: 'a', V: 1 }, { K: 'b', V: 2 }] }] });
+    assert.deepEqual(JSON.parse(r.newContent).sections[1], { h2: 'Care', body: ['Keep dry.'], bullets: ['one', 'two'], table: { head: ['K', 'V'], rows: [['a', '1'], ['b', '2']] } });
+    assert.equal((await go('expand-content', { sections: [{ heading: 'T', body: '> quote' }] })).ok, false);
+  });
+  test('internal links: only posts that exist, never itself; approval recognises the slug', async () => {
+    const c = { suggestions: [{ targetUrl: 'https://zennly.io/blogs/waxing/', anchorText: 'Waxing' }, { targetUrl: 'https://zennly.io/blogs/missing', anchorText: 'm' }, { targetUrl: URL_, anchorText: 's' }, { targetUrl: 'https://zennly.io/search', anchorText: 'x' }] };
+    const r = await go('internal-links', c, cpost(), { 'src/content/blog/waxing.json': '{}' });
+    assert.equal(r.ok, true, r.error); assert.deepEqual(JSON.parse(r.newContent).related, ['spa-prices', 'waxing']); assert.equal(approves('internal-links', c, r), true);
+    assert.equal((await go('internal-links', { suggestions: [c.suggestions[3]] })).reason, 'draft-not-ready');
+  });
+  test('a business post\'s new link is recognised at approval too', async () => {
+    const d = draft('internal-links', { suggestions: [{ targetUrl: 'https://zennly.io/features/rotas', anchorText: 'Staff rotas' }] }); const r = await run(d);
+    const v = verificationMethodFor(d, { siteOrigin: 'https://zennly.io' });
+    assert.equal(checkContentAgainstExpectation(v.method, v.expected, r.newContent, v.target).present, true);
+    assert.equal(checkContentAgainstExpectation(v.method, v.expected, raw(post()), v.target).present, false);
+  });
 });

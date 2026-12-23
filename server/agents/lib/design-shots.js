@@ -58,11 +58,11 @@ export function searchNote(rows, page) {
 }
 
 /** The context for one item (lib/worker-context.js). Screenshots are taken once, and only if something is actually written. */
-export function itemContext(site, rec, attempt, searchRows = []) {
+export function itemContext(site, rec, attempt, searchRows = [], { ranking = false } = {}) {
   let shots;
   const refused = attempt?.lastReason ? `\n\nThe previous attempt at this exact item was refused: ${String(attempt.lastReason).slice(0, 600)}\nFix that cause in this attempt.` : '';
   return {
-    note: `${refused}${searchNote(searchRows, rec.params?.page || rec.page)}\n\nAny attached screenshots show this client's real website (desktop, then mobile). Write so the result looks native to it: the same kind of sections, heading levels, lengths and tone. Add no styling of your own.`,
+    note: `${refused}${searchNote(searchRows, rec.params?.page || rec.page)}${ranking ? '\n\nThis page already ranks and earns clicks. Keep its title, headings and existing wording; add what its searchers are still asking for, so it gets more impressions and clicks.' : ''}\n\nAny attached screenshots show this client's real website (desktop, then mobile). Write so the result looks native to it: the same kind of sections, heading levels, lengths and tone. Add no styling of your own.`,
     images: () => (shots ||= designShots(site, rec.recommendation_type, rec.params?.page || rec.page)),
   };
 }

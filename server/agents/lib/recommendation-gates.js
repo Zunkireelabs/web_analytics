@@ -555,7 +555,8 @@ function createGatesForSite(siteId, initialSite, deps = {}) {
     // we have no evidence either way, and dropping would repeat the very bug
     // this gate exists to prevent — inventing a conclusion from an unverified
     // guess, just in the opposite direction.
-    if (pageGated) {
+    // A JSON blog post is written in its post file, so an old page entry naming a deleted page.tsx says nothing about it; its own check is below.
+    if (pageGated && resolveAdapter(site, page, generatorId)?.id !== 'json-post-edit') {
       const filePath = resolveFile(site, page);
       if (filePath) {
         const ref = baseBranch(site);
@@ -651,6 +652,8 @@ function createGatesForSite(siteId, initialSite, deps = {}) {
             sharedReason = sharedTemplateTargetBlock(site, page, generatorId, { file: resolveFile(site, page), adapterConfig });
           }
         }
+        // An address that now redirects elsewhere is not a page to fix (zennly.io/nepal/ -> /businesses/nepal).
+        if (sharedReason && await cachedPageMoved(page)) return { drop: 'page-moved', blockedReason: null };
         if (sharedReason) return { drop: null, blockedReason: sharedReason };
       }
       // ts-named-export-content (a named TS data export, e.g. post-faqs.ts): same "route exists but is the DATA identified" question,

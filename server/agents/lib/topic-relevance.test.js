@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { validateTopics, decide, anchorHits, contentStems, JUDGE_SYSTEM, acceptedOnly, gateIdeasByRelevance } from './topic-relevance.js';
+import { validateTopics, decide, anchorHits, contentStems, JUDGE_SYSTEM, acceptedOnly, gateIdeasByRelevance, readersPrompt } from './topic-relevance.js';
 import { normalizeProfile } from '../../lib/business-profile.js';
 
 const ev = [{ source: 'page', ref: 'u', summary: 's', quote: 'q' }];
@@ -162,5 +162,17 @@ describe('bulk keyword ideas are gated without a model', () => {
   test('no usable profile: only noise is dropped (nothing can be judged)', () => {
     const { kept } = gateIdeasByRelevance([idea('protein powder for gym'), idea('login')], { status: 'missing', profile: null });
     assert.deepEqual(kept.map((i) => i.keyword), ['protein powder for gym']);
+  });
+});
+
+describe('a site with several reader groups', () => {
+  test('the judge is told about every group and the verdict says so; a single-reader site is unchanged', async () => {
+    const seen = [];
+    const judge = async (_p, topics, o) => { seen.push(o.audienceNote); return { results: topics.map((t, index) => ({ index, ...yes })) }; };
+    const [two] = await validateTopics(['facial cost near me'], { ...ctx(zennly), audienceNote: 'NOTE' }, { judge });
+    const [one] = await validateTopics(['facial cost near me'], ctx(zennly), { judge });
+    assert.deepEqual(seen, ['NOTE', '']);
+    assert.equal(two.readers, true); assert.equal('readers' in one, false);
+    assert.equal(readersPrompt(''), ''); assert.match(readersPrompt('NOTE'), /NOTE[\s\S]*not the software buyer/);
   });
 });

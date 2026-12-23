@@ -250,17 +250,19 @@ export function planMarkdownTitleField(fileContent, siblingTexts = [], configure
     // visible headline is never touched and the fix has a field to land in. (Zunkiree's /de/ and /de-ch/ posts: the pattern says seoTitle, the posts had none, so every
     // title fix was refused as "no-front-matter".)
     const key = String(configuredLineKeys.title).replace(/[^\w-]/g, '');
-    const fmc = /^---\r?\n([\s\S]*?)\r?\n---/.exec(src);
+    // An old marker still on `title:` must go first: the splice writes wherever the marker is, so it rewrote the visible headline (zunkireelabs-web #192).
+    const text = src.replace(/^---\r?\n[\s\S]*?\r?\n---/, (m) => m.replace(/^(title:.*?)[ \t]+#[ \t]*SEOAI:TITLE[ \t]*(\r?)$/m, '$1$2'));
+    const fmc = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
     if (key && key !== 'title' && fmc && !new RegExp(`^${key}\\s*:`, 'm').test(fmc[1])) {
       const titleLine = /^title:[ \t]*(.*?)(\r?)$/m.exec(fmc[1]);
       if (titleLine) {
-        const value = titleLine[1].trim().replace(/[ \t]+#[ \t]*SEOAI:TITLE[ \t]*$/, '').replace(/^(["'])(.*)\1$/, '$2').replace(/"/g, '\\"');
+        const value = titleLine[1].trim().replace(/^(["'])(.*)\1$/, '$2').replace(/"/g, '\\"');
         const eol = /^---\r\n/.test(fmc[0]) ? '\r\n' : '\n'; const cr = titleLine[2];
         const block = fmc[1].replace(titleLine[0], `${titleLine[0].slice(0, titleLine[0].length - cr.length)}${eol}${key}: "${value}"${cr}`);
-        return { ok: true, content: src.replace(fmc[0], `---${eol}${block}${eol}---`), lineKeys: configuredLineKeys, changed: true };
+        return { ok: true, content: text.replace(fmc[0], () => `---${eol}${block}${eol}---`), lineKeys: configuredLineKeys, changed: true };
       }
     }
-    return { ok: true, content: fileContent, lineKeys: configuredLineKeys, changed: false };
+    return { ok: true, content: text, lineKeys: configuredLineKeys, changed: text !== src };
   }
   // \r?\n: a page saved with Windows line endings is the same page (it used to skip this check and have its headline rewritten).
   const fm = /^---(\r?\n)([\s\S]*?)\r?\n---/.exec(src);

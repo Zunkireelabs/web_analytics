@@ -190,6 +190,15 @@ describe('planMarkdownTitleField with a person-configured title key', async () =
     assert.equal(plan.changed, true);
     assert.ok(!/\r\r|[^\r]\n/.test(plan.content), JSON.stringify(plan.content));
   });
+  test('an old marker on the visible headline is removed, so the new title lands in seoTitle and the headline stays (zunkireelabs-web #192)', () => {
+    for (const extra of ['', '\nseoTitle: "Old SEO title"']) {
+      const marked = `---\ntitle: "Top AI Companies" # SEOAI:TITLE${extra}\ndescription: "d"\n---\n\nBody`;
+      const plan = planMarkdownTitleField(marked, [], { title: 'seoTitle' });
+      const r = ensureMarkers(plan.content, { title: 'TITLE' }, 'src/blog/x.md', { lineKeys: plan.lineKeys });
+      assert.match(r.content, /^title: "Top AI Companies"$/m);
+      assert.match(r.content, /^seoTitle: .*# SEOAI:TITLE/m);
+    }
+  });
   test('quotes in the current title are escaped, not broken', () => {
     const q = '---\ntitle: \'Der "Weg" zur KI\'\n---\nBody';
     assert.match(planMarkdownTitleField(q, [], { title: 'seoTitle' }).content, /^seoTitle: "Der \\"Weg\\" zur KI"$/m);

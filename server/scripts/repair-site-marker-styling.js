@@ -34,6 +34,7 @@ import path from 'node:path';
 import * as cheerio from 'cheerio';
 import { fillTemplate, renderFromTemplate, escapeHtml, proseStyleFor, isInlineContentPage } from '../implementers/lib/marker-merge.js';
 import { isSectionScaleTextClass } from '../lib/text-scale.js';
+import { classifyPageType } from '../design-agent/live-analysis/schema.js';
 
 // Marker name -> how to parse its content back out, and how to re-render it.
 // Parsers return null when the region is not in a shape they recognise, which
@@ -395,11 +396,16 @@ const LEGAL_FILE_RE = /\b(terms|privacy|cookies?|legal)\b/i;
 // EXPANDEDCONTENT regions kept getting re-stamped with the full section-scale
 // component template on every repair run, forever. Falls back to the existing
 // filename heuristics only when a file has no permalink to read.
+// A .md file is not always an article: service and landing pages are .md too (web-chayce-properties #99 lost its FAQ accordion that way).
+// `rel` is the path under src/. A page type the path names (service, location, ...) and an unnamed page at the top of src/ keep the section template.
 const PERMALINK_RE = /^permalink:\s*"?([^"\n]+)"?\s*$/m;
-function isProseHost(file, text) {
+function isProseHost(file, text, rel) {
   const permalink = PERMALINK_RE.exec(text)?.[1]?.trim();
   if (permalink) return isInlineContentPage(new URL(permalink, 'https://placeholder.invalid').href);
-  return file.endsWith('.md') || LEGAL_FILE_RE.test(path.basename(file));
+  if (LEGAL_FILE_RE.test(path.basename(file))) return true;
+  if (!file.endsWith('.md')) return false;
+  const url = `https://placeholder.invalid/${rel.replace(/\.md$/, '')}`;
+  return isInlineContentPage(url) || (classifyPageType(url) === 'other' && rel.includes('/'));
 }
 
 // The site's own comparison-table convention (src/pages/agentic-as-a-service.njk).
@@ -518,7 +524,7 @@ export async function repairSiteMarkerStyling(repoDir, templates, { write = fals
 
     let updated = text;
     const regionNotes = [];
-    const hostIsProse = isProseHost(file, text);
+    const hostIsProse = isProseHost(file, text, path.relative(path.join(repoDir, 'src'), file).split(path.sep).join('/'));
 
     for (const [name, handler] of Object.entries(handlers)) {
       if (!handler.template) continue;

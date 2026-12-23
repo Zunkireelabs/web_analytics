@@ -66,8 +66,12 @@ Return ONLY raw JSON: {"results": [{"index": number, "relatesToProduct": boolean
 
 const validJudge = (o) => !!o && Array.isArray(o.results);
 
-async function defaultJudge(profile, topics, { siteId = null, tier = 'daily' } = {}) {
-  const user = `Company profile:\n${describeCompany(profile)}\n\nCandidate topics:\n${topics.map((t, i) => `${i}. ${t}`).join('\n')}`;
+// A site with several reader groups (sitePolicy.audiences): the profile names only the buyers of the product, so without this every topic for the other group was
+// rejected as "not a buyer" (Zennly's customer blog, 2026-12). '' for every other site: its prompt is unchanged.
+export const readersPrompt = (audienceNote) => (audienceNote ? `\n\n${audienceNote}\nEvery group above is a real customer of this company. Judge each topic for the ONE group it fits best: relatesToProduct is true when the company's product or marketplace is what that group would use for it (someone looking for, comparing prices of, or booking a service that businesses on the marketplace offer counts), and matchesAudience and supportsGoals are about that group and its goal. Do not reject a topic only because its reader is not the software buyer. A topic that fits no group is still rejected.` : '');
+
+async function defaultJudge(profile, topics, { siteId = null, tier = 'daily', audienceNote = '' } = {}) {
+  const user = `Company profile:\n${describeCompany(profile)}${readersPrompt(audienceNote)}\n\nCandidate topics:\n${topics.map((t, i) => `${i}. ${t}`).join('\n')}`;
   return callLLMForJson(JUDGE_SYSTEM, user, { maxTokens: 2500, tier, siteId, validate: validJudge });
 }
 
@@ -139,7 +143,7 @@ export async function validateTopics(topics, context, { judge = defaultJudge, si
     const idx = todo.slice(start, start + MAX_BATCH);
     let results = null;
     try {
-      const raw = await judge(profile, idx.map((i) => list[i]), { siteId: siteId ?? context?.siteId ?? null, tier });
+      const raw = await judge(profile, idx.map((i) => list[i]), { siteId: siteId ?? context?.siteId ?? null, tier, audienceNote: context?.audienceNote || '' });
       results = Array.isArray(raw?.results) ? raw.results : null;
     } catch { results = null; }
     idx.forEach((i, k) => {
@@ -151,7 +155,7 @@ export async function validateTopics(topics, context, { judge = defaultJudge, si
           supportsGoals: r.supportsGoals === false ? false : true, hasOpportunity: r.hasOpportunity === true ? true : (r.hasOpportunity === false ? false : null),
         };
         const d = decide(criteria);
-        out[i] = { topic: list[i], verdict: d.verdict, criteria, reasons: d.verdict === 'accept' ? [String(r.reason || 'relevant to the product and its customers').slice(0, 200)] : [...d.reasons, ...(r.reason ? [String(r.reason).slice(0, 160)] : [])], anchors: out[i].anchors, source: 'judge' };
+        out[i] = { topic: list[i], verdict: d.verdict, criteria, reasons: d.verdict === 'accept' ? [String(r.reason || 'relevant to the product and its customers').slice(0, 200)] : [...d.reasons, ...(r.reason ? [String(r.reason).slice(0, 160)] : [])], anchors: out[i].anchors, source: 'judge', ...(context?.audienceNote ? { readers: true } : {}) };
       } else {
         out[i] = { topic: list[i], ...fallback(list[i], profile) };
       }

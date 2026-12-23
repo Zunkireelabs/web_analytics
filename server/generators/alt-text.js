@@ -1,5 +1,6 @@
 import { analyzePageUrl } from '../agents/lib/page-content.js';
 import { callLLMForJson } from '../llm.js';
+import { withDesignCorrections } from './lib/design-corrections.js';
 import { llmFailure } from './lib/llm-error.js';
 
 // 'safe' risk tier (risk-tiers.js) — implementers/lib/alt-text-inject.js
@@ -37,10 +38,10 @@ export async function generate({ siteId, params }) {
     throw Object.assign(new Error('No images missing alt text were found on this page.'), { status: 400, userFacing: true });
   }
 
-  const user = images.map((img, i) => {
+  const user = withDesignCorrections(images.map((img, i) => {
     const filename = (img.src.split('/').pop() || img.src).split('?')[0];
     return `${i + 1}. filename: "${filename}"${img.nearbyText ? `, nearby text: "${img.nearbyText.slice(0, 200)}"` : ''}`;
-  }).join('\n');
+  }).join('\n'), params);
 
   let altTexts;
   try {
