@@ -71,7 +71,21 @@ export async function verifyRecommendation(rec, ctx = {}) {
     }
   }
 
-  // 1b. WHERE DOES THIS PAGE'S CONTENT LIVE? When the caller supplies a verifier (built from the real repository tree, see
+  // 1b. HAS THE PAGE MOVED? Follow the address (same site, read-only). A permanent move means the recommendation is about a page that is
+  //    no longer there: it is OBSOLETE (not "resolved": the problem may still exist at the new address, where the next audit re-detects
+  //    it). A chain that cannot be read says nothing and falls through to the next check.
+  if (pageUrl && PAGE_BOUND_GENERATORS.has(rec.recommendation_type) && /^https?:\/\//i.test(pageUrl)) {
+    const move = await (ctx.resolvePageMove || resolvePageMove)(pageUrl).catch(() => null);
+    if (move?.ok && move.moved) {
+      return {
+        decision: VERIFICATION_DECISION.OBSOLETE, reason: 'page-moved',
+        evidence: { page: pageUrl, finalUrl: move.finalUrl, status: move.hops?.[0]?.status ?? move.status, permanent: !!move.permanent, hops: move.hops?.length ?? 0,
+          message: `This page no longer lives at ${pageUrl}: it redirects to ${move.finalUrl}. The next audit re-checks the page at its current address.` },
+      };
+    }
+  }
+
+  // 2. WHERE DOES THIS PAGE'S CONTENT LIVE? When the caller supplies a verifier (built from the real repository tree, see
   //     implementers/lib/page-source.js), a page-specific change is only drafted if the page has a verified file or data store of its own.
   //     A shared template, a data-driven page with no matching store, or an unverifiable page stops here with a reason: never a write to a guess.
   //     Breadcrumbs keep their own template-level path. A verifier that errors says nothing about the page and never blocks.
@@ -82,20 +96,6 @@ export async function verifyRecommendation(rec, ctx = {}) {
       if (method.method === 'investigate') {
         return { decision: VERIFICATION_DECISION.NEEDS_HUMAN, reason: method.reason, evidence: { page: pageUrl, sourceKind: source.kind, message: method.message } };
       }
-    }
-  }
-
-  // 2. HAS THE PAGE MOVED? Follow the address (same site, read-only). A permanent move means the recommendation is about a page that is
-  //    no longer there: it is OBSOLETE (not "resolved": the problem may still exist at the new address, where the next audit re-detects
-  //    it). A chain that cannot be read says nothing and falls through to the normal check.
-  if (pageUrl && PAGE_BOUND_GENERATORS.has(rec.recommendation_type) && /^https?:\/\//i.test(pageUrl)) {
-    const move = await (ctx.resolvePageMove || resolvePageMove)(pageUrl).catch(() => null);
-    if (move?.ok && move.moved) {
-      return {
-        decision: VERIFICATION_DECISION.OBSOLETE, reason: 'page-moved',
-        evidence: { page: pageUrl, finalUrl: move.finalUrl, status: move.hops?.[0]?.status ?? move.status, permanent: !!move.permanent, hops: move.hops?.length ?? 0,
-          message: `This page no longer lives at ${pageUrl}: it redirects to ${move.finalUrl}. The next audit re-checks the page at its current address.` },
-      };
     }
   }
 

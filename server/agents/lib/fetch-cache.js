@@ -1,4 +1,9 @@
+import pLimit from 'p-limit';
 import { analyzePageUrl } from './page-content.js';
+
+// The agents of one run all ask for their pages at the same moment: over 100 requests at once made zennly.io slow enough that most were cut off at 5 s and came
+// back as "page not readable". A few at a time is both faster and polite. The limit is per run (one site), and a page's own 5 s starts when its turn comes.
+const MAX_CONCURRENT_PAGES = 5;
 
 // One cache per runOrchestration() call, shared across every agent in that
 // run — dedupes redundant live fetches when two agents' candidate pools
@@ -17,11 +22,12 @@ import { analyzePageUrl } from './page-content.js';
 // that serialization (unlike a Map, which would flatten to "{}"), so
 // threading this through orchestrator.js -> runAgent -> input.pageCache
 // needs no extra stripping step to keep agent_runs.input clean.
-export function createPageCache() {
+export function createPageCache({ fetchPage = analyzePageUrl } = {}) {
   const cache = new Map();
+  const limit = pLimit(MAX_CONCURRENT_PAGES);
   return function getOrFetch(url) {
     if (cache.has(url)) return cache.get(url);
-    const promise = analyzePageUrl(url);
+    const promise = limit(() => fetchPage(url));
     cache.set(url, promise);
     return promise;
   };
