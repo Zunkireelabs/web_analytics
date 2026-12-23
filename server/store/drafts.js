@@ -251,13 +251,14 @@ export async function updateDraft(siteId, id, { content }) {
 // The prepared file (rendered_body, target_file_path) is cleared so it is rebuilt from the new content, and approving still re-validates everything.
 // `expectedUpdatedAt` (the draft's updated_at as the editor read it) is a version check: if the draft was saved by someone else, or moved on, since then, nothing is written and the
 // caller reports "this draft changed", instead of the second save silently replacing the first one's edit. Millisecond precision is compared (a JS Date cannot carry more).
-export async function updateDraftContentInPlace(siteId, id, { content, expectedUpdatedAt = null }) {
+// `includeApproved` is for the push step only, adding verified sources to a post already approved (lib/ensure-sources.js).
+export async function updateDraftContentInPlace(siteId, id, { content, expectedUpdatedAt = null, includeApproved = false }) {
   const { rows } = await query(
     `UPDATE drafts SET content = $1, updated_at = now(), rendered_body = NULL, target_file_path = NULL
-     WHERE site_id = $2 AND id = $3 AND status IN ('draft', 'edited', 'revision_requested', 'submitted_for_approval')
+     WHERE site_id = $2 AND id = $3 AND (status IN ('draft', 'edited', 'revision_requested', 'submitted_for_approval') OR ($5 AND status = 'approved'))
        AND ($4::timestamptz IS NULL OR date_trunc('milliseconds', updated_at) = date_trunc('milliseconds', $4::timestamptz))
      RETURNING *`,
-    [JSON.stringify(content), siteId, id, expectedUpdatedAt ? new Date(expectedUpdatedAt).toISOString() : null]
+    [JSON.stringify(content), siteId, id, expectedUpdatedAt ? new Date(expectedUpdatedAt).toISOString() : null, includeApproved]
   );
   return rows[0] || null;
 }
