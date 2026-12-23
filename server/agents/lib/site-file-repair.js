@@ -1,6 +1,7 @@
 // Some refusals are about the client's FILES, not about what was written: one template renders many pages, or the headline and the search title
 // are one field. No rewrite clears those, so the worker edits the files. It opens a pull request and never merges it: a person reviews the change.
 import * as github from '../../github/client.js';
+import { operatorDetail } from '../../lib/errors.js';
 
 const REPAIRABLE = /shared template|title is also the visible headline/i;
 
@@ -55,7 +56,7 @@ export async function repairSiteFiles(site, rows, { resolveFile, llm, gh = githu
       });
       return pr.url;
     } catch (err) {
-      log(`[site-repair] site ${site.id}: rec ${rec.id}: ${err.message}`);
+      log(`[site-repair] site ${site.id}: rec ${rec.id}: ${operatorDetail(err)}`);
     }
   }
   return null;

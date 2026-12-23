@@ -1541,7 +1541,7 @@ export async function shipDraftForRecommendation(siteId, options) {
         throw err;
       }
       // The refused draft has to go first: generateDraft would hand the same one straight back.
-      if (made.draft) await markDraftAbandoned(siteId, made.draft.id, `Refused, rewritten with its correction: ${err.message}`.slice(0, 500), null).catch(() => {});
+      if (made.draft) await markDraftAbandoned(siteId, made.draft.id, `Refused, rewritten with its correction: ${sanitizeForCustomer(err.message, err.reason || 'refused')}`.slice(0, 500), null).catch(() => {});
       console.log(`[auto-remediation] site ${siteId} ${opts.generatorId}: ${err.reason || 'refused'} — rewriting with the correction (${rewrites + 1}/${REWRITE_ROUNDS})`);
       opts = { ...opts, params: { ...(opts.params || {}), designRepairOf: made.draft?.id, designRepairs: rewrites + 1, designCorrections: repairCorrection(err.message) } };
     }
