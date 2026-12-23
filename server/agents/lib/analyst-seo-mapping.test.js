@@ -251,11 +251,11 @@ describe('gapDraftEligibility', () => {
     assert.equal(gapDraftEligibility(gap({ product_relevance: 'unrelated', search_intent: 'informational', priority: 'low' })), null);
   });
 
-  test('a comparison-shaped topic is eligible but flagged as requiring future infrastructure, never silently drafted as something it isn\'t', () => {
+  test('a comparison-shaped topic is answered by an article, since no writer makes a comparison page', () => {
     const action = gapDraftEligibility(gap({ topic: 'zunkiree vs competitor' }));
     assert.equal(action.eligible, true);
-    assert.equal(action.requiresFutureInfrastructure, true);
-    assert.ok(!action.generatorId);
+    assert.equal(action.generatorId, 'blog-outline');
+    assert.ok(!action.requiresFutureInfrastructure);
   });
 
   test('commercial/transactional intent + direct product relevance -> landing-page', () => {
@@ -541,8 +541,8 @@ describe('a comparison topic is never written into a page', () => {
     assert.match(action.reason, /comparison must not be written into it/);
   });
 
-  test('a comparison topic with no existing page still reports the missing infrastructure honestly', () => {
+  test('a comparison topic with no existing page becomes an article', () => {
     const e = gapDraftEligibility({ id: 12, topic: 'zunkiree vs algolia', product_relevance: 'direct', search_intent: 'commercial' });
-    assert.equal(e.requiresFutureInfrastructure, true);
+    assert.equal(e.generatorId, 'blog-outline');
   });
 });

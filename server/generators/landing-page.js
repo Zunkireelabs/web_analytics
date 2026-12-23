@@ -58,6 +58,11 @@ export async function generate({ siteId, params }) {
   if (landingTarget?.mode === 'clone-sibling') {
     return generateConvertedLanding({ site, siteId, target, context, designCorrections });
   }
+  // Owner, 2026-12-23: a landing page uses a page template the website already has, with only the content fed in. With none to copy, a free-form
+  // page would bring its own design, and landing pages now publish without approval, so none is written.
+  if (site?.url_file_map?.newContentTargets) {
+    throw Object.assign(new Error(`No existing page template on this website fits a landing page for "${target}", so none was written.`), { refusal: true, unsupported: true, userFacing: true, status: 422, reason: 'no-page-template' });
+  }
   // Verified product knowledge (product sites only; '' for every website
   // tenant, whose prompt is unchanged). Gives the model the product's real
   // features / flow / pricing / proof to write from, so it has nothing to invent.

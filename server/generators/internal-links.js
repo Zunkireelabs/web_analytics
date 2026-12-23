@@ -3,6 +3,7 @@ import { analyzePageUrl, requireGroundedContent } from '../agents/lib/page-conte
 import { ownDomains, filterOwnDomainPages, hostnameOf } from '../agents/lib/site-domain.js';
 import { filterByScope, crossSiteLinkTargets, linkTargetAllowed } from '../agents/lib/site-scope.js';
 import { callLLMForJson } from '../llm.js';
+import { withDesignCorrections } from './lib/design-corrections.js';
 import { findLinkSuggestionIssues } from './lib/output-guard.js';
 import { isPageMapped } from '../implementers/lib/url-file-map.js';
 import { llmFailure } from './lib/llm-error.js';
@@ -86,7 +87,7 @@ export async function generate({ siteId, params }) {
     'naturally insertable into the given page text, a targetUrl chosen ONLY from the candidate list given (never ' +
     'invent a URL not in that list) that is about a subject related to the given page (suggest fewer, or none, rather than link an unrelated page), and a one-sentence rationale. Respond with ONLY a JSON array: ' +
     '[{"anchorText": "...", "targetUrl": "...", "rationale": "..."}]';
-  const user = `Source page text: ${untrustedPageText(fetched.analysis.bodyText.slice(0, 2500))}\n\nCandidate target URLs:\n${candidates.join('\n')}`;
+  const user = withDesignCorrections(`Source page text: ${untrustedPageText(fetched.analysis.bodyText.slice(0, 2500))}\n\nCandidate target URLs:\n${candidates.join('\n')}`, params);
   let suggestions;
   try {
     suggestions = await callLLMForJson(system, user, { task: 'content', maxTokens: 600, generatorId: meta.id, siteId, pageUrl: page });

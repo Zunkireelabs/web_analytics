@@ -30,7 +30,10 @@ import { fileURLToPath } from 'node:url';
 //   - title-field-repair.js: one-off restore of headlines an earlier title fix overwrote. Idempotent (skips if the
 //     branch has an open or merged PR), opens a PR only and never merges. Move it onto the shipping queue if it
 //     ever becomes a recurring generator.
+//   - site-file-repair.js (owner, 2026-12-23): changes to a client's own templates. A code change must be its own reviewed pull request, never part
+//     of the content batch. Opens a PR only, never merges, one per item.
 const ALLOWLIST = new Set([
+  'site-file-repair.js',
   'title-field-repair.js',
   'code-self-repair.js',
   'install-rendering-workflow.js',

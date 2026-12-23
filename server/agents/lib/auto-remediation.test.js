@@ -2018,49 +2018,22 @@ describe('page-type hold — an unidentified page type is left for a person, nev
   const conflict = { status: 'conflict', pageType: null, group: null, confidence: 'high', evidence: [{ source: 'generator', pageType: 'landing-page', strength: 'high' }, { source: 'site-blog-pattern', pageType: 'blog-post', strength: 'high' }], tentativeType: null, resolvedAt: '2026-11-22T00:00:00.000Z' };
   const resolvedBlog = { status: 'resolved', pageType: 'blog', group: 'article', confidence: 'high', evidence: [{ source: 'generator', pageType: 'blog', strength: 'high' }], tentativeType: null, resolvedAt: '2026-11-22T00:00:00.000Z' };
 
-  test('unknown type on a site with a type-dependent ban: the draft is held for review, not shipped', async () => {
+  test('unknown type on a site with a type-dependent ban: ships under the strict rules (owner, 2026-12-23: nothing waits on an automatic site)', async () => {
     withBans(); draftClassification = unclear;
     recommendations = [rec(1)];
     const result = await autoRemediateSafeRecommendations(1);
-    assert.equal(result.shipped, 0);
-    assert.equal(result.selection.draftedForReview, 1);
-    assert.deepEqual(calls.approved, [], 'nothing is approved or published');
+    assert.equal(result.shipped, 1);
   });
-  test('conflicting evidence is held the same way', async () => {
+  test('conflicting evidence ships the same way', async () => {
     withBans(); draftClassification = conflict;
     recommendations = [rec(1)];
-    const result = await autoRemediateSafeRecommendations(1);
-    assert.equal(result.shipped, 0); assert.equal(result.selection.draftedForReview, 1);
+    assert.equal((await autoRemediateSafeRecommendations(1)).shipped, 1);
   });
   test('a resolved type ships as normal', async () => {
     withBans(); draftClassification = resolvedBlog;
     recommendations = [rec(1)];
     const result = await autoRemediateSafeRecommendations(1);
     assert.equal(result.shipped, 1);
-  });
-  test('a held draft does not use another daily slot: its finding is already spoken for, so the next run does not pick it again', async () => {
-    withBans(); draftClassification = unclear;
-    recommendations = [rec(1)];
-    const first = await autoRemediateSafeRecommendations(1);
-    assert.equal(first.selection.draftedForReview, 1);
-    draftedFindingIds = new Set(['f1']); // what getDraftedFindingIds returns once the held draft exists
-    calls.generated = [];
-    const second = await autoRemediateSafeRecommendations(1);
-    assert.equal(second.attempted, 0);
-    assert.deepEqual(calls.generated, [], 'no new draft is generated for the held item');
-  });
-  test('a learned-repair queue item whose draft is held is released as NOT retryable, and is not recorded as a failed repair', async () => {
-    withBans(); draftClassification = unclear;
-    recommendations = [];
-    learnedRepairQueueItems = [{ id: 501, generator_id: 'alt-text', finding_id: 'lr-1', params: { page: '/lr' }, memory_ref_id: 42 }];
-    const result = await autoRemediateSafeRecommendations(1);
-    assert.equal(result.shipped, 0);
-    assert.deepEqual(calls.approved, [], 'nothing is approved or published');
-    assert.equal(calls.queueReleased.length, 1);
-    assert.equal(calls.queueReleased[0].id, 501);
-    assert.equal(calls.queueReleased[0].retryable, false);
-    assert.deepEqual(calls.fixOutcomes, [], 'the borrowed repair is not blamed for a page-type question');
-    assert.deepEqual(calls.queueShipped, []);
   });
   test('an unclear type on a site with NO type-dependent restriction is not held (nothing depends on it)', async () => {
     draftClassification = unclear;
@@ -2145,15 +2118,12 @@ describe('autoRemediateSafeRecommendations — worker-led fixing', () => {
     assert.equal(calls.generated.at(-1), 'f1');
   });
 
-  test('a change to a page that earns clicks is drafted for approval, never shipped unattended', async () => {
+  test('a ranking page keeps its title and links on an automatic site, and still gets content added', async () => {
     protectedSet = { pages: new Set(['/p1']), unknown: false };
-    // canonical, not meta-title: a protected page's title may be let through by the weekly title trial (protected-title-trials.js), which is not what this test is about
-    recommendations = [rec(1, { type: 'canonical' }), rec(2, { riskTier: 'manual', type: 'canonical', page: '/p1' }), rec(3)];
-    recommendations[1].params.page = '/p1';
-    const result = await autoRemediateSafeRecommendations(1);
-    assert.ok(calls.generated.includes('f2'), 'the protected page gets a draft too');
-    assert.equal(result.selection.draftedForReview, 2, 'both changes to the ranking page wait for a person');
-    assert.ok(!calls.approved.includes('d-f2'), 'never approved unattended');
+    recommendations = [rec(1, { type: 'canonical', page: '/p1' }), rec(2, { type: 'expand-content', page: '/p1' })];
+    recommendations.forEach((r) => { r.params.page = '/p1'; });
+    await autoRemediateSafeRecommendations(1);
+    assert.deepEqual(calls.generated, ['f2']);
   });
 
   test('with the worker off nothing changes: blocked, manual and capped items stay out', async () => {
@@ -2201,15 +2171,20 @@ describe('shipDraftForRecommendation — the worker repairs a draft the final de
     assert.equal(generatedParams.length, 4);
   });
 
-  test('a generator that builds markup from captured components (internal-links) is not rewritten', async () => {
+  test('a generator that writes no wording (schema) is not rewritten', async () => {
     applyFailureMessageOn = () => REFUSAL;
-    await assert.rejects(shipDraftForRecommendation(1, { generatorId: 'internal-links', params: {}, findingId: 'f1', source: 'auto-remediation' }), (e) => e.reason === 'page-design-integrity-failed');
+    await assert.rejects(shipDraftForRecommendation(1, { generatorId: 'schema', params: {}, findingId: 'f1', source: 'auto-remediation' }), (e) => e.reason === 'page-design-integrity-failed');
     assert.equal(generatedParams.length, 1);
   });
 });
 
 describe('autoRemediateSafeRecommendations — high priority is all done today', () => {
   beforeEach(reset);
+  test('a landing page saved with the old approval label ships like any other', async () => {
+    recommendations = [{ ...rec(1), recommendation_type: 'landing-page', risk_tier: 'manual' }];
+    const result = await autoRemediateSafeRecommendations(1);
+    assert.equal(result.shipped, 1);
+  });
   test('every high-priority item is attempted even past the daily budget, before medium and low', async () => {
     site = { ...site, auto_remediation_daily_limit: 2 };
     recommendations = [1, 2, 3, 4, 5].map((i) => ({ ...rec(i), priority: i <= 3 ? 'high' : 'low' }));

@@ -17,7 +17,9 @@
 export const PROTECTED_CHANGE_GENERATORS = new Set([
   'meta-title', 'canonical', 'redirect-fix', 'redirect-chain-nginx',
   'url-variant-duplicate', 'templated-duplicate-family', 'sitemap-frontmatter-exclude',
-  'expand-content', 'refresh-content', 'content-integrity-repair', 'translation',
+  // refresh-content rewrites the words that are ranking. Adding to the page (expand-content) and repairing it are how a ranking page is
+  // made better, so those are not held (owner, 2026-12-23).
+  'refresh-content',
 ]);
 
 // Thresholds over the page's last 28 data-complete days. Clicks are the

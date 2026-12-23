@@ -343,22 +343,12 @@ export function gapDraftEligibility(gap) {
     return null;
   }
 
-  if (shape === 'comparison') {
-    return {
-      eligible: true,
-      requiresFutureInfrastructure: true,
-      findingId,
-      note: 'Identified as a comparison-page opportunity, but no generator can create a standalone comparison ' +
-        'page yet — this needs a new server/generators/*.js module, a new frontend.js applyDraft dispatch branch, ' +
-        'and a per-site url_file_map.newContentTargets entry before it can be drafted automatically.',
-    };
-  }
-
   const isCommercialIntent = gap.search_intent === 'commercial' || gap.search_intent === 'transactional';
   // A service-and-place opportunity is a landing page by its nature, whatever the intent classifier made of the
   // phrase: someone searching "<service> <city>" wants a page about that service in that place, not an article.
   // The opportunity type is only set when real competitor data established it (competitor-opportunities.js).
-  const generatorId = gap.opportunity_type === 'service_location'
+  // Nothing writes a stand-alone comparison page, so a comparison is answered by an article (owner, 2026-12-23: nothing is queued that no writer can do).
+  const generatorId = shape === 'comparison' ? 'blog-outline' : gap.opportunity_type === 'service_location'
     ? 'landing-page'
     : (isCommercialIntent && gap.product_relevance === 'direct' ? 'landing-page' : 'blog-outline');
   return {
@@ -1541,19 +1531,6 @@ export async function qualifyAndShipContentGaps(siteId, site, { dryRun = false, 
     // until a human explicitly approves it via PUT .../gaps/:gapId. Nothing
     // else about the candidate's evidence changes; only landing-page's
     // routing is held back.
-    if (eligibility.generatorId === 'landing-page') {
-      // Annotation only, same as the requiresFutureInfrastructure branch
-      // above — logged on this run's result for whoever reviews the ship
-      // cycle output; does not change riskTier, does not change the
-      // pending_review status, does not let a landing page through without
-      // the human click-through described in the comment above.
-      const decision = await decisionEngineAnnotation(gap, siteId);
-      results.push({
-        gapId: gap.id, topic: gap.topic, qualified: false, reason: 'landing-page-needs-human-approval',
-        generatorId: eligibility.generatorId, ...(decision ? { decisionEngineContext: decision } : {}),
-      });
-      continue;
-    }
 
     if (dryRun) {
       results.push({ gapId: gap.id, topic: gap.topic, qualified: true, generatorId: eligibility.generatorId, dryRun: true });

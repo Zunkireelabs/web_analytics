@@ -2568,6 +2568,9 @@ export async function runFixVerificationsForAllSites() {
     const { closeVerifiedStillOpen } = await import('./store/recommendations.js');
     const closed = await closeVerifiedStillOpen();
     if (closed) console.log(`[job] fix verification: closed ${closed} item(s) already confirmed live`);
+    const { releaseUnfixedDrafts } = await import('./store/drafts.js');
+    const released = await releaseUnfixedDrafts();
+    if (released) console.log(`[job] fix verification: ${released} shipped fix(es) did not work, their items are open to the worker again`);
     return results;
   } catch (err) {
     console.error('[job] fix verification failed:', err.message);

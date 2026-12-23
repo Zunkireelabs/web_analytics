@@ -288,3 +288,17 @@ describe('the batch gate in the shipping loop (stand-in data sources)', () => {
     assert.deepEqual(r.kept, []); assert.equal(m.recorded[0].decision, 'rejected');
   });
 });
+
+test('a topic the site\'s words cannot place goes to the worker, and only a declared reader is accepted', async () => {
+  const site = { id: 9, url_file_map: { sitePolicy: { audiences: [{ id: 'owners', who: 'salon owners', terms: ['salon software'], pathPrefix: '/businesses' }, { id: 'clients', who: 'customers', terms: ['book a massage'] }], gateModes: { audience: 'enforce' } } } };
+  const run = async (answer) => {
+    const rec = { id: 1, recommendation_type: 'blog-outline', params: { topic: 'how to run a calm front desk' } };
+    await applyBlogEvidenceGate(site, [rec], { mode: 'enforce', log: () => {}, deps: {
+      getIndex: async () => ({ entries: [] }), judge: async () => new Map(), gather: async () => ({ gsc: { relatedQueries: [], rankingPages: [] }, demand: null, coverage: null, signals: {} }),
+      checkIndex: () => ({}), record: async () => {}, recentRelevance: async () => new Map(), newsEnabled: async () => false, judgeAudience: async () => answer,
+    } }).catch(() => {});
+    return rec.params.audience || null;
+  };
+  assert.equal(await run('owners'), 'owners');
+  assert.equal(await run('everyone'), null);
+});

@@ -161,15 +161,13 @@ describe('qualifyAndShipContentGaps — qualification gates (dryRun, no writes)'
     assert.equal(result.results[0].dryRun, true);
   });
 
-  test('a landing-page-shaped gap is NEVER auto-approved, even when every other gate passes — it needs a human "yes" on the Analyst page first', async () => {
+  test('a landing-page-shaped gap that passes every gate ships without approval (owner, 2026-12-23)', async () => {
     // baseGap() defaults to commercial + direct relevance, i.e. exactly the
     // combination gapDraftEligibility routes to 'landing-page'.
     pendingGaps = [baseGap()];
     const result = await dry();
-    assert.equal(result.candidates, 1, 'it still counts as a real candidate — the evidence is genuine');
-    assert.equal(result.shipped, 0);
-    assert.equal(result.results[0].qualified, false);
-    assert.equal(result.results[0].reason, 'landing-page-needs-human-approval');
+    assert.equal(result.candidates, 1);
+    assert.equal(result.results[0].dryRun, true);
     assert.equal(result.results[0].generatorId, 'landing-page');
   });
 

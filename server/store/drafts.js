@@ -1094,6 +1094,21 @@ export async function getDraftedFindingIds(siteId) {
   return ids;
 }
 
+// A shipped draft speaks for its finding forever, so a fix that did not work was never tried again. Releases it when the live re-check says the
+// problem is still there, or confirmed it and the same finding was raised again later. The draft keeps its history; only the claim moves to
+// input.reopenedFindingId, which also limits this to ONE more attempt per finding.
+export async function releaseUnfixedDrafts(run = query) {
+  const { rowCount } = await run(
+    `UPDATE drafts d SET input = COALESCE(d.input, '{}'::jsonb) || jsonb_build_object('reopenedFindingId', d.finding_id), finding_id = NULL
+      WHERE d.status = 'implemented' AND d.finding_id IS NOT NULL
+        AND EXISTS (SELECT 1
+                      FROM (SELECT outcome, checked_at FROM fix_verifications v WHERE v.site_id = d.site_id AND v.draft_id = d.id ORDER BY v.id DESC LIMIT 1) last
+                      JOIN recommendations r ON r.site_id = d.site_id AND r.status = 'open' AND d.finding_id = ANY(r.finding_ids)
+                     WHERE last.outcome = 'still-present' OR (last.outcome = 'verified-fixed' AND r.created_at > last.checked_at))
+        AND NOT EXISTS (SELECT 1 FROM drafts p WHERE p.site_id = d.site_id AND p.input->>'reopenedFindingId' = d.finding_id)`);
+  return rowCount;
+}
+
 // The live draft behind each finding, for the Action Center's lifecycle
 // derivation (agents/lib/recommendation-coordinator.js's getRecommendations).
 //
