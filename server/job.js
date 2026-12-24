@@ -1445,10 +1445,10 @@ export async function runKeywordScheduleForAllSites({ listAllSites = listConnect
   return totals;
 }
 
-/** Judges waiting keywords in the worker's day, every project getting an equal share of the time. A topics-only project (client-topics.js) never ships these, so it is skipped. */
+/** Judges waiting keywords in the worker's day, every project getting an equal share of the time. A topics-only project (client-topics.js) never ships these, so it is skipped, unless it turns them into landing pages. */
 export async function judgeOpenKeywordsForAllSites({ budgetMs }) {
-  const { topicsOnlyFor } = await import('./agents/lib/client-topics.js');
-  const sites = (await listConnectedSites()).filter((s) => !topicsOnlyFor(s));
+  const { topicsOnlyFor, topicsAsLandingFor } = await import('./agents/lib/client-topics.js');
+  const sites = (await listConnectedSites()).filter((s) => !topicsOnlyFor(s) || topicsAsLandingFor(s));
   const endsAt = Date.now() + budgetMs;
   for (const [i, site] of sites.entries()) {
     try {
@@ -1490,8 +1490,9 @@ export async function runKeywordGapDiscoveryRefreshForAllSites() {
 // the test loader, see that function's note).
 // True for every site that ships unattended; false for a site that needs approval before anything is written (strict-topics, review-first). Decided from the site's own config.
 async function promptsShipUnattended(site) {
-  const [{ topicsOnlyFor }, { isReviewFirst }] = await Promise.all([import('./agents/lib/client-topics.js'), import('./lib/ship-mode.js')]);
-  return !topicsOnlyFor(site) && !isReviewFirst(site);
+  const [{ topicsOnlyFor, topicsAsLandingFor }, { isReviewFirst }] = await Promise.all([import('./agents/lib/client-topics.js'), import('./lib/ship-mode.js')]);
+  // A landing-page site: queued too, so the worker drafts it in its own hours (drafting it here, in the morning, failed every day with the laptop closed). Approval is unchanged.
+  return topicsAsLandingFor(site) || (!topicsOnlyFor(site) && !isReviewFirst(site));
 }
 
 export async function runAiVisibilityShipForAllSites({

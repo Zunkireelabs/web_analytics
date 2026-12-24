@@ -8,7 +8,7 @@ import {
 } from '../../store/data-analyst.js';
 import { getLearnedGapConfidence, temperPriorityBoost } from './gap-learning.js';
 import { classifyGapCoverage, isCoverageFresh } from './keyword-coverage-service.js';
-import { foldText, baseLang, LOCATION_CODE_TO_MARKET } from './keyword-coverage.js';
+import { foldText, baseLang, LOCATION_CODE_TO_MARKET, topicKey, detectMarkets, extractYears } from './keyword-coverage.js';
 import { buildGrowthOpportunities } from './growth-opportunities.js';
 import { SKILL } from './analyst-forecast-skill.js';
 import { loadTrackRecord, trackRecordVerdict } from './analyst-track-record.js';
@@ -567,7 +567,6 @@ async function buildClusterContext(siteId, gap) {
 export function planOnLandingSite(site, gap, plan) {
   return !plan && gap?.source === 'user_request' && topicsAsLandingFor(site) ? 'landing' : plan;
 }
-export const LANDING_SITE_BLOG_HOLD = 'This site turns its client\'s topics into landing pages and writes no blogs. A keyword found by the system waits for the owner to decide whether it becomes a landing page.';
 export async function createActionCenterRecommendationForGap(siteId, gap, { deferDraft = false, clientRequested = false, plan = null } = {}) {
   // Classification and the existing-page check both run once, on first
   // approval — in parallel, since neither depends on the other's result —
@@ -625,14 +624,13 @@ export async function createActionCenterRecommendationForGap(siteId, gap, { defe
   if (gapLocalNote) gap = { ...gap, local_seo_note: gapLocalNote };
 
   // A site whose client topics are landing pages (MOBILISE) writes no blogs: every keyword path comes through here, so this is the one place it is decided.
-  // A person's or the client's own topic becomes a landing page. A keyword the system found itself is HELD, not turned into a landing page: whether those
-  // become landing pages too is the owner's call, not ours (SRANK-49).
+  // A person's or the client's own topic becomes a landing page as it is; a keyword the system found does too, once it passes the same checks a blog would (owner, 2026-12-24).
   const asLanding = topicsAsLandingFor(gapSite);
   plan = planOnLandingSite(gapSite, gap, plan);
-  const eligibility = plan === 'landing' ? requestedLandingEligibility(gap)
+  let eligibility = plan === 'landing' ? requestedLandingEligibility(gap)
     : clientRequested ? requestedBlogEligibility(gap) : gapDraftEligibility(gap);
   if (!eligibility) return { eligible: false };
-  if (asLanding && eligibility.generatorId === 'blog-outline') return { eligible: false, held: LANDING_SITE_BLOG_HOLD };
+  if (asLanding && eligibility.generatorId === 'blog-outline') eligibility = requestedLandingEligibility(gap);
 
   const relatedQueries = await getRelatedQueriesForTopic(siteId, gap.topic);
   const evidence = relatedQueries.length
@@ -893,27 +891,38 @@ export function seoDraftEligibility(site, insight, resolved = null) {
   }
 }
 
+const pageTopic = (t) => `${topicKey(String(t).toLowerCase().replace(/ies\b/g, 'y').replace(/([^s])s\b/g, '$1'))}|${detectMarkets(t).sort().join()}`;
+/** Pure. Two prompts one page would answer: the same words whatever their order, plural or filler, for the same market. */
+export const samePageTopic = (a, b) => pageTopic(a) === pageTopic(b);
+
 // An AI-visibility prompt the company is not named for becomes an ordinary open blog recommendation (owner, 2026-12-07: "join the blog lane"). It then goes through exactly what a
 // keyword blog goes through: the new-content gate, the topic claim, the evidence gate, the blog day's ceiling and the normal unattended shipping. It used to be a bare draft with
 // no recommendation row, which nothing ever shipped. Idempotent: the same prompt twice reuses the open row. Never throws; a refusal is returned with its reason.
+// On a site that writes landing pages instead of blogs (MOBILISE) it becomes a landing page (owner, 2026-12-24), drafted in the worker's hours like the client's topics.
 export async function queuePromptBlogRecommendation(siteId, site, prompt) {
-  if (topicsAsLandingFor(site)) return { ok: false, error: `held: ${LANDING_SITE_BLOG_HOLD}` };
+  const generatorId = topicsAsLandingFor(site) ? 'landing-page' : 'blog-outline';
+  if (generatorId === 'landing-page') {
+    if (extractYears(prompt.prompt_text).some((y) => y < new Date().getFullYear())) return { ok: false, error: 'dropped: it asks about a past year' };
+    const { listLandingTopics } = await import('../../store/ai-recommendation.js');
+    const same = (await listLandingTopics(siteId)).find((t) => t !== prompt.prompt_text && samePageTopic(t, prompt.prompt_text));
+    if (same) return { ok: false, error: `dropped: a landing page already answers this ("${same}")` };
+  }
   const params = { topic: prompt.prompt_text, context: `A buyer-style prompt people ask AI engines, where this company is not named (source: ${prompt.source}).` };
   const findingId = `ai-visibility:prompt:${prompt.id}`;
-  const page = recommendationPageKey({ generatorId: 'blog-outline', params });
-  const existing = await findOpenRecommendation(siteId, page, 'blog-outline');
+  const page = recommendationPageKey({ generatorId, params });
+  const existing = await findOpenRecommendation(siteId, page, generatorId);
   if (existing) {
     await corroborateRecommendation(existing.id, { findingId, agentId: 'ai-visibility' }).catch(() => {});
     return { ok: true, recommendationId: existing.id, reused: true };
   }
-  const gate = await createRecommendationGates(siteId, site).evaluate('blog-outline', params).catch(() => ({ drop: null, blockedReason: null }));
+  const gate = await createRecommendationGates(siteId, site).evaluate(generatorId, params).catch(() => ({ drop: null, blockedReason: null }));
   if (gate.drop) return { ok: false, error: `dropped: ${gate.drop}` };
-  const claim = await claimForItem(siteId, { generatorId: 'blog-outline', params }, 'ai-visibility', {});
+  const claim = await claimForItem(siteId, { generatorId, params }, 'ai-visibility', {});
   if (!claim.ok) return { ok: false, error: `claimed-by-${claim.heldBy?.producer ?? 'another-producer'}` };
   const row = await insertRecommendation(siteId, {
-    page, recommendationType: 'blog-outline', issue: `AI visibility: no AI engine names this company for "${prompt.prompt_text}"`,
+    page, recommendationType: generatorId, issue: `AI visibility: no AI engine names this company for "${prompt.prompt_text}"`,
     reason: params.context, params, findingId, detectingAgent: 'ai-visibility', priority: 'medium',
-    riskTier: gate.blockedReason ? 'manual' : riskTierForGenerator('blog-outline'), blockedReason: gate.blockedReason,
+    riskTier: gate.blockedReason ? 'manual' : riskTierForGenerator(generatorId), blockedReason: gate.blockedReason,
     expectedImpact: { label: impactFromPriority('medium'), basis: 'estimate', value: null },
   });
   return { ok: true, recommendationId: row.id };

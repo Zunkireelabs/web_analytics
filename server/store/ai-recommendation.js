@@ -229,9 +229,17 @@ export async function listPromptIdsWithRecommendation(siteId) {
 export async function countOpenPromptRecommendations(siteId) {
   const { rows } = await query(
     `SELECT count(*)::int AS n FROM recommendations r
-      WHERE r.site_id = $1 AND r.recommendation_type = 'blog-outline' AND r.status = 'open'
+      WHERE r.site_id = $1 AND r.recommendation_type IN ('blog-outline', 'landing-page') AND r.status = 'open'
         AND EXISTS (SELECT 1 FROM unnest(r.finding_ids) f WHERE f LIKE 'ai-visibility:prompt:%')`, [siteId]);
   return rows[0]?.n || 0;
+}
+
+/** Every topic this project has a landing page for, open, drafted or published. */
+export async function listLandingTopics(siteId) {
+  const { rows } = await query(
+    `SELECT params->>'topic' AS t FROM recommendations WHERE site_id = $1 AND recommendation_type = 'landing-page' AND status = 'open'
+      UNION SELECT input->>'topic' FROM drafts WHERE site_id = $1 AND action_type = 'landing-page' AND status NOT IN ('abandoned', 'rejected') AND rolled_back_at IS NULL`, [siteId]);
+  return rows.map((r) => r.t).filter(Boolean);
 }
 
 export async function setPromptDraft(siteId, promptId, draftId) {
