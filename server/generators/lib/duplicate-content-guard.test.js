@@ -69,3 +69,11 @@ test('real duplicate prose is still flagged when a topic is present', () => {
   const content = { topic: 'What your price is saying before your sales team speaks', sections: [{ heading: 'One', body: para }, { heading: 'Two', body: para }] };
   assert.equal(findDuplicateParagraphs(content).length, 1);
 });
+
+test('a landing page built from fields is not a repeat of itself, but a section repeated in it still is', () => {
+  const body = 'We pack, move and unpack the whole home in one day for you.';
+  const title = 'Assisted moving services for older people across the UK today';
+  const content = { headline: title, metaTitle: title, sections: [{ heading: 'A', body }], fields: { title, intro: { answer: body } } };
+  assert.deepEqual(findDuplicateParagraphs(content), []);
+  assert.equal(findDuplicateParagraphs({ ...content, sections: [{ heading: 'A', body }, { heading: 'B', body }] }).length, 1);
+});

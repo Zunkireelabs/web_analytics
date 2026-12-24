@@ -12,9 +12,10 @@
 // cap = min(platform hard ceiling, the site's effective daily limit). The limit is read here, not passed in, so a producer
 // that knows nothing about Surge Mode is still held to the same number as the lane sizing (laneBudgets).
 //
-// A slot is spent when WORK is started, not when it succeeds (drafts count whatever their outcome, see drafts.js), so it
-// is given back only when the work provably never existed: the insert failed, or the file-edit push failed and the item
-// returns to the queue. A crash between taking and using a slot loses that slot for the day; that is the safe direction.
+// A slot is taken when WORK is started and given back when that work comes to nothing: the insert failed, the file-edit push failed, or the draft was
+// thrown away or kept for a person (drafts.js). The 60 are for fixes that get through: on 2026-12-24, 90 of 120 slots went to refused drafts and their
+// rewrites. What stops a refused item from spinning is the once-a-day rule in auto-remediation.js, not this counter.
+// A crash between taking and using a slot loses that slot for the day; that is the safe direction.
 import { query } from '../db.js';
 import { HARD_CEILING, AUTONOMOUS_DRAFT_SOURCES } from '../lib/autonomous-quota.js';
 import { surgeStatus, effectiveSiteLimit } from '../lib/surge-mode.js';
@@ -51,7 +52,7 @@ const SEED = `
   INSERT INTO autonomous_daily_slots (site_id, day, used)
   SELECT $1, (now() AT TIME ZONE $2)::date,
          (SELECT COUNT(*) FROM drafts
-           WHERE site_id = $1 AND source = ANY($3)
+           WHERE site_id = $1 AND source = ANY($3) AND status <> 'abandoned' AND input->>'heldForReview' IS NULL
              AND (created_at AT TIME ZONE $2)::date = (now() AT TIME ZONE $2)::date)
        + (SELECT COUNT(*) FROM shipping_queue
            WHERE site_id = $1 AND kind = 'file-edits' AND state = 'shipped' AND shipped_at IS NOT NULL
@@ -73,13 +74,14 @@ export async function takeSlot(siteId, { now = new Date() } = {}) {
   throw new AutonomousCeilingError(siteId, cur[0]?.used ?? c.cap, c.cap);
 }
 
-/** Give a slot back: only for work that provably never existed. Never goes below zero. */
-export async function giveBackSlot(siteId, { now = new Date() } = {}) {
+/** Give a slot back: only for work that came to nothing. Never goes below zero. `takenAt`: when the work took it; a slot of an earlier day is not returned to today. */
+export async function giveBackSlot(siteId, { now = new Date(), takenAt = null } = {}) {
   const c = await loadCap(siteId, { now });
   if (!c) return;
   await query(
     `UPDATE autonomous_daily_slots SET used = GREATEST(0, used - 1), updated_at = now()
-      WHERE site_id = $1 AND day = (now() AT TIME ZONE $2)::date`, [siteId, c.tz]).catch(() => {});
+      WHERE site_id = $1 AND day = (now() AT TIME ZONE $2)::date
+        AND ($3::timestamptz IS NULL OR ($3::timestamptz AT TIME ZONE $2)::date = day)`, [siteId, c.tz, takenAt]).catch(() => {});
 }
 
 /** Read-only view for status and logs. */

@@ -103,7 +103,8 @@ export async function validatePageDesignIntegrity(site, draft, files, {
       allowScripts: SCRIPT_PERMITTED_ACTION_TYPES.has(draft?.action_type),
       blockEdit: BLOCK_ACTION_TYPES.has(draft?.action_type),
     });
-    if (!verdict.ok && ['faq', 'qa-content'].includes(draft?.action_type)) {
+    // expand-content too: its block is copied from the page's own live section (extractPageSectionTemplate), whose classes a layout may draw (Chayce, 2026-12-24).
+    if (!verdict.ok && ['faq', 'qa-content', 'expand-content'].includes(draft?.action_type)) {
       const vocabulary = await markdownVocabulary(site, draft, file.path, { fetchFile, listTree, fetchPage, ref: baseRef });
       verdict = checkEditDesignIntegrity({ before: withoutOwnStyles(existing.content), after, profile, componentTemplates: templates, extraVocabulary: [...ownClasses, ...vocabulary, ...(captured ? capturedClasses(captured.sections) : [])], blockEdit: true });
     }

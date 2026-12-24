@@ -69,17 +69,16 @@ export function injectMarkerContent([marker, html]) {
   }
   if (!startNode || !endNode) return false;
 
-  let cur = startNode.nextSibling;
-  while (cur && cur !== endNode) {
-    const next = cur.nextSibling;
-    cur.remove();
-    cur = next;
-  }
+  // A Range, not a sibling walk: START and END can sit in different parents when an earlier block left a wrapper open.
+  const range = document.createRange();
+  range.setStartAfter(startNode);
+  range.setEndBefore(endNode);
+  range.deleteContents();
   const wrapper = document.createElement('div');
   wrapper.innerHTML = html;
   const frag = document.createDocumentFragment();
   while (wrapper.firstChild) frag.appendChild(wrapper.firstChild);
-  startNode.parentNode.insertBefore(frag, endNode);
+  startNode.after(frag);
   return true;
 }
 /* eslint-enable no-undef */
@@ -203,7 +202,7 @@ export async function checkResponsivePreview({
 
     return { ok: true, broken: regressions.length > 0, regressions };
   } catch (err) {
-    return { ok: false, reason: 'unreachable', error: err.message };
+    return { ok: false, reason: 'check-crashed', error: err.message };
   } finally {
     await browser.close().catch(() => {});
   }

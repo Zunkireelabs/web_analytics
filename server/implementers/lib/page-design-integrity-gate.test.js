@@ -13,11 +13,14 @@ const run = (after, { draft = { id: 1, action_type: 'faq', input: { page: '/blog
 };
 
 describe('validatePageDesignIntegrity', () => {
-  test('a FAQ may use a class its own live page shows, whatever the file type; other edits may not', async () => {
+  test('a FAQ or an expanded section may use a class its own live page shows, whatever the file type; other edits may not', async () => {
     const block = BASE.replace('</main>', '<div class="cta__copy">Q</div></main>');
     const go = (action_type) => validatePageDesignIntegrity(site, { action_type, input: { page: '/blog/b' } }, [{ path: 'src/b.astro', content: block }], { fetchFile: async () => ({ content: BASE }), fetchPage: async () => '<div class="cta__copy"></div>', savedMarkup: async () => [], mode: 'enforce' });
     assert.equal((await go('qa-content')).ok, true);
-    assert.equal((await go('expand-content')).ok, false);
+    assert.equal((await go('expand-content')).ok, true);
+    assert.equal((await go('meta-title')).ok, false);
+    const invented = await validatePageDesignIntegrity(site, { action_type: 'expand-content', input: { page: '/blog/b' } }, [{ path: 'src/b.astro', content: BASE.replace('</main>', '<div class="made-up">Q</div></main>') }], { fetchFile: async () => ({ content: BASE }), fetchPage: async () => '<div class="cta__copy"></div>', savedMarkup: async () => [], mode: 'enforce' });
+    assert.equal(invented.ok, false, 'a class the live page does not have is still refused');
   });
   test('a component saved from this site passes with its own classes and <style>; anything changed is still refused', async () => {
     const style = '<style>[data-seoai-c="faq-1"]{color:red}</style>';

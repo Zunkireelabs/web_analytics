@@ -656,10 +656,11 @@ export function findBareAddedBlock(before = '', after = '') {
   pre = Math.max(a.lastIndexOf('>', pre - 1), a.lastIndexOf('\n', pre - 1)) + 1;
   let suf = 0;
   while (suf < max - pre && b[b.length - 1 - suf] === a[a.length - 1 - suf]) suf++;
-  const added = a.slice(pre, a.length - suf);
+  // A React page receives the block as a string inside our own wrapper (marker-merge.js): the block is what is judged, not the wrapper.
+  const added = a.slice(pre, a.length - suf).replace(/<div suppressHydrationWarning dangerouslySetInnerHTML=\{\{ __html: "/g, '');
   const m = BLOCK_CONTAINER.exec(added);
   if (!m) return null;
-  return /\sclass(?:Name)?\s*=\s*("[^"]*\S[^"]*"|'[^']*\S[^']*'|\{[^}]*\S[^}]*\})/.test(m[2]) ? null : m[1].toLowerCase();
+  return /\sclass(?:Name)?\s*=\s*("[^"]*\S[^"]*"|\\"[^"\\]*[^"\\\s][^"\\]*\\"|'[^']*\S[^']*'|\{[^}]*\S[^}]*\})/.test(m[2]) ? null : m[1].toLowerCase();
 }
 
 export function checkEditDesignIntegrity({ before = '', after = '', context = null, profile = null, componentTemplates = null, extraVocabulary = null, allowScripts = false, blockEdit = false }) {

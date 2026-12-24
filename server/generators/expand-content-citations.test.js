@@ -137,7 +137,7 @@ describe('expand-content generator — external-citations, real path through Tav
     } finally { globalThis.fetch = original; }
   });
 
-  test('missing TAVILY_API_KEY: refuses honestly, never calls Google CSE/SerpApi, never fabricates a citation', async () => {
+  test('missing TAVILY_API_KEY and the worker finds nothing: refuses honestly, never calls Google CSE/SerpApi, never fabricates a citation', async () => {
     const original = globalThis.fetch;
     const originalKey = process.env.TAVILY_API_KEY;
     delete process.env.TAVILY_API_KEY;
@@ -154,7 +154,7 @@ describe('expand-content generator — external-citations, real path through Tav
         () => generate({ siteId: 1, params: { page: PAGE_URL, focus: 'external-citations' } }),
         (err) => {
           assert.equal(err.refusal, true);
-          assert.equal(err.reason, 'citation-grounding-not-configured');
+          assert.equal(err.reason, 'citation-grounding-no-sources');
           assert.equal(err.userFacing, true);
           return true;
         },

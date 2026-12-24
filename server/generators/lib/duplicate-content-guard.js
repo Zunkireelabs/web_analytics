@@ -44,8 +44,11 @@ const MIN_PARAGRAPH_WORDS = 8;
 // line (MOBILISE, 2026-12-01: "What your price is saying before your sales team speaks") is exactly what was asked for, but the guard saw the
 // same sentence in `topic` and `title`, flagged `title` as a duplicate of `topic` on every attempt, and refused two of five client blogs after
 // three regenerations. It is not prose the reader sees, so it is not compared.
+//
+// landing-page.js's `fields` is the source its `sections`, `headline` and `metaDescription` are built FROM (fieldSections), and its `metaTitle` is its
+// `headline`: every landing page on a field template was refused on every attempt (Chayce, up to 50 times each, 2026-12-24). `sections` is still compared.
 const NON_PROSE_KEYS = new Set([
-  'schemaJsonLd', 'jsonLd', 'titles', 'twitterTitle', 'twitterDescription', 'topic',
+  'schemaJsonLd', 'jsonLd', 'titles', 'twitterTitle', 'twitterDescription', 'topic', 'fields', 'metaTitle',
 ]);
 
 function collectParagraphs(value, path, out) {

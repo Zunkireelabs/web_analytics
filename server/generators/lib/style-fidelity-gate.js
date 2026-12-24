@@ -69,10 +69,21 @@ export function measureBlockStyle([marker, html]) {
     c = walker.nextNode();
   }
   let container = null;
+  // Segments the live block already has, carried over unchanged beside the new one, are the page's own design: only what is new is judged.
+  const same = (n) => n.outerHTML.replace(/\s+/g, ' ').trim();
+  const carried = new Set();
   if (startNode && endNode) {
-    let cur = startNode.nextSibling;
-    while (cur && cur !== endNode) { const next = cur.nextSibling; cur.remove(); cur = next; }
-    for (const n of nodes) startNode.parentNode.insertBefore(n, endNode);
+    for (let n = startNode.nextSibling; n && n !== endNode; n = n.nextSibling) {
+      if (n.nodeType !== 1) continue;
+      // Without what a page's animation script writes (zunkireelabs.com Orca: motion styles, never a font, a colour or a size), and at any depth: it also wraps the segments.
+      const still = n.cloneNode(true);
+      for (const e of [still, ...still.querySelectorAll('[style]')]) if ([...(e.style || [])].every((prop) => /^(opacity|transform|z-index|visibility|will-change|transition.*)$/.test(prop))) e.removeAttribute('style');
+      for (const e of [n, still, ...still.querySelectorAll('*')]) carried.add(same(e));
+    }
+    // A Range, not a sibling walk: a block that left a wrapper open puts START and END in different parents (every zunkireelabs.com post, 2026-12-24).
+    const range = document.createRange();
+    range.setStartAfter(startNode); range.setEndBefore(endNode); range.deleteContents();
+    startNode.after(...nodes);
     container = startNode.parentElement;
     out.injected = 'marker';
   } else {
@@ -91,8 +102,9 @@ export function measureBlockStyle([marker, html]) {
     out.injected = 'fallback';
   }
 
+  const added = nodes.filter((n) => n.nodeType === 1 && !carried.has(same(n)));
   const els = [];
-  for (const n of nodes) { if (n.nodeType === 1) { n.setAttribute('data-sf-block', '1'); els.push(n); els.push(...n.querySelectorAll('*')); } }
+  for (const n of added) { n.setAttribute('data-sf-block', '1'); els.push(n); els.push(...n.querySelectorAll('*')); }
   const inBlock = (el) => el.closest('[data-sf-block]') !== null;
   const family = (el) => getComputedStyle(el).fontFamily.split(',')[0].replace(/["']/g, '').trim().toLowerCase();
   const mode = (arr) => { const m = new Map(); for (const v of arr) m.set(v, (m.get(v) || 0) + 1); return [...m.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || null; };
@@ -147,7 +159,9 @@ export function measureBlockStyle([marker, html]) {
   }
   out.pageFamilies = [...famSet];
   const alignOf = (e) => { const a = getComputedStyle(e).textAlign; return a === 'start' ? 'left' : a === 'end' ? 'right' : a; };
-  out.refAlign = mode(refParas.filter((p) => p.getBoundingClientRect().height > 0).map(alignOf));
+  // The text the block sits in, folded-away paragraphs included: an article that folds its sections shows only one-line summaries, and those are not how its text is set.
+  const around = [...container.querySelectorAll('p')].filter((p) => !inBlock(p) && (p.textContent || '').trim().length > 40);
+  out.refAlign = mode((around.length >= 3 ? around : refParas).map(alignOf));
   // paragraph-like text only: a link or button label is centred by design and says nothing about how the block's prose is set
   out.blockAlign = mode(bodyEls.filter((e) => ['P', 'DD', 'BLOCKQUOTE', 'LI'].includes(e.tagName) && (e.textContent || '').trim().length > 40 && [...e.childNodes].some((x) => x.nodeType === 3 && x.textContent.trim().length > 40)).map(alignOf));
   out.blockSizes = [...new Set(textEls.map((e) => Math.round(parseFloat(getComputedStyle(e).fontSize))))];
@@ -172,11 +186,11 @@ export function measureBlockStyle([marker, html]) {
   out.rhythm = gaps.length >= 3 ? Math.round(gaps[Math.floor(gaps.length / 2)]) : null;
 
   // a page BAND (a <section>, or anything spanning the viewport) is spaced by its own padding and is as wide as the page by design: it is not "in" the text column
-  const firstRendered = nodes.find((n) => n.nodeType === 1 && n.getBoundingClientRect().width > 0 && n.getBoundingClientRect().height > 0);
+  const firstRendered = added.find((n) => n.getBoundingClientRect().width > 0 && n.getBoundingClientRect().height > 0);
   out.fullBleed = Boolean(firstRendered) && (firstRendered.tagName === 'SECTION' || (firstRendered.getBoundingClientRect().width >= window.innerWidth * 0.9 && firstRendered.getBoundingClientRect().width <= window.innerWidth + 2));
 
   // the block against what is above it, and against the column it sits in
-  const first = nodes.find((n) => n.nodeType === 1);
+  const first = added[0];
   if (first) {
     const r = first.getBoundingClientRect();
     let prev = first.previousElementSibling;
@@ -195,7 +209,7 @@ export function measureBlockStyle([marker, html]) {
       // where the block's CONTENT sits (its text and images), not its layout boxes: a wrapper with margins or padding that reuses the page's own column classes
       // is wider than the text inside it and still lines up with the page's text exactly
       let rects = els.filter((e) => (hasOwnText(e) || ['IMG', 'SVG', 'VIDEO', 'TABLE'].includes(e.tagName))).map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
-      if (!rects.length) rects = nodes.filter((n) => n.nodeType === 1).map((n) => n.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
+      if (!rects.length) rects = added.map((n) => n.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
       if (rects.length) {
         const blockLeft = Math.min(...rects.map((r) => r.left));
         const blockRight = Math.max(...rects.map((r) => r.right));
@@ -391,7 +405,8 @@ export async function checkStyleFidelity({ pageUrl, marker, newContentHtml, refe
     const measured = { pageSizes: facts.pageSizes || [], blockSizes: facts.blockSizes || [], refAlign: facts.refAlign || null, blockAlign: facts.blockAlign || null, pageColours: facts.pageColours || [], blockColours: facts.blockColours || [], blockTextEls: facts.blockTextEls || [] };
     return { ok: true, passed: verdict.status === 'passed', issues: verdict.issues, warnings: verdict.warnings, injected: facts.injected, measured };
   } catch (err) {
-    return { ok: false, reason: 'unreachable', error: err.message };
+    // The page did open: this is a fault of the check on this one page, never "the site is down" (that reason stops the whole client's run).
+    return { ok: false, reason: 'check-crashed', error: err.message };
   } finally {
     await browser.close().catch(() => {});
   }

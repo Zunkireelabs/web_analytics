@@ -11,6 +11,7 @@ import { classifyGapCoverage, isCoverageFresh } from './keyword-coverage-service
 import { foldText, baseLang, LOCATION_CODE_TO_MARKET } from './keyword-coverage.js';
 import { buildGrowthOpportunities } from './growth-opportunities.js';
 import { SKILL } from './analyst-forecast-skill.js';
+import { loadTrackRecord, trackRecordVerdict } from './analyst-track-record.js';
 import { findOpenRecommendation, insertRecommendation, refreshRecommendationBlockState, corroborateRecommendation } from '../../store/recommendations.js';
 import { recommendationPageKey } from './recommendation-coordinator.js';
 import { isWorsening, anomalyIsWorsening } from '../../lib/metric-direction.js';
@@ -935,9 +936,10 @@ export async function queuePromptBlogRecommendation(siteId, site, prompt) {
 // seoDraftEligibility.
 const OPPORTUNITY_GENERATORS = {
   'quick-win': (opp) => ({ generatorId: 'meta-title', params: { page: opp.page, query: opp.query } }),
-  'page1-opportunity': (opp) => ({ generatorId: 'expand-content', params: { page: opp.page } }),
+  'page1-opportunity': (opp) => ({ generatorId: 'expand-content', params: { page: opp.page, ...(opp.query ? { query: opp.query } : {}) } }),
   declining: (opp) => ({ generatorId: 'refresh-content', params: { page: opp.page, query: opp.query, trend: opp.trend || null } }),
-  'content-expansion': (opp) => ({ generatorId: 'expand-content', params: { page: opp.page } }),
+  // The phrases people really typed go with the work; without them the writer only sees the page and cannot aim at any search.
+  'content-expansion': (opp) => ({ generatorId: 'expand-content', params: { page: opp.page, ...(opp.cluster?.length ? { query: opp.cluster[0], relatedQueries: opp.cluster.slice(1, 6) } : {}) } }),
 };
 
 // Returns null for anything not eligible — same "never throw" convention as
@@ -1089,7 +1091,12 @@ export async function syncAnalystInsightsToActionCenter(siteId, insights, { site
 // type already has its own human-reviewed approval path
 // (createActionCenterRecommendationForGap via the gaps PUT route), and
 // running it here too would silently short-circuit that review step.
-export async function syncGrowthOpportunitiesToActionCenter(siteId, { site } = {}) {
+// A page we changed is left alone until its result can be read (28 days measured, starting 3 days after the change: fix-impact.js). Changing it again sooner restarts Google's
+// evaluation and makes both changes unmeasurable.
+export const GROWTH_SETTLE_DAYS = 31;
+const recentlyChanged = async (siteId) => (await import('../../store/drafts.js')).pagesChangedRecently(siteId, GROWTH_SETTLE_DAYS);
+
+export async function syncGrowthOpportunitiesToActionCenter(siteId, { site, changedRecently = recentlyChanged, trackRecord = loadTrackRecord } = {}) {
   const resolvedSite = site || await getSiteById(siteId);
   if (!resolvedSite) return { created: 0, skipped: 0, ineligible: 0, dropped: 0, blocked: 0 };
 
@@ -1100,7 +1107,11 @@ export async function syncGrowthOpportunitiesToActionCenter(siteId, { site } = {
   let ineligible = 0;
   let dropped = 0;
   let blocked = 0;
+  let settling = 0;
   let corroborated = 0;
+  const changed = await changedRecently(siteId);
+  // What this client's own measured results say about each kind of fix: one proven to gain clicks here is done first, one proven not to is done last.
+  const records = await trackRecord(siteId);
 
   const gates = createRecommendationGates(siteId, resolvedSite);
   const reportedKeys = new Set(); // what the detector reports today; anything else it raised before has resolved
@@ -1108,6 +1119,8 @@ export async function syncGrowthOpportunitiesToActionCenter(siteId, { site } = {
   for (const opp of opportunities || []) {
     const action = opportunityDraftEligibility(resolvedSite, opp);
     if (!action) { ineligible++; continue; }
+    // Not reported either, so an open row for this page that nobody has started on is closed below.
+    if (changed.has(`${action.generatorId}::${String(action.params.page).replace(/\/+$/, '')}`)) { settling++; continue; }
 
     const page = recommendationPageKey({ generatorId: action.generatorId, params: action.params });
     reportedKeys.add(`${action.generatorId}::${page}`);
@@ -1119,15 +1132,17 @@ export async function syncGrowthOpportunitiesToActionCenter(siteId, { site } = {
     if (gate.drop) { dropped++; continue; }
     if (gate.blockedReason) blocked++;
 
+    const learned = trackRecordVerdict(records.get(action.generatorId));
+    const priority = { proven: 'high', poor: 'low' }[learned.verdict] || opp.severity || 'medium';
     await insertRecommendation(siteId, {
       page,
       recommendationType: action.generatorId,
       issue: opp.query ? `Growth opportunity (${opp.type}): "${opp.query}"` : `Growth opportunity (${opp.type}) on ${opp.page}`,
-      reason: opp.reason,
+      reason: learned.points ? `${opp.reason} Learned here: ${learned.label.replace(/ \([+-]\d+\)$/, '')}.` : opp.reason,
       params: action.params,
       findingId: action.findingId,
       detectingAgent: 'growth-opportunities',
-      priority: opp.severity || 'medium',
+      priority,
       riskTier: gate.blockedReason ? 'manual' : riskTierForGenerator(action.generatorId),
       blockedReason: gate.blockedReason,
       // opp.opportunityScore (opportunity-scoring.js) is a real computed
@@ -1145,7 +1160,34 @@ export async function syncGrowthOpportunitiesToActionCenter(siteId, { site } = {
     try { resolved = (await (await import('./nightly-recheck.js')).closeUnreportedOpportunities(siteId, reportedKeys)).closed || 0; }
     catch (err) { console.error(`[growth-opportunities] site ${siteId}: could not close resolved opportunities:`, err.message); }
   }
-  return { created, skipped, ineligible, dropped, blocked, resolved };
+  return { created, skipped, ineligible, dropped, blocked, settling, resolved };
+}
+
+/**
+ * Judges the keywords that could go on the site but were never judged. A keyword ships only once it is known to fit the business (keyword-schedule.js isShippableKeyword), and that
+ * answer needs the AI worker; the Monday refresh below runs at 00:00 UTC, when the worker is off, so most keywords never got one. Runs in the worker's day (cron.js) until `deadlineAt`.
+ * Keywords an existing page already covers are left out: they cannot ship. What is not reached is judged on the next day.
+ */
+export async function judgeOpenKeywords(siteId, { deadlineAt = Infinity, now = Date.now, deps = {} } = {}) {
+  const { list = getKeywordGaps, relevance = classifyGapRelevance, coverage = classifyGapCoverage, save = setGapClassification } = deps;
+  const open = (await list(siteId, 'pending_review')).filter((g) => !g.product_relevance && (!g.coverage_status || ['opportunity', 'market_gap'].includes(g.coverage_status)));
+  const out = { waiting: open.length, judged: 0, fits: 0, failed: 0 };
+  for (const gap of open) {
+    if (now() >= deadlineAt) break;
+    try {
+      const status = gap.coverage_status || (await coverage(siteId, gap))?.status;
+      if (!['opportunity', 'market_gap'].includes(status)) { out.judged++; continue; }
+      const r = await relevance(siteId, gap);
+      if (!r) { out.failed++; if (out.failed >= 3 && !out.fits) break; continue; } // nothing is answering: leave the rest for tomorrow
+      await save(siteId, gap.id, { searchIntent: r.searchIntent, productRelevance: r.productRelevance });
+      out.judged++;
+      if (r.productRelevance !== 'unrelated') out.fits++;
+    } catch (err) {
+      out.failed++;
+      console.warn(`[analyst-seo-mapping] keyword ${gap.id} could not be judged: ${err.message}`);
+    }
+  }
+  return out;
 }
 
 // Content-gap autonomous shipping, weekly half: for every still-pending gap,

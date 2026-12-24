@@ -68,7 +68,9 @@ export function resolveCapability(site, file) {
   if (!caps) return { caps: null, capability: null };
   const override = file.actionType ? caps.overrides?.[file.actionType] : null;
   if (override) return { caps, capability: override };
-  return { caps, capability: caps.extensions?.[extensionOf(file.path)] || null };
+  const ext = extensionOf(file.path);
+  // `index.zh.njk` is a .njk file: a language code in the name is not an extension of its own.
+  return { caps, capability: caps.extensions?.[ext] || caps.extensions?.[ext.slice(ext.lastIndexOf('.'))] || null };
 }
 
 // Phase 1 check: does recorded site config prove this specific target gets

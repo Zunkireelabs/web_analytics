@@ -87,7 +87,7 @@ export function matchLinksPresent(content, expected) {
   const have = extractLinks(content);
   // Links listed in a post's `related:` front matter are drawn by the blog's layout: the target alone is the proof.
   // A card in our own block is titled with the target page's title, not the suggested anchor: there the target alone is the proof.
-  const cards = extractLinks((String(content ?? '').match(/<!-- SEOAI:INTERNALLINKS:START -->[\s\S]*?<!-- SEOAI:INTERNALLINKS:END -->/g) || []).join('\n'));
+  const cards = extractLinks((String(content ?? '').match(/(?:<!--|\{\/\*) SEOAI:INTERNALLINKS:START (?:-->|\*\/\})[\s\S]*?(?:<!--|\{\/\*) SEOAI:INTERNALLINKS:END (?:-->|\*\/\})/g) || []).join('\n'));
   const to = (h, w) => normHref(h.href, expected.origin) === normHref(w.href, expected.origin);
   const json = jsonPostLinks(content);
   const listed = [...(relatedEntries(content) || []), ...json.hrefs].map((href) => ({ href }));

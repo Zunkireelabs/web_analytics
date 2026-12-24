@@ -49,7 +49,7 @@ import { getGoogleConnection } from './store/project-google.js';
 
 import { interceptWithLearnedRepairs } from './agents/lib/learned-repair.js';
 
-import { syncAnalystInsightsToActionCenter, syncGrowthOpportunitiesToActionCenter, refreshPendingKeywordGapObservations, qualifyAndShipContentGaps } from './agents/lib/analyst-seo-mapping.js';
+import { syncAnalystInsightsToActionCenter, syncGrowthOpportunitiesToActionCenter, judgeOpenKeywords, refreshPendingKeywordGapObservations, qualifyAndShipContentGaps } from './agents/lib/analyst-seo-mapping.js';
 import { runKeywordDemandIfDue } from './agents/lib/keyword-demand.js';
 import { splitByFreshness, maxInsightAgeDays } from './lib/analyst-insight-freshness.js';
 import { runAnalystFusion } from './agents/lib/analyst-fusion.js';
@@ -1400,6 +1400,15 @@ export async function runGrowthOpportunitiesSyncForAllSites() {
       } catch (err) {
         console.error(`[job] zero-impression pages failed for site ${site.id} "${site.name}":`, err.message);
       }
+      // Last, so it fills only the room everything above leaves.
+      try {
+        const { syncGrowthLinks } = await import('./agents/lib/link-growth.js');
+        const g = await syncGrowthLinks(site.id, { site });
+        if (g.created) console.log(`[job] growth links: site ${site.id} "${site.name}" had ${g.ready} fix(es) ready, queued ${g.created} link(s) to declining and nearly-first-page pages.`);
+        result.created += g.created;
+      } catch (err) {
+        console.error(`[job] growth links failed for site ${site.id} "${site.name}":`, err.message);
+      }
       totals.sites++;
       totals.created += result.created;
       totals.skipped += result.skipped;
@@ -1434,6 +1443,19 @@ export async function runKeywordScheduleForAllSites({ listAllSites = listConnect
     }
   }
   return totals;
+}
+
+/** Judges waiting keywords in the worker's day, every project getting an equal share of the time. A topics-only project (client-topics.js) never ships these, so it is skipped. */
+export async function judgeOpenKeywordsForAllSites({ budgetMs }) {
+  const { topicsOnlyFor } = await import('./agents/lib/client-topics.js');
+  const sites = (await listConnectedSites()).filter((s) => !topicsOnlyFor(s));
+  const endsAt = Date.now() + budgetMs;
+  for (const [i, site] of sites.entries()) {
+    try {
+      const r = await judgeOpenKeywords(site.id, { deadlineAt: Date.now() + (endsAt - Date.now()) / (sites.length - i) });
+      if (r.waiting) console.log(`[judge-keywords] site ${site.id} "${site.name}": ${r.judged} of ${r.waiting} waiting keyword(s) judged, ${r.fits} fit the business${r.failed ? `, ${r.failed} not answered` : ''}`);
+    } catch (err) { console.error(`[judge-keywords] site ${site.id} "${site.name}" failed:`, err.message); }
+  }
 }
 
 // Content-gap autonomous shipping, weekly discovery half — runs alongside

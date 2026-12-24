@@ -110,8 +110,13 @@ describe('links inside a JSX string (dangerouslySetInnerHTML), the way Next.js p
     assert.equal(r.present, true);
     assert.equal(r.evidence.found, 2);
   });
-  test('still needs the right target AND anchor: a wrong anchor is not a hit', () => {
-    const r = matchLinksPresent(tsx, { origin: 'https://zennly.io', links: [{ href: 'https://zennly.io/nepal/', anchor: 'Pokhara' }] });
+  test('a card in our own block is titled with the target page, so there the target alone is the proof, as in an HTML file', () => {
+    const card = tsx.replace('>Nepal</a>', '>Book a Free 20-Minute Demo</a>');
+    assert.equal(matchLinksPresent(card, { origin: 'https://zennly.io', links: [{ href: 'https://zennly.io/nepal/', anchor: 'book a time' }] }).present, true);
+    assert.equal(matchLinksPresent(card, { origin: 'https://zennly.io', links: [{ href: 'https://zennly.io/pricing/', anchor: 'book a time' }] }).present, false);
+  });
+  test('outside our block it still needs the right target AND anchor: a wrong anchor is not a hit', () => {
+    const r = matchLinksPresent(tsx.replace(/SEOAI:INTERNALLINKS/g, 'OTHER'), { origin: 'https://zennly.io', links: [{ href: 'https://zennly.io/nepal/', anchor: 'Pokhara' }] });
     assert.equal(r.present, false);
   });
   test('a plain HTML file is read exactly as before', () => {

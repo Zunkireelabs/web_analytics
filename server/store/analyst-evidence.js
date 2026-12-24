@@ -160,16 +160,14 @@ export async function analystPredictionAccuracyByGenerator(siteId) {
   return rows;
 }
 
-// Per generator (the kind of fix), for ONE site: how many measured fixes, and how many really improved clicks. Rows whose measurement
-// had no readable direction (outcome.improved is null) are left out: an unknown is not a miss. Feeds analyst-track-record.js.
+// Per generator (the kind of fix), for ONE site: how many measured fixes gave a clear answer, and how many of those improved. Read from EVERY measured fix (fix_impact), not only the
+// analyst's own. A clear answer is a change in clicks, or in click rate, beyond noise and beyond the rest of the site (fix-impact.js); anything else is left out: an unknown is not a miss.
 export async function getGeneratorTrackRecord(siteId) {
   const { rows } = await query(
-    `SELECT r.recommendation_type AS generator_id,
-            count(*)::int AS measured,
-            count(*) FILTER (WHERE (ae.outcome->>'improved')::boolean)::int AS improved
-       FROM analyst_evidence ae
-       JOIN recommendations r ON r.id = ae.recommendation_id AND r.site_id = ae.site_id
-      WHERE ae.site_id = $1 AND ae.outcome IS NOT NULL AND (ae.outcome->>'improved') IS NOT NULL
+    `SELECT generator_id, count(*)::int AS measured, count(*) FILTER (WHERE verdict IN ('impact-positive', 'ctr-up'))::int AS improved
+       FROM (SELECT generator_id, CASE WHEN delta->>'verdict' IN ('impact-positive', 'impact-negative') THEN delta->>'verdict' ELSE delta->'ctrVerdict'->>'verdict' END AS verdict
+               FROM fix_impact WHERE site_id = $1 AND status = 'measured') m
+      WHERE verdict IN ('impact-positive', 'impact-negative', 'ctr-up', 'ctr-down')
       GROUP BY 1`,
     [siteId]
   );

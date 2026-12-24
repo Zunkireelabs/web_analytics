@@ -37,6 +37,7 @@ const BARE_TAG_RE = /<(h[1-6]|p|ul|ol|li|table|th|td)\b(?:(?!class=)[^>])*>/gi;
 
 // Evidence for the fallback check below: does this render contain ANY real
 // classed element at all? Cheap existence test, not a parse.
+const LI_OF_CLASSED_ELEMENT_RE = /^<li\b[^>]*>\s*<([a-z][a-z0-9]*)\b[^>]*\bclass="[^"]*\S[^"]*"[^>]*>(?:(?!<\/li>)[\s\S])*<\/\1>\s*<\/li>/i;
 const CLASSED_TAG_RE = /<[a-z][a-z0-9]*\b[^>]*\bclass="[^"]+"/i;
 
 export function findBareMarkupIssues(actionType, content, componentTemplates, designProfile, siteId = null) {
@@ -66,6 +67,8 @@ export function findBareMarkupIssues(actionType, content, componentTemplates, de
     const seenTags = new Set();
     for (const match of html.matchAll(BARE_TAG_RE)) {
       const tag = match[1].toLowerCase();
+      // <li><a class="link-arrow">: the text is the classed link, and this is how the site's own captured list is built (SuperRank, refused 5 times a day).
+      if (tag === 'li' && LI_OF_CLASSED_ELEMENT_RE.test(html.slice(match.index))) continue;
       if (seenTags.has(tag)) continue; // one finding per tag type per field is enough signal to act on
       seenTags.add(tag);
       if (hasTypographyEvidence) {

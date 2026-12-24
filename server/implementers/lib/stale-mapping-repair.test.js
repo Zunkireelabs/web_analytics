@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
-const { repairStaleFileMapping, staleMappingBlockedReason } = await import(new URL('./stale-mapping-repair.js', import.meta.url).href);
+const { repairStaleFileMapping, staleMappingBlockedReason, mapStaticRoute } = await import(new URL('./stale-mapping-repair.js', import.meta.url).href);
 
 // The zunkireelabs-web case: src/pages/index.njk was deleted on 2 Oct 2026, the homepage is now src/pages/homepage-v2.njk.
 const mkSite = (over = {}) => ({
@@ -215,5 +215,27 @@ describe('stale mapping: page-identity candidates must follow the site\'s mappin
     const h = harness({ site, liveHtml: '<h1>Workflows for MCP</h1>', files: { 'src/product-pages/mcp-workflows.html': { content: '<main><h1>Workflows for MCP</h1></main>' } } });
     const r = await repairStaleFileMapping(site, 'https://zunkireelabs.com/mcp', 'src/pages/mcp.astro', h.deps);
     assert.notEqual(r.outcome, 'repaired'); assert.equal(h.calls.writes.length, 0);
+  });
+});
+
+describe('mapStaticRoute: a page with its own file is served before the [slug] route', () => {
+  const post = { id: 'portable-text-post-body' }; const meta = { id: 'nextjs-metadata-export' };
+  const site = mkSite({ website_domain: 'a.test', url_file_map: { patterns: [{ match: '^/([^/]+)/?$', file: 'src/app/[slug]/page.tsx', adapters: { 'expand-content': post, 'meta-title': { id: 'ts-keyed-record-fields' } } }] } });
+  const files = { 'src/app/p/page.tsx': { content: 'export const metadata = { title: "T" };\nconst d = { faqItems: [{ question: "Q?", answer: "A." }] };\nexport default function P() { return <Post {...d} />; }' } };
+  const run = (h, page = 'https://a.test/p') => mapStaticRoute(h.site, page, 'src/app/[slug]/page.tsx', h.deps);
+  test('it is mapped, with the editors that write into the page file', async () => {
+    const h = harness({ files, site });
+    assert.ok(await run(h));
+    assert.deepEqual(h.calls.writes[0].urlFileMap.pages['/p'], { file: 'src/app/p/page.tsx', adapters: { 'meta-title': meta, canonical: meta, 'open-graph': meta, faq: { id: 'page-data-object' } } });
+    assert.equal(h.calls.audits.length, 1);
+  });
+  test('nothing is written without an own file, on another domain, when the map changed, or without a record', async () => {
+    for (const [h, page] of [
+      [harness({ files: {}, site })], [harness({ files, site }), 'https://b.test/p'], [harness({ files, site, fail: { audit: true } })],
+      [harness({ files, site, live: { ...site, url_file_map: { pages: { '/p': { file: 'other.tsx' } } } } })],
+    ]) {
+      assert.equal(await run(h, page), null);
+      assert.equal(h.calls.writes.length, 0);
+    }
   });
 });

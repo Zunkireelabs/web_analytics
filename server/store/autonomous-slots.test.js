@@ -2,7 +2,7 @@ import { test, describe, after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { pool, query, createClientSite } from '../db.js';
 import { takeSlot, giveBackSlot, slotsUsedToday, isCeilingError, AutonomousCeilingError } from './autonomous-slots.js';
-import { createDraft } from './drafts.js';
+import { createDraft, markDraftAbandoned, keepDraftForReview, countDraftsBySourcesToday } from './drafts.js';
 import { AUTONOMOUS_DRAFT_SOURCES } from '../lib/autonomous-quota.js';
 
 // Real Postgres. The point of every test here is the interleaving: the database, not the caller, decides who gets the last slot.
@@ -41,6 +41,25 @@ describe('the atomic ceiling', () => {
     const id = await site(60, null);
     const rs = await settle(Array.from({ length: 150 }, () => takeSlot(id)));
     assert.equal(ok(rs), 60);
+  });
+
+  test('a thrown-away or kept-for-review draft gives its slot back once; yesterday\'s does not', async () => {
+    const id = await site(60);
+    const make = () => createDraft(id, { actionType: 'faq', source: 'auto-remediation', input: {}, content: {} });
+    const used = async () => (await slotsUsedToday(id)).used;
+    const [a, b, c, d] = [await make(), await make(), await make(), await make()];
+    assert.equal(await used(), 4);
+    await markDraftAbandoned(id, a.id, 'refused'); await markDraftAbandoned(id, a.id, 'again');
+    assert.equal(await used(), 3);
+    await keepDraftForReview(id, a.id, 'why');
+    assert.equal(await used(), 3, 'abandoned first: already given back');
+    await keepDraftForReview(id, b.id, 'why'); await markDraftAbandoned(id, b.id, 'stale');
+    assert.equal(await used(), 2);
+    await query(`UPDATE drafts SET created_at = now() - interval '2 days' WHERE id = $1`, [c.id]);
+    await markDraftAbandoned(id, c.id, 'old');
+    assert.equal(await used(), 2);
+    assert.equal(await countDraftsBySourcesToday(id, ['auto-remediation'], 'UTC'), 1, 'only draft d counts');
+    assert.ok(d.id);
   });
 
   test('an explicit lower limit is the cap even in surge', async () => {

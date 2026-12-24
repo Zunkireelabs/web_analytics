@@ -8,12 +8,13 @@ const resolve = (p) => new URL(p, import.meta.url).href;
 // (recommendation-gates.js -> github/client.js -> ... -> runner.js -> llm.js
 // -> openai). Every collaborator is mocked narrowly so that chain is never
 // actually reached.
+let closed = []; let inserted = null;
 let blockedRows, refreshed, evaluateCalls, evaluateImpl, siteById, listBlockedArgs;
 
 mock.module(resolve('../../store/recommendations.js'), {
   namedExports: {
     findOpenRecommendation: async () => null,
-    insertRecommendation: async () => { throw new Error('must not be reached'); },
+    insertRecommendation: async (_siteId, row) => { if (!inserted) throw new Error('must not be reached'); inserted.push(row); },
     mergeIntoRecommendation: async () => { throw new Error('must not be reached'); },
     refreshRecommendationBlockState: async (id, patch) => { refreshed.push({ id, ...patch }); return { id, ...patch }; },
     listOpenRecommendations: async () => [],
@@ -21,7 +22,7 @@ mock.module(resolve('../../store/recommendations.js'), {
     closeStaleRecommendations: async () => 0,
     markRecommendationsUnfixable: async () => 0,
     getRecommendationById: async () => null,
-    closeRecommendation: async () => {},
+    closeRecommendation: async (id) => { closed.push(id); },
   },
 });
 mock.module(resolve('../../store/drafts.js'), { namedExports: {
@@ -53,6 +54,8 @@ const { refreshBlockedRecommendations, CAPABILITY_GAP_BLOCK_PREFIX } = await imp
 beforeEach(() => {
   blockedRows = [];
   refreshed = [];
+  closed = [];
+  inserted = null;
   evaluateCalls = [];
   listBlockedArgs = null;
   siteById = { id: 1, repo_owner: 'Zunkireelabs', repo_name: 'zunkireelabs-web' };
@@ -228,5 +231,31 @@ describe('refreshBlockedRecommendations — a capability-gap-blocked row (gates 
 
     assert.equal(evaluateCalls.length, 1, 'not a real capability-gap block — must still reach gates normally');
     assert.equal(result.updated, 1);
+  });
+});
+
+describe('refreshBlockedRecommendations — a gate answer that ends the row', () => {
+  test('page-moved: is closed instead of staying blocked for ever', async () => {
+    blockedRows = [{ id: 5, recommendation_type: 'expand-content', params: { page: 'https://x.test/old/' }, blocked_reason: 'moved' }];
+    evaluateImpl = () => ({ drop: 'page-moved', blockedReason: null });
+    assert.deepEqual(await refreshBlockedRecommendations(1), { checked: 1, updated: 1 });
+    assert.deepEqual(closed, [5]);
+    assert.equal(refreshed.length, 0);
+  });
+
+  const faqRow = { id: 6, recommendation_type: 'qa-content', params: { page: 'https://x.test/p/' }, finding_ids: ['f1'], blocked_reason: 'template' };
+  test('page-already-shows-faq: the need moves to new page content, and the old row closes', async () => {
+    blockedRows = [faqRow]; inserted = [];
+    evaluateImpl = (type) => ({ drop: type === 'qa-content' ? 'page-already-shows-faq' : null, blockedReason: null });
+    assert.deepEqual(await refreshBlockedRecommendations(1), { checked: 1, updated: 1 });
+    assert.deepEqual(inserted.map((r) => [r.recommendationType, r.findingId]), [['expand-content', 'f1']]);
+    assert.deepEqual(closed, [6]);
+  });
+
+  test('page-already-shows-faq with no page content route either: the row stays visible', async () => {
+    blockedRows = [faqRow]; inserted = [];
+    evaluateImpl = () => ({ drop: 'page-already-shows-faq', blockedReason: null });
+    assert.deepEqual(await refreshBlockedRecommendations(1), { checked: 1, updated: 0 });
+    assert.deepEqual([inserted, closed], [[], []]);
   });
 });

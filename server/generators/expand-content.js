@@ -2,6 +2,7 @@ import { analyzePageUrl, requireGroundedContent } from '../agents/lib/page-conte
 import { getSiteById } from '../store/read.js';
 import { callLLMForJson } from '../llm.js';
 import { withDesignCorrections } from './lib/design-corrections.js';
+import { buildVerifiedSources } from './lib/verified-sources.js';
 import { groundingProviderConfigured, searchGroundedSources, queryTokens } from '../ingest/search-grounding-providers/index.js';
 import { safeMessage } from '../lib/errors.js';
 import { filterCompetitorCandidates } from '../agents/lib/competitor-policy.js';
@@ -169,6 +170,7 @@ export function hostOf(url) {
 // dropping a good source costs one fewer bullet, keeping a bad one is a wrong
 // citation on a live page.
 export function isRelevantSource(source, topicTokens) {
+  if (source.verified) return true; // the server already found the page's own claim on it
   if (typeof source.score === 'number' && source.score < MIN_SOURCE_SCORE) return false;
   if (LOW_VALUE_HOST_RE.test(hostOf(source.url))) return false;
   const hay = queryTokens(`${source.title || ''} ${source.content || ''}`);
@@ -197,9 +199,9 @@ const FOCUS_SYSTEMS = {
   'comparison-content': SYSTEM_COMPARISON,
 };
 
-// params: { page: string, query?: string, focus?: string }
+// params: { page: string, query?: string, relatedQueries?: string[], focus?: string }
 export async function generate({ siteId, params }) {
-  const { page, query, focus } = params || {};
+  const { page, query, relatedQueries, focus } = params || {};
   if (!page) throw Object.assign(new Error('page is required'), { status: 400, userFacing: true });
 
   // Retired platform-wide (2026-09-24, explicit owner decision): an
@@ -268,7 +270,8 @@ export async function generate({ siteId, params }) {
   let structurePrior = null;
   let groundingContext = null;
   let system = focus && FOCUS_SYSTEMS[focus] ? FOCUS_SYSTEMS[focus] : SYSTEM_GENERAL;
-  let user = `Query: ${query || ''}\nPage title: ${fetched.analysis.title}\nPage text: ${untrustedPageText(fetched.analysis.bodyText.slice(0, 3000))}`;
+  const alsoSearched = Array.isArray(relatedQueries) && relatedQueries.length ? `\nPeople who reach this page also searched: ${relatedQueries.join('; ')}` : '';
+  let user = `Query: ${query || ''}${alsoSearched}\nPage title: ${fetched.analysis.title}\nPage text: ${untrustedPageText(fetched.analysis.bodyText.slice(0, 3000))}`;
 
   // Same 2026-09-11 Zunkireelabs growth policy blog-outline.js's fresh posts
   // already carry (zunkireelabs-growth-policy.js) — a soft, contextual-only
@@ -313,15 +316,19 @@ export async function generate({ siteId, params }) {
   // straight to a live page. Fail honestly instead of drafting filler.
   let sourcesForSection = [];
   if (focus === 'external-citations') {
-    if (!CITATION_SEARCH_ENABLED || !groundingProviderConfigured()) {
-      throw Object.assign(new Error('External citations require real search grounding (ENABLE_CONTENT_CITATION_SEARCH + TAVILY_API_KEY) — refusing to draft an ungrounded citations section.'), { status: 400, userFacing: true, refusal: true, reason: 'citation-grounding-not-configured' });
-    }
+    // No search API (production, by the owner's rule that AI work goes through the worker): the worker searches the web and the server opens every page it
+    // names and checks the claim is on it, exactly as a blog's Sources list is built. An empty result is refused below; nothing is ever invented.
+    const searchApi = CITATION_SEARCH_ENABLED && groundingProviderConfigured();
     let sources;
     try {
       // Fetch more than the final CITATION_COUNT so that removing this
       // site's own configured competitors (below) doesn't starve the
       // candidate list down to nothing — Tavily's adapter caps `num` at 10.
-      const rawSources = await searchGroundedSources(query || fetched.analysis.title, CITATION_FETCH_COUNT);
+      const rawSources = searchApi
+        ? await searchGroundedSources(query || fetched.analysis.title, CITATION_FETCH_COUNT)
+        : (await buildVerifiedSources([{ heading: fetched.analysis.title || query, body: fetched.analysis.bodyText }], query || fetched.analysis.title, {
+          extraDomains: siteForStructuralCheck?.url_file_map?.newContentTargets?.['blog-outline']?.trustedSourceDomains || [],
+        })).map((v) => ({ title: v.label, url: v.url, verified: true }));
       // Competitor URLs must never reach the model as citation candidates —
       // filtered here, BEFORE the prompt is built, not left for the model to
       // decide not to cite. Government/research/documentation/publication

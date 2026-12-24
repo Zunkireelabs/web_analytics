@@ -388,6 +388,8 @@ export async function shipConclusion(siteId, gates, conclusion, activeGoals = []
   }
 
   const gateResult = await gates.evaluate(conclusion.generatorId, conclusion.params).catch(() => ({ drop: null, blockedReason: null }));
+  // The page already shows an FAQ: the same need is met with new page content, not dropped.
+  if (gateResult.drop === 'page-already-shows-faq') return shipConclusion(siteId, gates, { ...conclusion, generatorId: 'expand-content' }, activeGoals);
   if (gateResult.drop) return { recommendationId: null, created: false, dropped: true };
 
   // Claim the page/topic before creating anything (migration 180). Fusion

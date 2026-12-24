@@ -133,7 +133,7 @@ export async function findCompetitorProminenceIssues(content, siteId) {
   const competitors = [];
   for (const domain of domains) {
     const label = domainLabel(domain);
-    if (label) competitors.push({ domain, label });
+    if (label && !brandLabels.includes(label)) competitors.push({ domain, label }); // admizz.com for Admizz: the client's own name
   }
   if (!competitors.length) return { issues: [] };
 

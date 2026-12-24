@@ -38,6 +38,29 @@ export function sharedTemplateTargetBlock(site, pageUrl, generatorId, { file, ad
   return `This page resolves to ${file}, a shared template that renders many pages, so a "${generatorId}" change written there would apply to all of them. The page's own content lives elsewhere — correct this page's url_file_map entry (or configure an adapter for it) and this clears automatically.`;
 }
 
+/**
+ * Pure. The Next.js route file that really builds a page the map sends to a catch-all (`[...unmatched]`), or null. Next.js uses the most specific route: Zennly's
+ * /areas/kathmandu/nails is built by areas/[area]/[service]/page.tsx, never by the catch-all.
+ */
+export function realRouteFor(files, pageUrl, mappedFile) {
+  const root = /^(.*?\bapp\/).*\[\.\.\.[^\]]+\]\/page\.[jt]sx$/.exec(mappedFile || '')?.[1];
+  if (!root) return null;
+  let path; try { path = new URL(pageUrl).pathname; } catch { return null; }
+  const want = path.split('/').filter(Boolean);
+  const routes = [];
+  for (const file of files || []) {
+    if (!file.startsWith(root) || !/\/page\.[jt]sx$/.test(file)) continue;
+    const segs = file.slice(root.length).split('/').slice(0, -1).filter((x) => !/^\(.*\)$/.test(x));
+    if (segs.length !== want.length || !segs.every((x, i) => x === want[i] || /^\[[^\].]+\]$/.test(x))) continue;
+    routes.push({ file, rank: segs.map((x) => (x.startsWith('[') ? 1 : 0)).join('') });
+  }
+  return routes.sort((a, b) => (a.rank < b.rank ? -1 : 1))[0]?.file ?? null;
+}
+
+/** The block text for such a page, and the route file read back out of it (site-file-repair.js). */
+export const liveDataPageReason = (route) => `This page is built by ${route} from the site's live data, so it has no saved title or text of its own. The worker improves that file in the day's pull request.`;
+export const liveDataRouteOf = (reason) => /^This page is built by (.+?) from the site's live data/.exec(reason || '')?.[1] ?? null;
+
 // Body-markup edits (anchor/replace on rendered HTML) need real markup in the SOURCE file. A page whose file only hands a data object to a
 // shared component (`<CountryPageTemplate data={d} />`, `<GeneratedBlogPost {...post} />`) has none: the anchors a generator copies from
 // the live HTML do not exist in the file, so every attempt dies with "the page changed after this fix was written". Detect that shape

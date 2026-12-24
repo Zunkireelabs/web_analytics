@@ -849,6 +849,26 @@ async function supersedeLegacyLlmsTxtDrafts(siteId, draft) {
 // merge/superseded call sites, which have no reviewing user) — the Phase 3
 // "Reject" action (POST /action-center/drafts/:id/reject) is the one
 // caller that passes it, for the same git-blame reason approvedBy exists.
+/**
+ * A draft the checks still refuse after its rewrites is KEPT for a person, with the reason (input.heldForReview), instead of being thrown away and written again
+ * from nothing the next day (owner, 2026-12-24). It holds its finding like any other draft; the stall sweep leaves it alone for 14 days.
+ */
+export async function keepDraftForReview(siteId, id, reason) {
+  const { rows } = await query(
+    `WITH was AS (SELECT status AS prev, input->>'heldForReview' AS held FROM drafts WHERE site_id = $1 AND id = $2 FOR UPDATE)
+     UPDATE drafts SET status = 'draft', abandoned_at = NULL, abandoned_reason = NULL, abandoned_by = NULL, apply_error = NULL, updated_at = now(),
+       input = COALESCE(input, '{}'::jsonb) || jsonb_build_object('heldForReview', $3::text)
+     FROM was -- joined, so it is read before the update
+     WHERE drafts.site_id = $1 AND drafts.id = $2 AND pr_number IS NULL AND status IN ('abandoned', 'draft', 'edited', 'submitted_for_approval', 'approved')
+     RETURNING drafts.*, was.prev AS prev_status, was.held AS prev_held`,
+    [siteId, id, String(reason || '').slice(0, 500)]
+  );
+  const kept = rows[0];
+  // An abandoned or already-held draft gave its slot back before.
+  if (kept && kept.prev_status !== 'abandoned' && !kept.prev_held && isAutonomousSource(kept.source)) await giveBackSlot(siteId, { takenAt: kept.created_at }).catch(() => {});
+  return kept || null;
+}
+
 export async function markDraftAbandoned(siteId, id, reason, abandonedBy) {
   const { rows } = await query(
     `UPDATE drafts SET status = 'abandoned', abandoned_at = now(), abandoned_reason = $3,
@@ -857,6 +877,7 @@ export async function markDraftAbandoned(siteId, id, reason, abandonedBy) {
      RETURNING *`,
     [siteId, id, reason, abandonedBy || null]
   );
+  if (rows[0] && isAutonomousSource(rows[0].source) && !rows[0].input?.heldForReview) await giveBackSlot(siteId, { takenAt: rows[0].created_at }).catch(() => {});
   return rows[0] || null;
 }
 
@@ -933,7 +954,7 @@ export async function countDraftsBySourceToday(siteId, source, timezone = 'UTC')
 export async function countDraftsBySourcesToday(siteId, sources, timezone = 'UTC') {
   const { rows } = await query(
     `SELECT COUNT(*)::int AS n FROM drafts
-      WHERE site_id = $1 AND source = ANY($2)
+      WHERE site_id = $1 AND source = ANY($2) AND status <> 'abandoned' AND input->>'heldForReview' IS NULL
         AND (created_at AT TIME ZONE $3)::date = (now() AT TIME ZONE $3)::date`,
     [siteId, Array.isArray(sources) ? sources : [sources], timezone]
   );
@@ -975,7 +996,7 @@ export async function countDraftsBySourceTodayAllSites(source) {
   const sources = Array.isArray(source) ? source : [source];
   const { rows } = await query(
     `SELECT COUNT(*)::int AS n FROM drafts
-      WHERE source = ANY($1) AND (created_at AT TIME ZONE 'UTC')::date = (now() AT TIME ZONE 'UTC')::date`,
+      WHERE source = ANY($1) AND status <> 'abandoned' AND input->>'heldForReview' IS NULL AND (created_at AT TIME ZONE 'UTC')::date = (now() AT TIME ZONE 'UTC')::date`,
     [sources]
   );
   return rows[0]?.n ?? 0;
@@ -1014,6 +1035,17 @@ export async function hasRecentDraftOfType(siteId, actionType, days, timezone = 
     [siteId, actionType, days, timezone, contentCategory, excludeContentCategory]
   );
   return Boolean(rows[0]?.found);
+}
+
+/** Pages whose whole-page text or title change went live in the last `days` days, as `<action type>::<page without a trailing slash>`. A focused block (citations, comparison) does not count. */
+export async function pagesChangedRecently(siteId, days) {
+  const { rows } = await query(
+    `SELECT DISTINCT action_type || '::' || rtrim(input->>'page', '/') AS key FROM drafts
+      WHERE site_id = $1 AND implemented_at > now() - ($2::int * interval '1 day')
+        AND input->>'page' IS NOT NULL AND COALESCE(input->>'focus', '') = ''`,
+    [siteId, days],
+  );
+  return new Set(rows.map((r) => r.key));
 }
 
 // Every finding_id with at least one implemented draft — finding ids are

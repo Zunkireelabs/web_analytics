@@ -143,3 +143,25 @@ describe('a page that is one self-closing template call', () => {
     assert.equal((await checkExpandContentStructuralFit(cfgSite, '/p', { actionType: 'expand-content' })).ok, true);
   });
 });
+
+describe('a blog post kept as its own JSON file', () => {
+  const zsite = {
+    repo_owner: 'o', repo_name: 'r', repo_default_branch: 'main',
+    url_file_map: {
+      patterns: [{ match: '^/(.+)/?$', file: 'src/app/[...unmatched]/page.tsx' }],
+      newContentTargets: { 'blog-outline': { dir: 'content/blog', extension: '.json', urlPattern: '/blogs/{slug}' } },
+    },
+  };
+  const CATCH_ALL = 'import { notFound } from "next/navigation";\nexport default function Unmatched() { notFound(); }\n';
+
+  test('is judged by its post file, not by the catch-all route that also matches its address', async () => {
+    files['src/app/[...unmatched]/page.tsx'] = CATCH_ALL;
+    for (const actionType of ['expand-content', 'internal-links', 'faq']) {
+      assert.deepEqual(await checkExpandContentStructuralFit(zsite, 'https://x.example/blogs/a-post', { actionType }), { ok: true }, actionType);
+    }
+  });
+  test('any other address that only the catch-all matches is still refused', async () => {
+    files['src/app/[...unmatched]/page.tsx'] = CATCH_ALL;
+    assert.equal((await checkExpandContentStructuralFit(zsite, 'https://x.example/providers/someone')).ok, false);
+  });
+});

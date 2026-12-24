@@ -133,7 +133,7 @@ import { FRONTEND_ACTION_TYPES, resolveTargetAndBody } from '../implementers/fro
 
 import { resolveImplementerForApply, resolveImplementerForMerge } from '../implementers/resolve.js';
 
-import { resolveFile, newPostUrlFor } from '../implementers/lib/url-file-map.js';
+import { resolveFile, newPostUrlFor, newPostAddress } from '../implementers/lib/url-file-map.js';
 
 import { triggerCmsRebuild } from '../sanity/rebuild.js';
 
@@ -2631,7 +2631,8 @@ async function finalizeImplemented(siteId, draftId, site, { deployment = null } 
         draftId: draft.id,
         // A fix can name the page it is FOR when that is not the page it edits: a link added to page A to help invisible
         // page B (agents/lib/zero-impression-pages.js) is judged on B.
-        pageUrl: draft.input?.measurePage || draft.content?.page || draft.input?.page || null,
+        // A new blog post has no page in its input; its address comes from the file it was written to.
+        pageUrl: draft.input?.measurePage || draft.content?.page || draft.input?.page || newPostAddress(site, draft),
         generatorId: draft.action_type,
         mergedAt: new Date(),
         goalId,

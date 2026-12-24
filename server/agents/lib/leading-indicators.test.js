@@ -185,8 +185,8 @@ describe('leadingIndicatorsFor', () => {
 });
 
 describe('isLeadingIndicatorsEnabled', () => {
-  test('off unless explicitly turned on', () => {
-    assert.equal(isLeadingIndicatorsEnabled({}), false);
-    assert.equal(isLeadingIndicatorsEnabled({ LEADING_INDICATORS_ENABLED: 'true' }), true);
+  test('on unless explicitly turned off', () => {
+    assert.equal(isLeadingIndicatorsEnabled({}), true);
+    assert.equal(isLeadingIndicatorsEnabled({ LEADING_INDICATORS_ENABLED: 'false' }), false);
   });
 });

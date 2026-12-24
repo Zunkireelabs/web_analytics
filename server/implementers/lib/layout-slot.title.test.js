@@ -21,6 +21,18 @@ describe('SRANK-49: which front-matter keys a layout prints in <title>', () => {
     const fetchFile = async (_s, path) => (files[path] != null ? { content: files[path] } : null);
     assert.deepEqual(await layoutTitleKeysFor({}, '---\nlayout: blog-post.njk\ntitle: x\n---\nbody', 'src/blog/post.md', { fetchFile, ref: 'main' }), ['title']);
   });
+  test("a post with no layout of its own uses its folder's (Chayce src/blog/blog.json); a layout kept in _includes/layouts is found (Zunkiree)", async () => {
+    const files = {
+      'src/blog/blog.json': '{ "layout": "blog-post.njk" }',
+      'src/_includes/blog-post.njk': '---\nlayout: base.njk\n---\n<h1>{{ title }}</h1>',
+      'src/_includes/layouts/base.njk': '<title>{{ (seoTitle or title) | safe }}</title>',
+    };
+    const fetchFile = async (_s, path) => (files[path] != null ? { content: files[path] } : null);
+    const keys = (content, path) => layoutTitleKeysFor({}, content, path, { fetchFile, ref: 'main' });
+    assert.deepEqual(await keys('---\ntitle: x\n---\nbody', 'src/blog/post.md'), ['seoTitle', 'title']);
+    assert.deepEqual(await keys('---\nlayout: base.njk\ntitle: x\n---\n', 'src/pages/a.njk'), ['seoTitle', 'title']);
+    assert.equal(await keys('---\nlayout: false\ntitle: x\n---\n', 'src/blog/post.md'), null);
+  });
   test('an unreadable layout proves nothing (null), never throws', async () => {
     const fetchFile = async () => { throw new Error('403'); };
     assert.equal(await layoutTitleKeysFor({}, '---\nlayout: base.njk\n---\n', 'src/a.njk', { fetchFile, ref: 'main' }), null);

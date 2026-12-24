@@ -240,8 +240,11 @@ export async function loadSiblingMarkdown(site, filePath, { getRepoTree, getFile
 //  - layoutKeys (layoutTitleKeysFor): the front-matter keys the page's own layout prints in <title>. A separate key there (e.g. `seoTitle or title`)
 //    proves the site supports it even when no sibling uses it yet; null = the layout was not read, nothing proven.
 // A configured key of `title` IS the headline field, so it gets the same checks as no configuration (SRANK-49; no live site configures it, 2026-12-10).
-/** Pure. Does the file open with a front-matter block (any extension: .md, .njk, .html)? */
-export const hasFrontMatter = (content) => /^---\r?\n[\s\S]*?\r?\n---/.test(String(content || ''));
+/** Pure. Does the file open with a front-matter block (any extension: .md, .njk, .html)? An Astro page's `---` block is code, not page data. */
+export const hasFrontMatter = (content) => {
+  const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(content || ''));
+  return Boolean(fm) && !/^(?:import|const|let|export)\s/m.test(fm[1]);
+};
 
 export function planMarkdownTitleField(fileContent, siblingTexts = [], configuredLineKeys = null, { layoutKeys = null } = {}) {
   const src = String(fileContent || '');

@@ -35,7 +35,7 @@ describe('withStageCap', () => {
     assert.deepEqual(ran, ['c']);
   });
   test('every stage in front of the fix pass has a cap, and the whole pass outlasts them', () => {
-    for (const k of ['keyword-schedule', 'nightly-recheck', 'failure-triage']) assert.ok(STAGE_CAPS_MS[k] > 0, k);
+    for (const k of ['keyword-schedule', 'nightly-recheck', 'failure-triage', 'judge-keywords']) assert.ok(STAGE_CAPS_MS[k] > 0, k);
     assert.ok(PASS_GRACE_MS > 0);
   });
   test('the name of a hung stage is not blamed for a later hang', async () => {

@@ -364,3 +364,11 @@ describe('articleHeadingStandard: evidence must be a body heading, never a menu'
     assert.equal(articleHeadingStandard(p).mode, 'layout');
   });
 });
+
+test('a list item that only holds a classed link is styled; one with loose text, or loose text beside the link, is not', () => {
+  const run = (row) => findBareMarkupIssues('internal-links', { page: '/get-started', suggestions: [{ anchorText: 'How to rank in AI Overviews', targetUrl: 'https://x.example/blog/how-to-rank', targetTitle: 'How to rank in AI Overviews' }] },
+    { internalLinks: { wrapper: '<ul class="container section">\n{{ROWS}}\n</ul>', row } }, { typography: { body: 'pp-lead' } }).issues.map((i) => i.patternId);
+  assert.deepEqual(run('<li><a href="{{URL}}" class="link-arrow">{{ANCHOR_TEXT}}</a></li>'), []);
+  assert.deepEqual(run('<li><a href="{{URL}}">{{ANCHOR_TEXT}}</a></li>'), ['bare-unstyled-markup']);
+  assert.deepEqual(run('<li><a href="{{URL}}" class="link-arrow">{{ANCHOR_TEXT}}</a> loose text</li>'), ['bare-unstyled-markup']);
+});

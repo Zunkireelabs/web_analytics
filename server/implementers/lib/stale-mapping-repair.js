@@ -1,6 +1,7 @@
 import { getRepoTree, getFileContent } from '../../github/client.js';
 import { baseBranch } from './github-ops.js';
 import { resolveFile, resolveHostScope } from './url-file-map.js';
+import { dataObjectFaqCount } from '../adapters/page-data-object.js';
 import { normalizedPath, sharedTargetVeto, TEMPLATE_EXTENSIONS } from './discover-file-mapping.js';
 import { updateSiteRepoConfig } from '../../db.js';
 import { getSiteById } from '../../store/read.js';
@@ -205,6 +206,34 @@ export async function repairStaleFileMapping(site, pageUrl, staleFile, {
     log.warn?.(`[stale-mapping] site #${site.id}: could not verify a replacement for ${staleFile} (${pageUrl}): ${err.message}`);
     return blocked('unverifiable', { reason: err.message }, { reason: err.message });
   }
+}
+
+/**
+ * Next.js serves src/app/<slug>/page.tsx before src/app/[slug]/page.tsx. When the map sends a page to the [slug] route but that page has its own file, the page is mapped
+ * to its own file (SRANK-49: a published Admizz post was blocked as "not a known post"). Returns the updated site, or null when there is no such file or the map changed.
+ */
+export async function mapStaticRoute(site, pageUrl, dynamicFile, {
+  fetchFile = getFileContent, loadSite = getSiteById, persist = updateSiteRepoConfig, record = recordCapabilityRepair,
+} = {}) {
+  const route = /^(.*)\/\[[^\]./]+\]\/(page\.[jt]sx)$/.exec(dynamicFile || '');
+  const pagePath = normalizedPath(pageUrl);
+  const slug = pagePath.split('/').filter(Boolean).pop();
+  if (!route || !slug || !/^[\w-]+$/.test(slug) || !ownDomains(site)?.includes(hostnameOf(pageUrl)) || resolveHostScope(site, pageUrl).scope === 'host') return null;
+  const file = `${route[1]}/${slug}/${route[2]}`;
+  const source = (await fetchFile(site, file, baseBranch(site)))?.content;
+  if (!source) return null;
+  const current = await loadSite(site.id);
+  if (!current || current.repo_owner !== site.repo_owner || current.repo_name !== site.repo_name || resolveFile(current, pageUrl) !== dynamicFile) return null;
+  const adapters = {}; // the editors that write into the page's own file; the stored-post ones do not apply to it
+  if (/^export const metadata\b/m.test(source)) for (const type of ['meta-title', 'canonical', 'open-graph']) adapters[type] = { id: 'nextjs-metadata-export' };
+  if (dataObjectFaqCount(source) > 0) adapters.faq = { id: 'page-data-object' };
+  const cfg = JSON.parse(JSON.stringify(current.url_file_map || {}));
+  cfg.pages = { ...cfg.pages, [pagePath]: { file, adapters } };
+  const saved = await record(site.id, {
+    capabilityType: 'url-file-map-page', target: pageUrl, outcome: 'repaired', evidenceTier: 'static-route',
+    detail: { kind: 'static-route', oldFile: dynamicFile, newFile: file, newEntry: cfg.pages[pagePath] },
+  }).catch(() => false);
+  return saved === true ? persist({ siteId: site.id, urlFileMap: cfg }) : null; // never changed without a record, as above
 }
 
 // The Action Center text for every outcome that leaves the finding blocked.

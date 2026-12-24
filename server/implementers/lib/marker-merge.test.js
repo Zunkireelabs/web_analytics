@@ -1229,17 +1229,17 @@ describe('JSX marker convention (.jsx/.tsx bootstrap-created markers)', () => {
       const m = /<dl className="([^"]*)" suppressHydrationWarning dangerouslySetInnerHTML=\{\{ __html: ("(?:[^"\\]|\\.)*") \}\} \/>/.exec(out);
       assert.equal(`<dl class="${m[1]}">${JSON.parse(m[2])}</dl>`, html, 'host element + innerHTML reproduces the original HTML exactly');
     });
-    test('the design gate now accepts it: the first container carries className (it was refused as a bare <div> before)', async () => {
+    test('the design gate now accepts it: the site\'s own classed container is judged, as host or inside our wrapper', async () => {
       const { findBareAddedBlock } = await import('../../design-agent/lib/live-design-validation.js');
       const html = '<dl class="mx-auto max-w-7xl"><dt class="t">Q?</dt><dd class="d">A.</dd></dl>';
       assert.equal(findBareAddedBlock(page, splice(html)), null);
-      assert.equal(findBareAddedBlock(page, page.replace('{/* SEOAI:FAQ:START */}{/* SEOAI:FAQ:END */}', `{/* SEOAI:FAQ:START */}${WRAP(html)}{/* SEOAI:FAQ:END */}`)), 'div', 'the old form is still what the gate refuses');
+      assert.equal(findBareAddedBlock(page, page.replace('{/* SEOAI:FAQ:START */}{/* SEOAI:FAQ:END */}', `{/* SEOAI:FAQ:START */}${WRAP(html)}{/* SEOAI:FAQ:END */}`)), null, 'our wrapper itself is not the block');
     });
     test('a classless injected root is NOT dressed up: it keeps the wrapper, and the gate still refuses it', async () => {
       const { findBareAddedBlock } = await import('../../design-agent/lib/live-design-validation.js');
       const html = '<dl><dt>Q?</dt><dd>A.</dd></dl>';
       assert.ok(splice(html).includes(WRAP(html)));
-      assert.equal(findBareAddedBlock(page, splice(html)), 'div');
+      assert.equal(findBareAddedBlock(page, splice(html)), 'dl');
     });
     test('several roots, other attributes, braces, void elements and unbalanced nesting all keep the wrapper exactly as before', () => {
       for (const html of ['<div class="a">x</div><div class="b">y</div>', '<div class="a" style="color:red">x</div>', '<div class="a" onclick="f()">x</div>', '<div class="a{b}">x</div>', '<img class="a">', '<div class="a"><div>x</div>', '<p class="a">x</p> trailing']) {

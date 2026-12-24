@@ -1,11 +1,11 @@
-import { sharedTemplateTargetBlock, templateDrivenBodyBlock, templateEmitsSchemaBlock, faqSchemaOnlyBlock } from '../../implementers/lib/action-scope.js';
+import { sharedTemplateTargetBlock, realRouteFor, liveDataPageReason, templateDrivenBodyBlock, templateEmitsSchemaBlock, faqSchemaOnlyBlock } from '../../implementers/lib/action-scope.js';
 import { ensureMeasurementId, needsInputMessage, isMeasurementId } from '../../lib/ga4-measurement-id.js';
 import { generatedPageBlockReason } from './page-type.js';
 import { listAreas, siteForUrl, siteForActionType, areaNameOf } from '../../implementers/lib/site-areas.js';
 import { resolveLineKeys } from '../../implementers/lib/url-file-map.js';
 import { planMarkdownTitleField, loadSiblingMarkdown, isMarkdownFile, hasFrontMatter } from '../../implementers/lib/markdown-native.js';
 import { layoutTitleKeysFor } from '../../implementers/lib/layout-slot.js';
-import { isPageMapped, resolveAdapter, resolveFile, resolveNewContentTarget, resolveNotApplicable, resolveNewContentNotApplicable } from '../../implementers/lib/url-file-map.js';
+import { isPageMapped, resolveAdapter, resolveFile, resolveNewContentTarget, resolveNewContentTargetConfig, resolveTranslationTarget, resolveNotApplicable, resolveNewContentNotApplicable } from '../../implementers/lib/url-file-map.js';
 import { hasExistingFaqSchema, INSPECTABLE_ACTION_TYPES } from '../../implementers/lib/render-inspector.js';
 import { templateRendersItemsField } from '../../implementers/lib/faq-render-mode.js';
 import { componentTemplateVerification, componentTemplateActionTypeFor, getDesignProfile } from '../../implementers/lib/design-drift.js';
@@ -19,7 +19,8 @@ import { FRONTEND_ACTION_TYPES } from '../../implementers/frontend.js';
 import { getFileContent, getRepoTree } from '../../github/client.js';
 import { baseBranch } from '../../implementers/lib/github-ops.js';
 import { autoHealFileMapping, buildPermalinkIndex } from '../../implementers/lib/discover-file-mapping.js';
-import { repairStaleFileMapping, staleMappingBlockedReason } from '../../implementers/lib/stale-mapping-repair.js';
+import { repairStaleFileMapping, staleMappingBlockedReason, mapStaticRoute } from '../../implementers/lib/stale-mapping-repair.js';
+import { resolveCapability } from '../../implementers/lib/rendering-gate.js';
 import { autoHealNewContentTarget } from '../../implementers/lib/discover-content-target.js';
 import { autoHealTemplateDataStore } from '../../implementers/lib/discover-template-store.js';
 import { identifyTarget as identifyPostBodyTarget } from '../../implementers/adapters/portable-text-post-body.js';
@@ -115,6 +116,7 @@ function createGatesForSite(siteId, initialSite, deps = {}) {
     checkPageMoved = pageMovedElsewhere,
     // Finds the file that now serves a live page whose mapped file was deleted (permalink evidence only; never guesses).
     repairStaleMapping = repairStaleFileMapping,
+    mapStaticRouteFn = mapStaticRoute,
     designAgentStatus = getDesignAgentStatus,
     log = console,
     // Injectable purely for tests — real defaults exercise the actual
@@ -439,6 +441,13 @@ function createGatesForSite(siteId, initialSite, deps = {}) {
     // The site's own map says this action does not apply to this page (its template already provides it). Nothing to draft, nothing to block.
     if (page && resolveNotApplicable(site, page, generatorId)) return { drop: 'declared-not-applicable', blockedReason: null };
 
+    // A translation is written as Markdown beside its source page. Beside a template page (MOBILISE's homepage .njk) it could never be published, and it was
+    // drafted and refused on every pass.
+    if (page && generatorId === 'translation' && !resolveNewContentTargetConfig(site, 'translation')?.filename) {
+      const target = resolveTranslationTarget(resolveFile(site, page), params.targetLanguage);
+      if (target && resolveCapability(site, { path: target, actionType: 'translation' }).capability?.markdown === false) return { drop: 'translation-source-not-markdown', blockedReason: null };
+    }
+
     // GA4 install needs the MEASUREMENT id (G-…), which is not the property id a connected analytics account stores. Resolve it
     // here, before anything is drafted: stored, else discovered from the connected property's web data stream. When it cannot be
     // found the recommendation is BLOCKED with the exact thing needed (a "needs input" card, not an endless retry), and it clears
@@ -654,6 +663,13 @@ function createGatesForSite(siteId, initialSite, deps = {}) {
         }
         // An address that now redirects elsewhere is not a page to fix (zennly.io/nepal/ -> /businesses/nepal).
         if (sharedReason && await cachedPageMoved(page)) return { drop: 'page-moved', blockedReason: null };
+        // Built by the site's own code from its live data (Zennly's studio and area pages: names, services, prices): no file holds this page's own title or text, so the
+        // work is on the route file itself (site-file-repair.js), not a draft. A stored post reached through the same catch-all (/blogs/*) has its own editor.
+        if (sharedReason && !resolveAdapter(site, page, 'expand-content')) {
+          const tree = await cachedFetchTree(site, baseBranch(site)).catch(() => null);
+          const route = realRouteFor(tree?.files, page, resolveFile(site, page));
+          if (route?.includes('[')) return { drop: null, blockedReason: liveDataPageReason(route) };
+        }
         if (sharedReason) return { drop: null, blockedReason: sharedReason };
       }
       // ts-named-export-content (a named TS data export, e.g. post-faqs.ts): same "route exists but is the DATA identified" question,
@@ -671,6 +687,12 @@ function createGatesForSite(siteId, initialSite, deps = {}) {
       // (about a quarter of Admizz's) is blocked ONCE with the reason, instead of spending an AI draft that the adapter would then refuse.
       if (adapterConfig?.id === 'portable-text-post-body') {
         const target = await identifyPostBodyTarget(site, page, adapterConfig, cachedFetchFile, baseBranch(site));
+        if (!target.ok && target.reason === 'target-not-identified') {
+          // Not a stored post: it may be a page with its own file, which Next.js serves before the [slug] route the map points at.
+          const mapped = await mapStaticRouteFn(site, page, resolveFile(site, page), { fetchFile: cachedFetchFile })
+            .catch((err) => { log.warn(`[recommendation-gates] site ${siteId}: could not map ${page} to its own file: ${err.message}`); return null; });
+          if (mapped) { site = mapped; return evaluate(generatorId, params); }
+        }
         if (!target.ok) return { drop: null, blockedReason: target.error };
       }
       // json-post-edit (a blog post that is one JSON file, found from the site's blog settings): the post file must exist and be editable as it is.
@@ -850,7 +872,7 @@ export function createRecommendationGates(siteId, initialSite, deps = {}) {
   if (!listAreas(initialSite).length) return createGatesForSite(siteId, initialSite, deps);
   const noHeal = {
     ...deps,
-    healFn: async () => null, healContentTargetFn: async () => null, healAdapterFn: async () => null,
+    mapStaticRouteFn: async () => null, healFn: async () => null, healContentTargetFn: async () => null, healAdapterFn: async () => null,
     repairStaleMapping: async (_s, _p, staleFile) => ({ outcome: 'unverifiable', oldFile: staleFile, reason: 'this site has areas: its map is changed by an approved proposal, not self-healed' }),
   };
   const core = createGatesForSite(siteId, initialSite, noHeal);

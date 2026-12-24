@@ -61,7 +61,7 @@ mock.module(resolve('../../github/client.js'), {
 mock.module(resolve('../../store/drafts.js'), { namedExports: { listBatchActionTypes: async () => [], listBatchDraftsForGate: async () => [], setBatchPrBase: async () => 0 } });
 
 const {
-  pushDraftBranch, openPrForBranch, openRollbackPr, batchBranchName, beginBatchPush, endBatchPush, resumeStagedBatch, flushStagedBatch,
+  pushDraftBranch, openPrForBranch, openRollbackPr, batchBranchName, beginBatchPush, endBatchPush, checkpointBatch, resumeStagedBatch, flushStagedBatch,
   getOrInitBatchBranch, batchBranchConflictError, syncBranchWithBase,
 } = await import('./github-ops.js');
 
@@ -955,6 +955,19 @@ describe('held batch: save before 16:00, push at the delivery', () => {
       assert.deepEqual(r, { ok: true, pushed: 1, held: true });
       assert.equal(commits.length, 0); assert.equal(refUpdates.length, 0, 'no commit and no ref move before the delivery');
       assert.deepEqual(staging.rows.get(`${site.id}:${batchBranch}`).files.map(({ path, content }) => ({ path, content })), [{ path: 'a.njk', content: 'x' }]);
+    } finally { reset(); }
+  });
+
+  test('each finished item is saved at once, so a restart mid-pass loses nothing; a failed push puts the saved batch back', async () => {
+    stub(); const staging = fakeStaging(); const key = `${site.id}:${batchBranch}`;
+    try {
+      beginBatchPush(site, batchBranch); await resumeStagedBatch(site, batchBranch, { staging });
+      await pushDraftBranch(site, { ...draft, id: 1 }, [{ path: 'a.njk', content: 'x' }], { branchName: batchBranch, exists: true });
+      assert.equal(await checkpointBatch(site, batchBranch, { staging }), true);
+      assert.equal(staging.rows.get(key).entries.length, 1, 'saved before the pass ended');
+      defaults.createCommitObject = async () => { throw new Error('boom'); };
+      assert.equal((await endBatchPush(site, batchBranch, { hold: false, staging })).ok, false);
+      assert.equal(staging.rows.has(key), false, 'the caller re-queues these drafts, so they are not also delivered from the saved batch');
     } finally { reset(); }
   });
 

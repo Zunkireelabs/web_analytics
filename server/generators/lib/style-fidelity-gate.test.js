@@ -147,7 +147,7 @@ const BARE_DETAILS = '<div><details><summary>What is X?</summary><p>It is Y.</p>
 
 describe('checkStyleFidelity — a real browser, fixture pages', () => {
   let browser = null;
-  before(async () => { try { browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] }); } catch { browser = null; } });
+  before(async () => { for (const channel of [undefined, 'chrome']) { try { browser = await chromium.launch({ headless: true, args: ['--no-sandbox'], channel }); return; } catch { browser = null; } } });
   after(async () => { await browser?.close().catch(() => {}); });
   const run = (pageUrl, marker, html) => checkStyleFidelity({ pageUrl, marker, newContentHtml: html, launchBrowserFn: async () => ({ newContext: (o) => browser.newContext(o), close: async () => {} }) });
 
@@ -177,11 +177,34 @@ describe('checkStyleFidelity — a real browser, fixture pages', () => {
     assert.equal(r.injected, 'marker');
     assert.equal(r.passed, false);
   });
+  test('an article folded by a script (markers in different parents, its text hidden) is judged, against its real text and not the summaries', async (t) => {
+    if (!browser) return t.skip('no browser available');
+    const long = 'A real paragraph of this article, long enough to count as its text.';
+    const fold = (n) => `<div><p style="text-align:left">Summary ${n}: one short line that stands in for the text.</p><div style="display:none"><p>${long}</p><p>${long} Again.</p></div></div>`;
+    const html = `<!doctype html><html><head><style>article p{text-align:justify}</style></head><body><article>${[1, 2, 3].map(fold).join('')}<!-- SEOAI:EXPANDEDCONTENT:START --><div class="xp-body"><p>old</p><!-- SEOAI:EXPANDEDCONTENT:END --><p>${long}</p></div></article></body></html>`;
+    const r = await run(`data:text/html,${encodeURIComponent(html)}`, 'EXPANDEDCONTENT', '<h2>More</h2><p>A new paragraph added to the article, long enough to count.</p>');
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.injected, 'marker');
+    assert.deepEqual(r.issues.filter((i) => i.type === 'alignment-mismatch'), []);
+  });
   test('a block in a different font from the page fails on font', async (t) => {
     if (!browser) return t.skip('no browser available');
     const r = await run(page(''), 'EXPANDEDCONTENT', '<div style="font-family: Courier New, monospace"><p>An expanded section written in a font the page never uses, long enough to count.</p></div>');
     assert.equal(r.passed, false);
     assert.equal(r.issues[0].type, 'font-mismatch');
+  });
+  test('a segment the live block already has is the page\'s own: only the new one is judged', async (t) => {
+    if (!browser) return t.skip('no browser available');
+    const own = '<div style="font-family: Courier New, monospace;background:#f5bd4f"><p>A segment that is already live in this block, in its own window design, long enough to count.</p></div>';
+    const live = page(`<!-- SEOAI:EXPANDEDCONTENT:START -->${own}<!-- SEOAI:EXPANDEDCONTENT:END -->`);
+    const good = await run(live, 'EXPANDEDCONTENT', `${own}\n<section><h2>More detail</h2><p>A new section that inherits the page typography, long enough to count as text.</p></section>`);
+    assert.equal(good.passed, true, JSON.stringify(good.issues));
+    const cls = '<div class="mono"><p>A segment that is already live and that the page animates, long enough to count as text.</p></div>';
+    const moved = page(`<style>.mono{font-family:Courier New,monospace}</style><!-- SEOAI:EXPANDEDCONTENT:START --><div class="pin" style="top: 125px;">${cls.replace('<div ', '<div style="opacity: 1; transform: translateY(18px);" ').replace('<p>', '<p style="opacity: 0;">')}</div><!-- SEOAI:EXPANDEDCONTENT:END -->`);
+    const still = await run(moved, 'EXPANDEDCONTENT', `${cls}\n<section><h2>More</h2><p>A new section that inherits the page typography, long enough to count as text.</p></section>`);
+    assert.equal(still.passed, true, JSON.stringify(still.issues));
+    const bad = await run(live, 'EXPANDEDCONTENT', `${own}\n<div style="font-family: Papyrus, fantasy"><p>A new section in a font the page never uses, long enough to count as text.</p></div>`);
+    assert.equal(bad.passed, false, 'the new segment is still held to the page');
   });
   test('a prose block that inherits the page\'s typography passes', async (t) => {
     if (!browser) return t.skip('no browser available');

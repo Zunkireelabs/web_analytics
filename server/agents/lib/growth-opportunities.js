@@ -149,6 +149,7 @@ function contentExpansionOpportunities(recent) {
   const out = [];
   for (const [page, queries] of byPage) {
     if (queries.length < EXPANSION_MIN_QUERIES) continue;
+    queries.sort((a, b) => b.impressions - a.impressions); // the most-searched phrase leads: it is what the page is improved for
     const impressions = queries.reduce((s, q) => s + q.impressions, 0);
     const clicks = queries.reduce((s, q) => s + q.clicks, 0);
     const avgPosition = queries.reduce((s, q) => s + q.avgPosition * q.impressions, 0) / impressions;

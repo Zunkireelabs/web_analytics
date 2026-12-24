@@ -29,6 +29,43 @@ const NOT_FOR_SEARCH = /\/(privacy|terms|cookie|cookies|legal|login|log-in|signi
 
 const pathOf = (url) => { try { return new URL(url).pathname; } catch { return String(url || ''); } };
 const segments = (url) => pathOf(url).split('/').filter(Boolean);
+/** Pure. False for legal, account, cart, listing pages and files: they are not meant to be found in search. */
+export const isForSearch = (page) => !NOT_FOR_SEARCH.test(pathOf(page));
+
+// The link fixes this file and link-growth.js queue: the page that carries the link is our choice, so another page can carry it instead.
+const LINK_AGENTS = ['zero-impression-pages', 'link-growth'];
+const CHANGED_DAYS = 31; // a page that just received a link is left alone for a month, so links spread over the site instead of piling up on one page
+
+/**
+ * The pages that may carry a link, strongest first, and the ones that may not right now. A page that earns clicks is always preferred; a page Google only shows is used when no
+ * related page earns any (a young site may have none). A link fix stuck on a page that cannot be edited is closed here, and that page is not chosen again, so the link goes elsewhere.
+ */
+export async function linkSourcesFor(siteId, gscPages) {
+  const { query } = await import('../../db.js');
+  const { pagesChangedRecently } = await import('../../store/drafts.js');
+  await query(
+    `UPDATE recommendations SET status = 'superseded', updated_at = now()
+      WHERE site_id = $1 AND recommendation_type = 'internal-links' AND status = 'open' AND blocked_reason IS NOT NULL AND detecting_agents <@ $2::text[]`, [siteId, LINK_AGENTS]);
+  const { rows } = await query(
+    `SELECT DISTINCT page FROM recommendations WHERE site_id = $1 AND recommendation_type = 'internal-links'
+        AND (status = 'open' OR (blocked_reason IS NOT NULL AND updated_at > now() - ($2::int * interval '1 day')))`, [siteId, REQUEUE_DAYS]);
+  const changed = await pagesChangedRecently(siteId, CHANGED_DAYS);
+  const busy = new Set(rows.map((r) => r.page));
+  const sources = gscPages
+    .filter((p) => (Number(p.clicks) > 0 || Number(p.impressions) >= LOW_VISIBILITY_IMPRESSIONS) && isForSearch(p.page) && !changed.has(`internal-links::${String(p.page).replace(/\/+$/, '')}`))
+    .map((p) => ({ page: p.page, clicks: (Number(p.clicks) || 0) * 1e6 + (Number(p.impressions) || 0) })) // one number for pickLinkSource: clicks decide, impressions break ties
+    .sort((a, b) => b.clicks - a.clicks);
+  return { sources, busy };
+}
+
+/** Has a link to this page (normalizePageKey) been queued in the last REQUEUE_DAYS, by either producer? One that got stuck does not count. */
+export async function linkQueuedRecently(siteId, key) {
+  const { query } = await import('../../db.js');
+  const { rows } = await query(
+    `SELECT 1 FROM recommendations WHERE site_id = $1 AND finding_ids && $2::text[] AND blocked_reason IS NULL AND created_at > now() - ($3::int * interval '1 day') LIMIT 1`,
+    [siteId, LINK_AGENTS.map((a) => `${a}:${key}`), REQUEUE_DAYS]);
+  return rows.length > 0;
+}
 
 /**
  * Pure. inventory: [{ page, firstSeenAt, orphaned }]; gscPages: [{ page, impressions, clicks }] over the lookback window.
@@ -82,18 +119,12 @@ export async function syncZeroImpressionPages(siteId, { now = new Date() } = {})
   if (siteImpressions < MIN_SITE_IMPRESSIONS) return { created: 0, invisible: 0, reason: 'not enough Search Console data' };
 
   const invisible = findZeroImpressionPages({ inventory, gscPages, now });
-  const sources = [...gscPages].sort((a, b) => b.clicks - a.clicks).slice(0, 50);
-  const { rows: open } = await query(
-    `SELECT page FROM recommendations WHERE site_id = $1 AND recommendation_type = 'internal-links' AND status = 'open'`, [siteId]);
-  const busy = new Set(open.map((r) => r.page));
+  const { sources, busy } = await linkSourcesFor(siteId, gscPages);
   let created = 0;
   for (const p of invisible) {
     if (created >= MAX_PER_SITE_PER_DAY) break;
     const findingId = `${AGENT_ID}:${p.key}`;
-    const { rows: recent } = await query(
-      `SELECT 1 FROM recommendations WHERE site_id = $1 AND $2 = ANY(finding_ids) AND created_at > now() - ($3 || ' days')::interval LIMIT 1`,
-      [siteId, findingId, String(REQUEUE_DAYS)]);
-    if (recent.length) continue;
+    if (await linkQueuedRecently(siteId, p.key)) continue;
     const source = pickLinkSource(p.page, sources, busy);
     if (!source) continue;
     busy.add(source);
@@ -101,7 +132,7 @@ export async function syncZeroImpressionPages(siteId, { now = new Date() } = {})
       page: source,
       recommendationType: 'internal-links',
       issue: p.impressions > 0 ? `Google has barely shown ${pathOf(p.page)} in search in ${LOOKBACK_DAYS} days (${p.impressions} impression${p.impressions === 1 ? '' : 's'})` : `Google has not shown ${pathOf(p.page)} in search for ${LOOKBACK_DAYS} days`,
-      reason: `${pathOf(p.page)} is on the site but ${p.impressions > 0 ? `had only ${p.impressions} search impression${p.impressions === 1 ? '' : 's'}` : 'had no search impressions'} in the last ${LOOKBACK_DAYS} days${p.orphaned ? ', and no page on the site links to it' : ''}. A link from ${pathOf(source)}, which already earns clicks, helps Google find and rank it.`,
+      reason: `${pathOf(p.page)} is on the site but ${p.impressions > 0 ? `had only ${p.impressions} search impression${p.impressions === 1 ? '' : 's'}` : 'had no search impressions'} in the last ${LOOKBACK_DAYS} days${p.orphaned ? ', and no page on the site links to it' : ''}. A link from ${pathOf(source)}, a related page Google already shows, helps Google find and rank it.`,
       params: { page: source, mustLinkTo: p.page, measurePage: p.page },
       findingId,
       detectingAgent: AGENT_ID,

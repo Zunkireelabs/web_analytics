@@ -1724,6 +1724,10 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
     // NOT pass, it did not run. Hold this item (transient, retried — see
     // attempt-classification) rather than ship unchecked; the run moves on to
     // other clients and comes back to this one at the end.
+    if (!responsivePreview.ok && responsivePreview.reason === 'check-crashed' && process.env.RESPONSIVE_GATE_ENFORCE !== 'false') {
+      console.error(`[responsive-preview] check crashed on ${page} (${marker}): ${responsivePreview.error}`);
+      return { ok: false, reason: 'check-crashed', error: 'The layout check failed on this page, so this was held, not shipped.' };
+    }
     if (!responsivePreview.ok && (responsivePreview.reason === 'unreachable' || responsivePreview.reason === 'browser-unavailable') && process.env.RESPONSIVE_GATE_ENFORCE !== 'false') {
       return { ok: false, reason: 'unreachable', error: 'The layout check could not run (the live page was unreachable, or no browser was available), so this was held, not shipped.' };
     }
@@ -1753,6 +1757,10 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
       .catch((err) => ({ ok: false, reason: 'unreachable', error: err.message }));
     // The check did not run (the live page was unreachable, or no browser slot was free): that is NOT a pass. Held and retried, exactly as the responsive check
     // above holds the same situation, rather than shipped unlooked-at. (Production's last 3 days: 3 browser-based runs skipped because every slot was busy.)
+    if (!style.ok && style.reason === 'check-crashed' && styleMode === 'enforce') {
+      console.error(`[style-fidelity] check crashed on ${page} (${marker}): ${style.error}`);
+      return { ok: false, reason: 'check-crashed', error: 'The style check failed on this page, so this was held, not shipped.' };
+    }
     if (!style.ok && ['unreachable', 'browser-unavailable'].includes(style.reason) && styleMode === 'enforce') {
       return { ok: false, reason: 'unreachable', error: 'The style check could not run (the live page was unreachable, or no browser was available), so this was held, not shipped.' };
     }

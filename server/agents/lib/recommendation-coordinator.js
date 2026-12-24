@@ -497,6 +497,22 @@ export async function syncFromGrounded(siteId, grounded) {
   }
 }
 
+async function moveToPageContent(siteId, gates, rec) {
+  const params = rec.params || {};
+  const gate = await gates.evaluate('expand-content', params).catch(() => null);
+  if (!gate || gate.drop) return false; // no page content route either: the row stays as it is, visible
+  const page = recommendationPageKey({ generatorId: 'expand-content', params });
+  if (!(await findOpenRecommendation(siteId, page, 'expand-content'))) {
+    await insertRecommendation(siteId, {
+      page, recommendationType: 'expand-content', issue: rec.issue, reason: rec.reason, params,
+      findingId: rec.finding_ids?.[0] ?? null, detectingAgent: rec.detecting_agents?.[0] ?? 'analyst-fusion', priority: rec.priority, expectedImpact: rec.expected_impact,
+      riskTier: gate.blockedReason ? 'manual' : riskTierForGenerator('expand-content'), blockedReason: gate.blockedReason, confidence: rec.confidence,
+    });
+  }
+  await closeRecommendation(rec.id);
+  return true;
+}
+
 // Re-validates every open, currently-BLOCKED recommendation against live
 // gate state — the same checks recommendation-gates.js runs when a finding
 // is first detected — and writes back whatever changed. This is the periodic
@@ -510,7 +526,7 @@ export async function syncFromGrounded(siteId, grounded) {
 // nothing ever revisited their block state after creation, even after the
 // underlying config (a url_file_map entry, a verified template) got fixed.
 //
-// Read-modify-write on rows that already exist — never inserts, never closes,
+// Read-modify-write on rows that already exist. Two gate answers end a row instead: page-moved closes it, page-already-shows-faq moves it to page content. It
 // never touches anything with status != 'open' (excluded by
 // listOpenBlockedRecommendations at the query level). A row this pass
 // couldn't verify this run (a transient API error — gates.evaluate throws,
@@ -582,7 +598,11 @@ export async function refreshBlockedRecommendations(siteId, { onlyDetectingAgent
     if (rec.blocked_reason?.startsWith(CAPABILITY_GAP_BLOCK_PREFIX)) continue;
     const gate = await gates.evaluate(rec.recommendation_type, rec.params || {}).catch(() => null);
     if (!gate) continue; // could not verify this run — leave the row untouched
-    // gate.drop (page proven gone) is deliberately not acted on here: closing
+    // The page now redirects elsewhere: a fix here could never be seen, and the new address gets its own findings. Left open it stayed blocked for ever.
+    if (gate.drop === 'page-moved') { await closeRecommendation(rec.id); updated++; continue; }
+    // The page already shows an FAQ, so a second one is never written. The need is real (the page is slipping), so it is done as new page content instead.
+    if (gate.drop === 'page-already-shows-faq') { if (await moveToPageContent(siteId, gates, rec)) updated++; continue; }
+    // Any other gate.drop (page proven gone) is deliberately not acted on here: closing
     // a recommendation is a lifecycle decision this refresh isn't scoped to
     // make — markRecommendationsUnfixable/closeStaleRecommendations already
     // own that for the recommendation types capable of producing a drop.
