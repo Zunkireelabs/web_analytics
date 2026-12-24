@@ -152,6 +152,8 @@ export function splitProtectedFileEdits(items, protectedFiles, { unknown = false
   if (unknown) return { items: [], held: (items || []).map((it) => ({ itemId: it.id, paths: ['(protected-page lookup unavailable — waiting for the next run)'] })) };
   const out = []; const held = [];
   for (const it of items || []) {
+    // One change across its files, already checked to keep every page's wording and title (site-file-repair.js keepsWording): it ships whole, ranking page or not.
+    if (it.finding_id?.startsWith('site-repair:')) { out.push(it); continue; }
     const edits = it.params?.edits || [];
     const heldEdits = edits.filter((e) => protectedFiles.has(e.path));
     if (!heldEdits.length) { out.push(it); continue; }

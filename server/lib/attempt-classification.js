@@ -108,6 +108,7 @@ const TRANSIENT_REASON_CODES = new Set([
   'client-build-check-unavailable',
   'client-build-check-pending',
   'unreachable',
+  'check-crashed', // our own page check failed: rewriting the content cannot change it
   'homepage-unreachable',
   'no-live-url',
   // Draft LIFECYCLE state, not content. learned-repair.js already carries

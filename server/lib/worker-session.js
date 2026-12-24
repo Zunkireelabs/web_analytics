@@ -144,6 +144,7 @@ export const STAGE_CAPS_MS = Object.freeze({
   'keyword-schedule': 25 * 60_000,
   'nightly-recheck': ((Number(process.env.NIGHTLY_RECHECK_BUDGET_MIN) || 45) + 10) * 60_000, // its own budget plus the grace its per-site limit already allows
   'failure-triage': 10 * 60_000,
+  'judge-keywords': 12 * 60_000, // its own 10 minute budget (cron.js) plus the call in progress
 });
 
 /** Races `fn` against `capMs`. Resolves { value } or { timedOut: true } (and the abandoned call's later rejection is swallowed). Records the stage name in state while it runs. */

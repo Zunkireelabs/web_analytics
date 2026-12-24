@@ -207,10 +207,10 @@ export async function retireBlogsForLanding(siteId, { query = null, deps = {} } 
   const { rows: recs } = await q(`SELECT id FROM recommendations WHERE site_id = $1 AND recommendation_type = 'blog-outline' AND status = 'open'`, [siteId]);
   for (const r of recs) { await q(`UPDATE recommendations SET status = 'dismissed', updated_at = now() WHERE id = $1 AND site_id = $2`, [r.id, siteId]); out.blogRecsDismissed++; }
   // Every client-requested topic that is approved but sits behind a BLOG recommendation (open, drafted or already merged to stage) or behind nothing yet goes back to the queue,
-  // where the schedule creates a landing page for it. A topic that already has a landing-page recommendation is not touched, so this is safe to run every day. A gap the
-  // system found itself is never touched.
+  // where the schedule creates a landing page for it. A topic that already has a landing-page recommendation is not touched, so this is safe to run every day. Keywords the
+  // system found are included: they become landing pages too (owner, 2026-12-24).
   const { rowCount } = await q(`UPDATE keyword_gaps SET status = 'pending_review', recommendation_id = NULL, schedule_batch = NULL, scheduled_for = NULL, ship_mode = NULL, target_page = NULL
-    WHERE site_id = $1 AND source = 'user_request' AND status = 'accepted'
+    WHERE site_id = $1 AND status = 'accepted'
       AND (recommendation_id IS NULL OR recommendation_id IN (SELECT id FROM recommendations WHERE site_id = $1 AND recommendation_type = 'blog-outline'))`, [siteId]);
   out.topicsRequeued = rowCount || 0;
   const { rows: drafts } = await q(`SELECT id FROM drafts WHERE site_id = $1 AND action_type = 'blog-outline' AND status = 'draft'`, [siteId]);
@@ -247,6 +247,9 @@ export async function enforceClientTopicsForSite(siteId, { site = null, query = 
   const subjects = await currentSubjects(siteId, { query });
   if (!subjects.length) return { enforced: false, ...synced };
   if (asLanding) {
+    // A topic from the client's document is the client's, whatever source its row says: ten of MOBILISE's fourteen were found marked as our own research (2026-12-24), so no
+    // landing page was ever made for them. The tag in the reason is written only by syncDocumentTopics.
+    await (query || await db())(`UPDATE keyword_gaps SET source = 'user_request' WHERE site_id = $1 AND reason LIKE '[doc %' AND source <> 'user_request'`, [siteId]);
     // Landing-page topics: no blog judge is involved. Every blog stops, the topics carry on as landing pages, and the stage blogs are removed in one PR once a landing page is merged.
     const retired = await retireBlogsForLanding(siteId, { query, deps });
     const cleanup = await cleanupStageBlogsForLanding(siteId, site, { query, deps });

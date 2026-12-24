@@ -430,7 +430,23 @@ async function recordDecisionOutcome(row, regressed) {
 // Due-driven sweep, mirroring fix-verification.js's runDueVerifications. One
 // row's failure never stops the rest — a single page's bad read should not
 // stall every other pending measurement behind it.
+// Posts merged before their address was recorded (or whose blog settings were completed later) get it now, so the system learns from them too.
+export async function recoverPostAddresses() {
+  const [{ getSiteById }, { newPostAddress }, { listPostsWithoutAddress, setImpactAddress }] = await Promise.all([
+    import('../../store/read.js'), import('../../implementers/lib/url-file-map.js'), import('../../store/fix-impact.js'),
+  ]);
+  const sites = new Map(); let recovered = 0;
+  for (const row of await listPostsWithoutAddress()) {
+    if (!sites.has(row.site_id)) sites.set(row.site_id, await getSiteById(row.site_id));
+    const url = newPostAddress(sites.get(row.site_id), row);
+    if (url) { await setImpactAddress(row.id, url); recovered++; }
+  }
+  if (recovered) console.log(`[fix-impact] ${recovered} published post(s) can now be measured: their address was worked out from the file they were written to`);
+  return recovered;
+}
+
 export async function runDueImpactMeasurements() {
+  await recoverPostAddresses().catch((err) => console.error('[fix-impact] could not work out post addresses:', err.message));
   const due = await getDueImpactMeasurements();
   const results = [];
   for (const row of due) {

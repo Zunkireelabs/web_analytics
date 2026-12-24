@@ -182,6 +182,7 @@ export function leadingIndicatorsFor(evidence = {}) {
   return { families, signals };
 }
 
+// On unless switched off: waiting for the measured loss is what it exists to avoid, and one indicator alone still never acts (MIN_CORROBORATION_TO_ACT).
 export function isLeadingIndicatorsEnabled(env = process.env) {
-  return env.LEADING_INDICATORS_ENABLED === 'true';
+  return env.LEADING_INDICATORS_ENABLED !== 'false';
 }

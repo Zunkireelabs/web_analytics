@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { extensionOf, validateRendering, validateRenderingBatch, checkClientBuildStatus, CLIENT_BUILD_CHECK_NAME } from './rendering-gate.js';
+import { extensionOf, resolveCapability, validateRendering, validateRenderingBatch, checkClientBuildStatus, CLIENT_BUILD_CHECK_NAME } from './rendering-gate.js';
 
 function siteWithCaps(renderCapabilities) {
   return { id: 1, name: 'Test Site', url_file_map: { renderCapabilities } };
@@ -11,6 +11,10 @@ test('extensionOf prefers a compound suffix over the last dot alone', () => {
   assert.equal(extensionOf('src/pages/about.md'), '.md');
   assert.equal(extensionOf('src/pages/about.njk'), '.njk');
   assert.equal(extensionOf('no-extension'), '');
+  const site = { url_file_map: { renderCapabilities: { extensions: { '.njk': { markdown: false }, '.md': { markdown: true } } } } };
+  assert.equal(resolveCapability(site, { path: 'src/index.zh.njk' }).capability.markdown, false);
+  assert.equal(resolveCapability(site, { path: 'src/blog/a.zh.md' }).capability.markdown, true);
+  assert.equal(resolveCapability(site, { path: 'src/a.zh.vue' }).capability, null);
 });
 
 test('non-markdown files (no contentFormat) always pass, regardless of config', async () => {

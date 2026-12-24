@@ -4,7 +4,7 @@
 // map matches, callers must treat that as an honest "not configured yet"
 // failure (reason: 'no-file-mapping'), not attempt a fallback guess.
 
-import { knownDomain, hostnameOf } from '../../agents/lib/site-domain.js';
+import { knownDomain, hostnameOf, siteOriginFor } from '../../agents/lib/site-domain.js';
 import { urlInScope } from '../../agents/lib/site-scope.js';
 import { JSON_EDIT_ACTIONS, jsonPostConfigFor } from './json-post-target.js';
 
@@ -700,6 +700,13 @@ export function newPostUrlFor(site, draft) {
   const file = draft.target_file_path || draft.content?.appliedFiles?.[0]?.filePath;
   if (file) return resolveNewContentUrlForFile(site, 'blog-outline', file);
   return resolveNewContentUrl(site, 'blog-outline', draft.content?.title || draft.content?.topic);
+}
+
+/** The full address of a merged blog post, or null (another kind of draft, or no address can be proven). */
+export function newPostAddress(site, draft) {
+  const path = draft?.action_type === 'blog-outline' ? newPostUrlFor(site, draft) : null;
+  const origin = path ? siteOriginFor(site) : null;
+  return origin ? new URL(path, origin).href : null;
 }
 
 // Where a page that SHOULD exist at `href` would have to be written, derived

@@ -10,6 +10,11 @@ import { callLLMForJson } from './llm.js';
 // implementation, so the extraction quality/wording is identical whichever
 // caller invokes it.
 
+// Only the two lesson scripts load this file, and they run on a laptop whose .env has no worker setting. All AI goes through the Claude worker (owner's rule, 2026-11-27),
+// so it is set here; with the worker offline the script says so instead of calling a paid API.
+process.env.LLM_WORKER_MODE = 'on';
+process.env.LLM_WORKER_FALLBACK = 'none';
+
 export const MAX_DIFF_CHARS = 6000;
 
 export function truncateDiff(diff) {

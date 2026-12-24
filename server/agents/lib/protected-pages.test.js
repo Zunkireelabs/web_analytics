@@ -135,6 +135,10 @@ describe('shared-queue lanes', () => {
     const clean = bundle([{ path: 'src/_includes/layouts/blog-post.njk', content: 'T' }]);
     assert.equal(splitProtectedFileEdits([clean], files).items[0], clean);
   });
+  test('a site repair is one change, checked when it was made: it ships whole, ranking page files included', () => {
+    const repair = { ...bundle([{ path: 'src/blog/a.md', content: 'A' }, { path: 'src/_includes/base.njk', content: 'B' }]), finding_id: 'site-repair:1' };
+    assert.deepEqual(splitProtectedFileEdits([repair], new Set(['src/blog/a.md'])), { items: [repair], held: [] });
+  });
   test('shared templates are never held, so a template repair is not frozen by a protected page', () => {
     const files = protectedFilePaths({}, pages, resolveFile);
     const tpl = bundle([{ path: 'src/_includes/layouts/blog-post.njk', content: 'T' }]);

@@ -297,11 +297,24 @@ export async function resumeStagedBatch(site, branchName, { staging = batchStagi
   if (!state || state.seeded != null) return { resumed: 0 };
   const saved = await staging.loadStaged(site.id, branchName);
   state.seeded = saved ? saved.entries.length : 0;
+  state.savedBefore = saved;
   if (!saved) return { resumed: 0 };
   for (const f of saved.files) state.files.set(f.path, f);
   state.entries.push(...saved.entries);
   recordFileOverlayWrites(site, branchName, saved.files);
   return { resumed: saved.files.length };
+}
+
+// Saves the open batch after each finished item. It used to be saved only when the pass ENDED, so a restart mid-pass (a deploy) lost every item finished
+// so far: 12 finished blogs on 2026-12-23. Best effort: the end of the pass saves or pushes everything anyway.
+export async function checkpointBatch(site, branchName, { staging = batchStaging } = {}) {
+  const state = activeBatches.get(branchName);
+  if (!state || state.baseSha == null || state.seeded == null || state.entries.length === state.seeded) return false;
+  try {
+    await staging.saveStaged(site.id, branchName, { files: Array.from(state.files.values()), entries: state.entries });
+    state.checkpointed = true;
+    return true;
+  } catch (err) { console.error(`[github-ops] could not save ${branchName} mid-pass: ${err.message}`); return false; }
 }
 
 // A staged file is a WHOLE file, and it can wait hours for the delivery. `base` is the live version it was made from: if the live file has changed since (a person's fix),
@@ -410,6 +423,11 @@ export async function endBatchPush(site, branchName, { hold = false, staging = b
     if (state.seeded != null) await staging.clearStaged(site.id, branchName).catch((err) => console.error(`[github-ops] staged batch for ${branchName} pushed but not cleared: ${err.message}`));
     return { ok: true, pushed: entries.length };
   } catch (err) {
+    // The caller now re-queues or drops this pass's drafts, so the saved batch goes back to what it held before the pass.
+    if (state.checkpointed) {
+      await (state.savedBefore ? staging.saveStaged(site.id, branchName, state.savedBefore) : staging.clearStaged(site.id, branchName))
+        .catch((e) => console.error(`[github-ops] could not restore the saved batch for ${branchName}: ${e.message}`));
+    }
     return persistedFailure('github-ops.endBatchPush', err, 'This batch of changes could not be pushed to GitHub right now — our team has been notified.');
   }
 }

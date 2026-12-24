@@ -37,7 +37,7 @@ describe('retireBlogsForLanding', () => {
     assert.deepEqual(abandoned, [[8874, 5], [8874, 6]]);
     const requeue = log.filter((l) => /UPDATE keyword_gaps SET status = 'pending_review'/.test(l.sql));
     assert.equal(requeue.length, 1);
-    assert.ok(/source = 'user_request'/.test(requeue[0].sql) && /status = 'accepted'/.test(requeue[0].sql) && /recommendation_type = 'blog-outline'/.test(requeue[0].sql));
+    assert.ok(/status = 'accepted'/.test(requeue[0].sql) && /recommendation_type = 'blog-outline'/.test(requeue[0].sql));
     assert.deepEqual(requeue[0].params, [8874]);
     assert.ok(!log.some((l) => /DELETE/i.test(l.sql)), 'nothing is deleted');
   });
@@ -81,4 +81,14 @@ describe('enforceClientTopicsForSite on a landing-page-topics site', () => {
     assert.equal(r.enforced, true); assert.equal(r.asLanding, true);
     assert.equal(r.blogRecsDismissed, 1); assert.equal(r.blogDraftsAbandoned, 1); assert.equal(r.cleanup.reason, 'no-landing-page-merged-yet');
   });
+});
+
+test('a document topic marked as our own research is given back to the client before the topics are queued', async () => {
+  const doc = { id: 2, name: 'Topics', content: 'x' };
+  const { query, log } = fakeDb({ docs: [doc], gaps: [{ topic: 'T', reason: `${docTag(2, await docHash('x'))} Angle: a` }] });
+  const r = await enforceClientTopicsForSite(8874, { site: LANDING, query, ask: {}, deps: { markDraftAbandoned: async () => true } });
+  assert.equal(r.asLanding, true);
+  const heal = log.findIndex((l) => /SET source = 'user_request'/.test(l.sql));
+  assert.ok(heal >= 0 && heal < log.findIndex((l) => /SET status = 'pending_review'/.test(l.sql)));
+  assert.match(log[heal].sql, /site_id = \$1 AND reason LIKE '\[doc %'/);
 });

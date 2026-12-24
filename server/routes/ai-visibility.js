@@ -7,6 +7,8 @@ import {
   setPromptDraft, setPromptShipError, findDraftByTopic,
 } from '../store/ai-recommendation.js';
 import { query } from '../db.js';
+import { getSiteById } from '../store/read.js';
+import { topicsAsLandingFor } from '../agents/lib/client-topics.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -59,7 +61,7 @@ router.post('/ai-visibility/ship', async (req, res, next) => {
     if (ids.length > MAX_SHIP) return res.status(400).json({ error: `Ship at most ${MAX_SHIP} prompts at a time.` });
     const marked = await requestPromptShip(req.siteId, ids);
     const results = { queued: marked.length, drafted: 0, failed: 0 };
-    if (req.body?.now) {
+    if (req.body?.now && !topicsAsLandingFor(await getSiteById(req.siteId))) { // a landing-page site writes no blogs: left for the daily run
       const { shipPromptDraft } = await import('../agents/lib/ai-visibility-ship.js');
       for (const p of marked) {
         const r = await shipPromptDraft(req.siteId, p, { findDraftByTopic, setPromptDraft, setPromptShipError });

@@ -387,6 +387,12 @@ describe('a deleted group sample (404/410) does not hold the rest of the group',
 });
 
 describe('findBareAddedBlock', () => {
+  test('a React page: the block inside our wrapper is judged, not the wrapper', () => {
+    const page = '<main>\n<p>Hi</p>\n</main>';
+    const wrap = (html) => page.replace('</main>', `<div suppressHydrationWarning dangerouslySetInnerHTML={{ __html: ${JSON.stringify(html)} }} />\n</main>`);
+    assert.equal(findBareAddedBlock(page, wrap('<section class="related"><h2>More</h2></section>')), null);
+    assert.equal(findBareAddedBlock(page, wrap('<ul>\n<li>bare</li></ul>')), 'ul');
+  });
   test('reads only the lines the edit added, and only the outermost block element', () => {
     const before = '<main>\n<p>Hi</p>\n</main>';
     assert.equal(findBareAddedBlock(before, before.replace('</main>', '<dl>\n<dt class="a">Q</dt>\n</dl>\n</main>')), 'dl');

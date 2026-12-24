@@ -117,6 +117,12 @@ export async function listByState(siteId, state, { limit = 500 } = {}) {
   return rows;
 }
 
+/** The newest item of any state for one finding: what a producer checks before preparing the same work again. */
+export async function latestForFinding(siteId, findingId) {
+  const { rows } = await query('SELECT * FROM shipping_queue WHERE site_id = $1 AND finding_id = $2 ORDER BY id DESC LIMIT 1', [siteId, findingId]);
+  return rows[0] || null;
+}
+
 export async function getQueueItem(id) {
   const { rows } = await query('SELECT * FROM shipping_queue WHERE id = $1', [id]);
   return rows[0] || null;

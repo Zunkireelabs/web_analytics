@@ -533,6 +533,12 @@ export default function DraftModal({ draft, siteId, onClose, onSaved, onDeleted 
               <Button variant="light" size="sm" onClick={() => onDeleted(draft.id)}>Close &amp; refresh</Button>
             </div>
           )}
+          {draft.status === 'draft' && draft.input?.heldForReview && (
+            <div className={`${CALLOUT} ${CALLOUT_TONE.info} flex items-start gap-2`}>
+              <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+              <span><span className="font-medium">Kept for your review, not published:</span> {draft.input.heldForReview}</span>
+            </div>
+          )}
           {draft.apply_error && (
             <div className={`${CALLOUT} ${CALLOUT_TONE.error} flex items-start gap-2`}>
               <AlertTriangle size={14} className="shrink-0 mt-0.5" />

@@ -153,13 +153,17 @@ async function generateFrontMatterLanding({ site, siteId, landingTarget, target,
   const system = 'You write a new page for a website by rewriting the text of one of its existing pages for a new topic. Return JSON with exactly the same keys, nesting and value types as the JSON given. '
     + 'Lists may be shorter or longer. Keep icon names, image file names, {placeholders} and site-internal links as they are unless a link is about the old topic. Never invent a price, number, review, client or credential: state only facts found in the JSON or the verified facts.';
   const user = `New topic: ${target}${context ? `\nSupporting data: ${context}` : ''}${productFacts ? `\n\nVERIFIED FACTS:\n${productFacts}` : ''}${designCorrections ? `\n\n${designCorrections}` : ''}\n\nEXISTING PAGE TEXT:\n${JSON.stringify(wanted)}`;
-  let fields;
-  try {
-    fields = await callLLMForJson(system, user, { task: 'content', maxTokens: 6000, generatorId: meta.id, siteId });
-  } catch (err) {
-    throw llmFailure(err, 'Landing page generation failed: model did not return valid JSON', { status: 400 });
+  let fields; let problem = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const retry = problem ? `\n\nYOUR LAST ANSWER WAS REJECTED: ${problem} ("page" is the top level). Return every key of the existing page, with the same nesting.` : '';
+    try {
+      fields = await callLLMForJson(system, user + retry, { task: 'content', maxTokens: 6000, generatorId: meta.id, siteId });
+    } catch (err) {
+      throw llmFailure(err, 'Landing page generation failed: model did not return valid JSON', { status: 400 });
+    }
+    problem = shapeProblem(wanted, fields);
+    if (!problem) break;
   }
-  const problem = shapeProblem(wanted, fields);
   if (problem) throw Object.assign(new Error(`Landing page generation failed: ${problem}.`), { status: 400 });
   const content = { target, headline: fields.title, metaTitle: fields.title, metaDescription: fields.description, sections: fieldSections(fields), fields, referencePage: landingTarget.referencePage, groundingContext: [context, productFacts, JSON.stringify(wanted)].filter(Boolean).join('\n\n') };
   return { content, summary: `Landing page draft for "${target}" (same template as ${landingTarget.referencePage})` };

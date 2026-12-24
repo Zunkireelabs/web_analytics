@@ -342,6 +342,8 @@ jobs:
             # Findings only: the Data Analyst never asks the app to generate drafts (both entry points check this). The app's
             # unified generator owns every fix. Python->app parity was verified end to end before this was set.
             ANALYST_DRAFT_TRIGGER=off
+            # Next-week predictions (page decline, keyword growth, weekly forecast): written by the nightly pass, labelled and gated on their own track record.
+            PREDICTIONS_ENABLED=true
             ENVEOF
 
             docker compose build

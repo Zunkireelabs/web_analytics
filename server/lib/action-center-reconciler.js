@@ -238,6 +238,7 @@ async function reclaimStalledDrafts(siteId, { idleHours, apply, log }) {
       WHERE site_id = $1
         AND ${SITE_IS_PERSON_DRIVEN_SQL}
         AND (status = ANY($2) OR (status = 'submitted_for_approval' AND source = 'auto-remediation'))
+        AND (input->>'heldForReview' IS NULL OR updated_at < now() - interval '14 days') -- kept for a person (keepDraftForReview), then tried afresh
         AND pr_number IS NULL
         AND updated_at < now() - ($3 || ' hours')::interval
       ORDER BY updated_at ASC`,

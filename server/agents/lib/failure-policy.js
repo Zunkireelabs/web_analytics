@@ -207,7 +207,7 @@ export function classifyRefusal(err) {
   const reason = String(err?.reason || '');
   if (/^(no-file-mapping|no-insertion-marker|no-markers|needs-input|missing-input|unverified-placeholder-field)/i.test(reason) || /-id-missing$/.test(reason)) return REFUSAL_KIND.NEEDS_INPUT;
   if (/^awaiting-human-review/i.test(reason)) return REFUSAL_KIND.HUMAN_APPROVAL_REQUIRED;
-  if (/^(draft-reset|ga4-lookup-unavailable)/i.test(reason)) return REFUSAL_KIND.TEMPORARY_EXTERNAL;
+  if (/^(draft-reset|ga4-lookup-unavailable|unreachable$|browser-unavailable|check-crashed)/i.test(reason)) return REFUSAL_KIND.TEMPORARY_EXTERNAL;
   if (/shared (template|layout)|unsupported/i.test(reason)) return REFUSAL_KIND.UNSUPPORTED;
   return REFUSAL_KIND.GENERATOR_DEFECT;
 }

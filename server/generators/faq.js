@@ -99,7 +99,7 @@ export function visibleFaqItems(analysis) {
 /** New questions for a page that already shows its own FAQ are refused at publish every time (schema must match what is shown), so they are never drafted. */
 export function refuseSecondFaq(fetched, page) {
   if (!fetched?.ok || !fetched.analysis?.faqVisibleItems?.length) return;
-  throw Object.assign(new Error(`"${page}" already shows its own FAQ, so no second set of questions was written.`), { status: 400, userFacing: true, refusal: true });
+  throw Object.assign(new Error(`"${page}" already shows its own FAQ, so no second set of questions was written.`), { status: 400, userFacing: true, refusal: true, alreadyResolved: true, reason: 'page-has-own-faq' });
 }
 
 // params: { page?: string, query?: string, topic?: string, schemaType?: string }

@@ -60,6 +60,8 @@ async function dataObjectRoute(site, pageUrl, actionType) {
 
 export async function checkExpandContentStructuralFit(site, pageUrl, { actionType = 'expand-content', fetchLayout = layoutSlotsContent, dataObject = dataObjectRoute } = {}) {
   if (!site?.repo_owner || !site?.repo_name) return null;
+  // A post kept as its own JSON file is edited there (json-post-edit), not in the page file: judging the route file refused every such post (it matched the site's catch-all route).
+  if (resolveAdapter(site, pageUrl, actionType)?.id === 'json-post-edit') return { ok: true };
   const filePath = resolveFile(site, pageUrl);
   if (!filePath) return null;
 

@@ -1,4 +1,5 @@
 import { listAllCompetitorDomains } from '../../store/competitor-profiles.js';
+import { classifyCandidateKind } from './competitor-category.js';
 
 // The single, reusable "is this URL a configured competitor for THIS site"
 // answer — every generator that can produce an outbound link (blog-outline,
@@ -49,6 +50,9 @@ export function normalizeHost(urlOrDomain) {
 // empty Set, which means "nothing gets blocked" (fail open on infra
 // failure / missing config) rather than "generation is blocked" or, worse,
 // silently reusing whatever the last-looked-up site's domains were.
+// Old discovery runs stored the ministry a page is ABOUT as a rival (moest.gov.np for Admizz): its name may be used and its page cited.
+const NEVER_RIVALS = new Set(['government', 'embassy', 'social-platform']);
+
 export async function getCompetitorDomainSet(siteId) {
   if (!siteId) return new Set();
   const hit = cache.get(siteId);
@@ -65,7 +69,7 @@ export async function getCompetitorDomainSet(siteId) {
     rows
       .filter((r) => r.excluded_reason == null)
       .map((r) => normalizeHost(r.domain))
-      .filter(Boolean)
+      .filter((d) => d && !NEVER_RIVALS.has(classifyCandidateKind(d).kind))
   );
   cache.set(siteId, { domains, expiresAt: Date.now() + CACHE_TTL_MS });
   return domains;

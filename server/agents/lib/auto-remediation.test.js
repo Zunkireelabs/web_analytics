@@ -33,7 +33,7 @@ let site;
 let spentToday;
 let fileEditsSpentToday; // countShippedFileEditsToday's return — the file-edits-only slice of spentToday
 let recentDraftTypes; // action_types with a draft inside the pacing window
-const calls = { generated: [], approved: [], prsOpened: [], closed: [], blocked: [], findingOrigins: [], batchFinalizeCalls: [], abandoned: [] };
+const calls = { generated: [], approved: [], prsOpened: [], closed: [], blocked: [], findingOrigins: [], batchFinalizeCalls: [], abandoned: [], kept: [] };
 // When set, submitDraftForApproval refuses (as it really does for any status
 // outside 'draft'/'edited') and getDraft reports this status — the shape a
 // draft left stranded by an earlier failed apply() actually has.
@@ -94,6 +94,7 @@ function reset() {
   calls.findingOrigins = [];
   calls.batchFinalizeCalls = [];
   calls.abandoned = [];
+  calls.kept = [];
   calls.retryable = [];
   calls.branchPushRetries = [];
   stuckDraftStatus = null;
@@ -170,6 +171,7 @@ mock.module(resolve('../../store/drafts.js'), {
     getDraft: async (siteId, draftId) => ({ id: draftId, status: stuckDraftStatus || 'draft', branch_name: stuckDraftBranch }),
     updateDraft: async () => null,
     markDraftAbandoned: async (siteId, draftId, reason) => { calls.abandoned.push({ draftId, reason }); },
+    keepDraftForReview: async (siteId, draftId, reason) => { calls.kept.push({ draftId, reason }); return { id: draftId, status: 'draft' }; },
     // The retryable-in-place counterpart: records the failure without
     // abandoning, so a transient batch failure leaves the draft for the next
     // run. Tracked separately from `abandoned` precisely because the whole
@@ -2171,6 +2173,21 @@ describe('shipDraftForRecommendation — the worker repairs a draft the final de
     assert.equal(generatedParams.length, 4);
   });
 
+  test('the daily run keeps the last version as a draft with the reason, instead of throwing it away', async () => {
+    applyFailureMessageOn = () => REFUSAL;
+    await assert.rejects(shipDraftForRecommendation(1, { generatorId: 'faq', params: {}, findingId: 'f1', source: 'auto-remediation', keepRefused: true }),
+      (e) => e.reason === 'page-design-integrity-failed' && calls.kept.at(-1)?.draftId === e.keptDraftId && /faq-x/.test(calls.kept.at(-1).reason));
+    assert.equal(generatedParams.length, 4);
+    assert.equal(calls.kept.length, 1, 'only the last version is kept');
+  });
+
+  test('refused before a draft exists (the generator already corrected itself three times): not repeated', async () => {
+    generateError = () => Object.assign(new Error('could not be generated cleanly'), { status: 502, userFacing: true, refusal: true, reason: 'quality-gate-exhausted' });
+    await assert.rejects(shipDraftForRecommendation(1, { generatorId: 'landing-page', params: {}, findingId: 'f1', source: 'auto-remediation', keepRefused: true }), (e) => e.reason === 'quality-gate-exhausted');
+    assert.equal(generateAttempts, 1);
+    assert.equal(calls.kept.length, 0);
+  });
+
   test('a generator that writes no wording (schema) is not rewritten', async () => {
     applyFailureMessageOn = () => REFUSAL;
     await assert.rejects(shipDraftForRecommendation(1, { generatorId: 'schema', params: {}, findingId: 'f1', source: 'auto-remediation' }), (e) => e.reason === 'page-design-integrity-failed');
@@ -2228,6 +2245,8 @@ describe('urgencyRank', () => {
   test('internal links, then FAQs, then high / analyst / blogs due today, then the rest', async () => {
     const { urgencyRank, URGENCY_OTHER } = await import('./auto-remediation.js');
     assert.equal(urgencyRank({ recommendation_type: 'internal-links' }), 0);
+    assert.equal(urgencyRank({ recommendation_type: 'internal-links', detecting_agents: ['link-growth'], priority: 'low' }), URGENCY_OTHER, 'growth work never goes ahead of real problems');
+    assert.equal(urgencyRank({ recommendation_type: 'internal-links', detecting_agents: ['link-growth'], priority: 'high' }), 2, 'a declining page is helped today');
     assert.equal(urgencyRank({ recommendation_type: 'faq' }), 1);
     assert.equal(urgencyRank({ recommendation_type: 'meta-title', priority: 'high' }), 2);
     assert.equal(urgencyRank({ id: 7, recommendation_type: 'meta-title' }, new Set([7])), 2);

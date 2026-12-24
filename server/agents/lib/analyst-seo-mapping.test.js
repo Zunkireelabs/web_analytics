@@ -181,8 +181,8 @@ describe('opportunityDraftEligibility — generator mapping', () => {
   });
 
   for (const type of ['page1-opportunity', 'content-expansion']) {
-    test(`${type} -> expand-content (a coverage/depth problem, no query needed)`, () => {
-      const action = opportunityDraftEligibility(site, opp({ type }));
+    test(`${type} -> expand-content (a coverage/depth problem; works without a query)`, () => {
+      const action = opportunityDraftEligibility(site, opp({ type, query: null }));
       assert.equal(action.generatorId, 'expand-content');
       assert.deepEqual(action.params, { page: 'https://example.com/page' });
     });

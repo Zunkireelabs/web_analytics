@@ -54,6 +54,13 @@ describe('competitor-prominence — findCompetitorProminenceIssues / quality-gat
     ],
   };
 
+  test('a ministry stored as a rival, and the client\'s own name on another domain, are not competitors', async () => {
+    for (const d of ['moest.gov.np', 'zunkiree.com']) await upsertCompetitorProfile(site.id, d, {}, new Date(), null);
+    _clearCompetitorPolicyCache();
+    const { issues } = await findCompetitorProminenceIssues({ title: 'Apply for the NOC at noc.moest.gov.np', body: 'moest.gov.np moest.gov.np' }, site.id);
+    assert.deepEqual(issues, []);
+  });
+
   test('a real comparison that names a competitor but keeps the client dominant passes clean', async () => {
     const { issues } = await findCompetitorProminenceIssues(legitimateComparison, site.id);
     assert.deepEqual(issues, []);

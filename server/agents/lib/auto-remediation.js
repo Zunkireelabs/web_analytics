@@ -6,13 +6,13 @@ import { deliveryHeld } from '../../lib/worker-session.js';
 import { makePageSourceResolver } from '../../implementers/lib/page-source-resolver.js';
 import { listOpenRecommendations, closeRecommendation, blockRecommendation, refreshRecommendationBlockState } from '../../store/recommendations.js';
 import { attemptSummaryByFinding } from '../../store/recommendation-attempts.js';
-import { getDraft, getDraftedFindingIds, getPendingDraftFilePaths, submitDraftForApproval, updateDraft, markDraftAbandoned, recordMergeFailure, requeueUnpushedBatchDraft } from '../../store/drafts.js';
+import { getDraft, getDraftedFindingIds, getPendingDraftFilePaths, submitDraftForApproval, updateDraft, markDraftAbandoned, keepDraftForReview, recordMergeFailure, requeueUnpushedBatchDraft } from '../../store/drafts.js';
 import { getSiteById } from '../../store/read.js';
 import { recordItemOutcome } from '../../lib/delivery-cycle.js';
 import { workerSessionTimezone } from '../../lib/worker-session.js';
 import { resolveFile, resolveMarkers } from '../../implementers/lib/url-file-map.js';
 import { generateDraft, approveAndPublishDraftUnattended, autoSelectMetaTitle, finalizeBatchPr, pushDraftBranch, openDraftPr } from '../../routes/action-center.js';
-import { baseBranch, batchBranchName, beginBatchPush, resumeStagedBatch, pushDraftBranch as pushFileEditsOntoBatch } from '../../implementers/lib/github-ops.js';
+import { baseBranch, batchBranchName, beginBatchPush, checkpointBatch, resumeStagedBatch, pushDraftBranch as pushFileEditsOntoBatch } from '../../implementers/lib/github-ops.js';
 import { validateNoOpenPrCollision } from '../../implementers/lib/open-pr-collision-gate.js';
 import { classifyRecommendation, AUTONOMY_DECISION } from './autonomy-decision.js';
 import { getLearnedConfidenceMap, recordOutcome, PROBATION_COOLDOWN_MS } from './generator-learning.js';
@@ -357,13 +357,13 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
   // topics that already passed (client-specific business relevance, no duplicate, no cannibalisation, real evidence) and a rejected topic never takes one of
   // the slots. BLOG_EVIDENCE_GATE: 'log' (default) records every decision and changes nothing; 'enforce' filters; 'off' skips. Blogs on a normal day are
   // dropped by the blog-day rule anyway, so they are not judged then. Any failure here is contained inside the gate (log: ignored, enforce: blogs held).
-  // What no rewrite can fix, the worker fixes in the site's own files, as a pull request a person merges (site-file-repair.js).
-  // `act`: only a real fixing run may open a pull request or search for topics; the pipeline's selection step must change nothing outside.
-  if (act && workerLed && !isReviewFirst(site)) {
+  // What no rewrite can fix, the worker fixes in the site's own files; the edits join the day's one pull request (site-file-repair.js).
+  // `act`: only a real fixing run may prepare a repair or search for topics; the pipeline's selection step must change nothing outside.
+  if (act && workerLed && !isReviewFirst(site) && !protectedPages.unknown) { // not knowing which pages rank: next run
     const { repairSiteFiles } = await import('./site-file-repair.js');
     const llm = async (system, user) => (await import('../../llm.js')).callLLMForJson(system, user, { task: 'content', maxTokens: 8000, siteId });
-    const url = await repairSiteFiles(site, rows, { resolveFile, llm });
-    if (url) console.log(`[auto-remediation] ${clientLabel}: site files repaired for a blocked item, awaiting review: ${url}`);
+    const n = await repairSiteFiles(site, rows, { resolveFile, llm, ranking: [...protectedPages.pages] });
+    if (n) console.log(`[auto-remediation] ${clientLabel}: ${n} site file repair(s) added to the day's batch.`);
   }
 
   let gatedEligible = eligible;
@@ -418,9 +418,17 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
   // Each item's last attempt: the worker is told why it was refused, and what was tried today goes behind what was not.
   const attempts = workerLed ? await attemptSummaryByFinding(siteId).catch(() => new Map()) : new Map();
   // A generator's own refusal (quality-gate-exhausted, not enough page text) leaves no draft and so no attempt row: it is read from generator_outcomes.
-  const refusedToday = new Set(workerLed ? (await query(
-    `SELECT DISTINCT recommendation_id FROM generator_outcomes WHERE site_id = $1 AND recommendation_id IS NOT NULL AND outcome <> 'shipped' AND created_at > now() - interval '12 hours'`, [siteId],
-  ).catch(() => ({ rows: [] }))).rows.map((r) => Number(r.recommendation_id)) : []);
+  const outcomesToday = workerLed ? (await query(
+    `SELECT recommendation_id, outcome, detail, created_at FROM generator_outcomes WHERE site_id = $1 AND recommendation_id IS NOT NULL AND outcome <> 'shipped' AND created_at > now() - interval '12 hours'`, [siteId],
+  ).catch(() => ({ rows: [] }))).rows : [];
+  const refusedToday = new Set(outcomesToday.map((r) => Number(r.recommendation_id)));
+  // Refused today for a fault of its own: the next pass would only hear the same answer (2026-12-24: 20 items refused up to 5 times each, hours of worker time).
+  const answeredToday = refusedAlreadyToday(outcomesToday);
+  if (answeredToday.size) {
+    const before = candidates.length;
+    candidates = candidates.filter((r) => !answeredToday.has(Number(r.id)));
+    if (candidates.length < before) console.log(`[auto-remediation] ${clientLabel}: ${before - candidates.length} item(s) already refused today — tried again tomorrow, not every pass.`);
+  }
   const triedToday = (r) => Number(refusedToday.has(Number(r.id)) || Date.now() - new Date(attempts.get(r.finding_ids?.[0])?.lastAt || 0).getTime() < 12 * 3_600_000);
 
   // Daily budget. `remaining` can go negative if the limit was lowered
@@ -993,7 +1001,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
         // Owner, 2026-12-23: only a review-first site (MOBILISE) waits for approval. Every other site's fix goes straight into its PR,
         // ranking pages included; a person still merges that PR.
         reviewFirst,
-        holdUnknownPageType: false,
+        holdUnknownPageType: false, keepRefused: true,
         site,
       }));
 
@@ -1031,6 +1039,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
         continue;
       }
       pending.push({ rec, draft: approved });
+      await checkpointBatch(site, branchName); // a restart mid-pass must not lose this item
       liftQuarantine(rec.recommendation_type); // a real commit landed: the probe worked, so this generator is no longer held back
       //
       // shipped++ and recordOutcome('shipped', ...) now happen after this
@@ -1229,7 +1238,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
         generatorId: item.generator_id, params: item.params, findingId: item.finding_id,
         source: SOURCE, findingOrigin: 'learned-repair', memoryRefId: item.memory_ref_id,
         waitForDesignAgent: true, deferPr: true, batchBranch: branchName,
-        holdUnknownPageType: false, site,
+        holdUnknownPageType: false, keepRefused: true, site,
       });
       // Page type could not be identified: the draft is left for a person. The queue item is released as not-retryable (it would
       // only find the same draft and hold it again every run), and it is NOT recorded as a failure of the borrowed repair, which
@@ -1533,11 +1542,22 @@ export async function shipDraftForRecommendation(siteId, options) {
     try {
       return await draftAndShip(siteId, opts, made);
     } catch (err) {
-      if (rewrites >= REWRITE_ROUNDS || !isRewritableRefusal(opts.generatorId, err)) {
+      // No draft: the refusal came before anything was written, or after the generator's own three corrected attempts and repair (quality-gate-exhausted). There is
+      // no text to correct, and repeating it cost 16 worker calls an item.
+      if (rewrites >= REWRITE_ROUNDS || !made.draft || !isRewritableRefusal(opts.generatorId, err)) {
         // A refusal because the block brought design the page does not have means the site's captured design has no component of its own for it (a standard one was built).
         // Asking for a fresh capture is what lets the NEXT attempt use the site's own component, instead of the same refusal every day. Best effort, never changes the outcome;
         // the request itself is queued once and rate-limited (design-block-repair.js).
         if (made.draft && (err.reason === 'page-design-integrity-failed' || err.reason === 'design-integrity-failed')) await requestRecaptureAfterIntegrityRefusal(siteId, made.draft);
+        // Rewritten as often as allowed and still refused: the last version waits for a person with the reason, never thrown away. Nothing is published, and the
+        // refusal is still thrown, so the run's own counting (a kind refused twice the same way is not tried on every page) is unchanged.
+        if (opts.keepRefused && made.draft && isRewritableRefusal(opts.generatorId, err)) {
+          const kept = await keepDraftForReview(siteId, made.draft.id, sanitizeForCustomer(err.message, err.reason || 'refused')).catch(() => null);
+          if (kept) {
+            console.log(`[auto-remediation] site ${siteId} ${opts.generatorId}: draft #${kept.id} still refused after ${rewrites} rewrite(s) (${err.reason || 'refused'}) — kept as a draft for review`);
+            err.keptDraftId = kept.id;
+          }
+        }
         throw err;
       }
       // The refused draft has to go first: generateDraft would hand the same one straight back.
@@ -1808,7 +1828,8 @@ export const isHighPriority = (r) => r?.priority === 'high';
 // The day's order (owner, 2026-12-08). Everything below URGENCY_OTHER is done today, outside the budget.
 export const URGENCY_OTHER = 3;
 export function urgencyRank(r, analystIds = new Set()) {
-  if (r?.recommendation_type === 'internal-links') return 0;
+  // A growth link (link-growth.js) fills the room real problems leave, so it is not ahead of them; one for a declining page is high priority and is done today below.
+  if (r?.recommendation_type === 'internal-links' && !r.detecting_agents?.includes('link-growth')) return 0;
   if (r?.recommendation_type === 'faq') return 1;
   // A blog still here passed today's pacing (prompt day: up to PROMPT_DAY_MAX AI-visibility prompt blogs; blog day: the blog batch), so it is due today; it used to
   // lose its slot to fixes on growth score, which is how a prompt day could ship no prompt blog at all.
@@ -1817,6 +1838,12 @@ export function urgencyRank(r, analystIds = new Set()) {
 }
 
 const REWRITE_ROUNDS = 3;
+const PROCESS_STARTED_AT = Date.now() - process.uptime() * 1000;
+/** Pure. Items refused since `since` for a reason of their own. An outage or a missing setting is not one (a check that crashes on a page crashes again), and a deploy (new process) gives everything a fresh try. */
+export function refusedAlreadyToday(outcomes, since = PROCESS_STARTED_AT) {
+  return new Set(outcomes.filter((o) => o.outcome === 'refused' && new Date(o.created_at).getTime() > since
+    && (!o.detail || o.detail === 'check-crashed' || classifyAbandonReason(o.detail).retryPolicy === RETRY_POLICY.ITEM_DEFECT)).map((o) => Number(o.recommendation_id)));
+}
 // Generators whose prompt carries params.designCorrections (generators/lib/design-corrections.js). The others (schema) write no wording, so a
 // rewrite would change nothing: for them the design re-capture is the fix.
 // shortcut: hand-kept list; add a generator here when it starts reading designCorrections.

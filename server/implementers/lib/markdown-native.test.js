@@ -227,5 +227,6 @@ describe('SRANK-49: the title check reads Windows line endings and the layout, a
   test('front matter is recognised in any file, CRLF included', () => {
     assert.equal(hasFrontMatter(crlf), true);
     assert.equal(hasFrontMatter('<html>'), false);
+    assert.equal(hasFrontMatter("---\nimport Layout from '../layouts/Layout.astro';\n---\n<Layout title=\"x\">"), false); // SuperRank's homepage: code, not page data
   });
 });

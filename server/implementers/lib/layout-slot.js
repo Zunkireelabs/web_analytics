@@ -11,7 +11,7 @@
 
 import { getFileContent, defaultBranchName } from '../../github/client.js';
 
-const LAYOUT_DIRS = ['_includes', '_layouts', 'layouts', 'includes'];
+const LAYOUT_DIRS = ['_includes', '_includes/layouts', '_layouts', 'layouts', 'includes'];
 
 /** Pure. The `layout:` value of a page's front matter, or null. A layout of `false`/`null`/`none` means no layout. */
 export function frontMatterLayout(fileContent) {
@@ -108,19 +108,35 @@ export function layoutTitleKeys(layoutSource) {
   if (!t) return null;
   const keys = [];
   for (const m of t[1].matchAll(/\{\{-?\s*([\s\S]*?)\s*-?\}\}/g)) {
-    for (const part of m[1].split('|')[0].split(/\s+or\s+|\|\|/)) { const k = part.trim(); if (/^[A-Za-z_]\w*$/.test(k) && !keys.includes(k)) keys.push(k); }
+    for (const part of m[1].split('|')[0].replace(/[()]/g, ' ').split(/\s+or\s+|\|\|/)) { const k = part.trim(); if (/^[A-Za-z_]\w*$/.test(k) && !keys.includes(k)) keys.push(k); }
   }
   return keys;
 }
 
+/** The layout a page gets from its folder's data file (Eleventy: src/blog/blog.json), nearest folder first, when its own front matter names none. */
+// shortcut: JSON data files only, add .11tydata.js when a client's site sets its layout there
+async function folderLayout(site, pageFilePath, fetchFile, ref) {
+  const dirs = String(pageFilePath || '').split('/').slice(0, -1);
+  for (let i = dirs.length; i > 0; i--) {
+    for (const ext of ['11tydata.json', 'json']) {
+      const file = await fetchFile(site, `${dirs.slice(0, i).join('/')}/${dirs[i - 1]}.${ext}`, ref).catch(() => null);
+      try { const { layout } = JSON.parse(file?.content || '{}'); if (typeof layout === 'string' && layout) return layout; } catch { /* not a data file */ }
+    }
+  }
+  return null;
+}
+
 /**
- * The keys the page's layout chain prints in <title> (layoutTitleKeys), following each layout's own `layout:` up to 4 levels (blog-post.njk -> base.njk).
- * Never throws: a layout that cannot be read is null, nothing proven.
+ * The layout file that prints the page's <title>, as { path, content, keys } (layoutTitleKeys), following each layout's own `layout:` up to 4 levels
+ * (blog-post.njk -> base.njk). Never throws: a layout that cannot be read is null, nothing proven.
  */
-export async function layoutTitleKeysFor(site, pageContent, pageFilePath, { fetchFile = getFileContent, ref = defaultBranchName(site) } = {}) {
+export async function titleLayoutFor(site, pageContent, pageFilePath, { fetchFile = getFileContent, ref = defaultBranchName(site) } = {}) {
+  const read = async (...a) => fetchFile(...a);
   let content = pageContent; let from = pageFilePath;
   for (let depth = 0; depth < 4; depth++) {
-    const layout = frontMatterLayout(content);
+    const ownFm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(content || ''))?.[1];
+    const layout = frontMatterLayout(content)
+      || (depth === 0 && ownFm !== undefined && !/^layout\s*:/m.test(ownFm) ? await folderLayout(site, pageFilePath, read, ref) : null);
     if (!layout) return null;
     let file = null; let at = null;
     for (const path of layoutCandidatePaths(from, layout)) {
@@ -129,8 +145,11 @@ export async function layoutTitleKeysFor(site, pageContent, pageFilePath, { fetc
     }
     if (file?.content == null) return null;
     const keys = layoutTitleKeys(file.content);
-    if (keys) return keys;
+    if (keys) return { path: at, content: file.content, keys };
     content = file.content; from = at;
   }
   return null;
 }
+
+/** The front-matter keys that layout prints in <title>, or null. */
+export const layoutTitleKeysFor = async (...args) => (await titleLayoutFor(...args))?.keys ?? null;

@@ -315,20 +315,22 @@ describe('landingPlanFor: a site that turns client topics into landing pages', a
   });
 });
 
-describe('SRANK-49: a landing-page site writes no blogs, and only its client topics become landing pages', async () => {
+describe('SRANK-49: a landing-page site writes no blogs', async () => {
   const { assignBlogSlots } = await import('./keyword-schedule.js');
-  const { planOnLandingSite, queuePromptBlogRecommendation } = await import('./analyst-seo-mapping.js');
+  const { planOnLandingSite, queuePromptBlogRecommendation, samePageTopic } = await import('./analyst-seo-mapping.js');
   const LANDING = { url_file_map: { newContentTargets: { 'landing-page': { mode: 'clone-sibling', topicsAsLandingPages: true } } } };
   const PLAIN = { url_file_map: { newContentTargets: { 'landing-page': { dir: 'src/pages' } } } };
   test('no blog days are booked on a landing-page site (returns before touching the database)', async () => {
     assert.deepEqual(await assignBlogSlots(8874, LANDING), { booked: 0 });
   });
-  test('an AI-visibility prompt does not become a blog on a landing-page site (returns before touching the database)', async () => {
-    const r = await queuePromptBlogRecommendation(8874, LANDING, { id: 1, prompt_text: 'best cloud partner', source: 'probe' });
-    assert.equal(r.ok, false);
-    assert.match(r.error, /^held:/);
+  test('a prompt about a past year is dropped, and prompts one page would answer are recognised', async () => {
+    const r = await queuePromptBlogRecommendation(8874, LANDING, { id: 1, prompt_text: 'B2B marketing trends for 2024', source: 'probe' });
+    assert.match(r.error, /past year/);
+    assert.equal(samePageTopic('B2B marketing agency in Bangalore', 'What are the best B2B marketing agencies in Bangalore?'), true);
+    assert.equal(samePageTopic('B2B marketing agency Seattle', 'B2B marketing agency in Bangalore'), false);
+    assert.equal(samePageTopic('B2B marketing agency Singapore', 'B2B marketing agency Seattle'), false);
   });
-  test("a client's topic becomes a landing page; a system-found keyword is NOT assumed to (owner's call)", () => {
+  test("a client's topic is planned as a landing page at once; a system-found keyword passes its own checks first", () => {
     assert.equal(planOnLandingSite(LANDING, { source: 'user_request' }, null), 'landing');
     assert.equal(planOnLandingSite(LANDING, { source: 'gsc' }, null), null);
     assert.equal(planOnLandingSite(LANDING, { source: 'trend_radar' }, null), null);

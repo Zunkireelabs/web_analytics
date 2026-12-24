@@ -75,6 +75,17 @@ export async function scheduleImpactMeasurement(siteId, { draftId, pageUrl, gene
   return rows[0] || null;
 }
 
+/** Merged blog posts whose measurement was written off because no address was recorded, with what is needed to work it out. */
+export async function listPostsWithoutAddress() {
+  const { rows } = await query(
+    `SELECT f.id, f.site_id, d.action_type, d.target_file_path, d.content FROM fix_impact f JOIN drafts d ON d.id = f.draft_id
+      WHERE f.status = 'unmeasurable' AND f.page_url IS NULL AND f.generator_id = 'blog-outline'`);
+  return rows;
+}
+export async function setImpactAddress(id, pageUrl) {
+  await query(`UPDATE fix_impact SET page_url = $2, status = 'pending', delta = NULL WHERE id = $1 AND status = 'unmeasurable'`, [id, pageUrl]);
+}
+
 export async function getDueImpactMeasurements(limit = 50) {
   const { rows } = await query(
     `SELECT * FROM fix_impact
@@ -118,9 +129,10 @@ export async function getPageSearchTotals(siteId, page, start, end) {
             CASE WHEN SUM(impressions) = 0 THEN NULL
                  ELSE ROUND(SUM(position * impressions) / SUM(impressions), 2) END AS avg_position
        FROM gsc_breakdown
-      WHERE site_id = $1 AND dim_type = 'page' AND dim_value = $2
+      WHERE site_id = $1 AND dim_type = 'page' AND dim_value = ANY($2::text[])
         AND date BETWEEN $3 AND $4`,
-    [siteId, page, start, end]
+    // Search Console reports whichever form the site serves; our record may have the other one.
+    [siteId, [String(page).replace(/\/+$/, ''), `${String(page).replace(/\/+$/, '')}/`], start, end]
   );
   const r = rows[0];
   if (!r || !r.impressions) return null;

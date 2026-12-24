@@ -1,5 +1,6 @@
 import { test, describe, mock } from 'node:test';
 import assert from 'node:assert/strict';
+import { liveDataRouteOf } from '../../implementers/lib/action-scope.js';
 
 const resolve = (p) => new URL(p, import.meta.url).href;
 
@@ -622,6 +623,16 @@ describe('createRecommendationGates — Zennly pages that were blocked for no go
     const run = (moved) => createRecommendationGates(1, site, { ...neutralDeps(), fetchFile, checkPageMoved: async () => moved }).evaluate('meta-title', { page: 'https://acme.com/nepal' });
     assert.equal((await run(true)).drop, 'page-moved'); assert.match((await run(false)).blockedReason, /shared template/);
   });
+  test('a page the site builds from live data names the route file to improve; one with no route of its own stays a shared-template block', async () => {
+    const own = 'src/app/(shop)/areas/[area]/[service]/page.tsx';
+    const s = { ...site, url_file_map: { patterns: [{ match: '^/(.+)/?$', file: 'src/app/(shop)/[...unmatched]/page.tsx' }] } };
+    const run = (path) => createRecommendationGates(1, s, {
+      ...neutralDeps(), checkPageMoved: async () => false, fetchTree: async () => ({ files: [own, 'src/app/(shop)/areas/[area]/page.tsx'], truncated: false }), fetchFile: async (_s, f) => ({ content: f === own ? 'export async function generateMetadata() {}' : 'x' }),
+    }).evaluate('meta-title', { page: `https://acme.com${path}` });
+    const live = await run('/areas/kathmandu/nails');
+    assert.equal(live.drop, null); assert.equal(liveDataRouteOf(live.blockedReason), own);
+    assert.match((await run('/other/kathmandu/nails')).blockedReason, /shared template/);
+  });
 });
 
 // Gate-level behaviour of the automatic repair (module-level cases live in stale-mapping-repair.test.js).
@@ -879,6 +890,21 @@ describe('createRecommendationGates — declared not applicable and template-sup
     const notMoved = await createRecommendationGates(1, site, deps(false)).evaluate('internal-links', { page: `${O}/old` });
     assert.equal(notMoved.drop, null);
     assert.match(notMoved.blockedReason, /stale/);
+  });
+  test('a translation of a template page is dropped; of a Markdown page it goes ahead', async () => {
+    const site = mk({ pages: { '/': { file: 'src/index.njk' }, '/a': { file: 'src/a.md' } }, renderCapabilities: { extensions: { '.njk': { markdown: false }, '.md': { markdown: true } } } });
+    const run = (page) => createRecommendationGates(1, site, { ...neutralDeps(), fetchFile: async () => ({ content: 'x' }) }).evaluate('translation', { page, targetLanguage: 'Chinese' });
+    assert.equal((await run(`${O}/`)).drop, 'translation-source-not-markdown');
+    assert.equal((await run(`${O}/a`)).drop, null);
+  });
+  test('a page with its own file behind a [slug] route is mapped to that file and judged again', async () => {
+    const adapter = { id: 'portable-text-post-body', bodyField: 'content', urlPattern: '^/([^/]+)/?$', contentFile: 'posts/{key}.json' };
+    const site = mk({ patterns: [{ match: '^/([^/]+)/?$', file: 'src/app/[slug]/page.tsx', adapters: { 'expand-content': adapter } }] });
+    const own = mk({ pages: { '/p': { file: 'src/app/p/page.tsx' } } });
+    const page = 'const d = { sections: [{ heading: "H", body: "B" }] };\nexport default function P() { return <GeneratedBlogPost {...d} />; }';
+    const run = (mapped) => createRecommendationGates(1, site, { ...neutralDeps(), mapStaticRouteFn: async () => mapped, fetchFile: async (_s, f) => (f.endsWith('.json') ? null : { content: page }) }).evaluate('expand-content', { page: `${O}/p` });
+    assert.match((await run(null)).blockedReason, /not a known post/);
+    assert.doesNotMatch((await run(own)).blockedReason || '', /not a known post/);
   });
   test('samePageAddress treats trailing-slash and www hops as the same page', () => {
     assert.equal(samePageAddress('https://zennly.io/blog/a/', 'https://www.zennly.io/blog/a'), true);
