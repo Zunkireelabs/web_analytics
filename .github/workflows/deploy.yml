@@ -37,7 +37,8 @@ jobs:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          command_timeout: 20m
+          # The analyst image alone can take over 10 minutes to build; 20m cut a deploy off mid-restart (2026-12-24).
+          command_timeout: 40m
           script: |
             # Without this, a failed step (e.g. `docker compose build` running
             # out of disk space) doesn't stop the script — it falls through to
