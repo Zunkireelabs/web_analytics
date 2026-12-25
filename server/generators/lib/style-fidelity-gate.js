@@ -52,7 +52,7 @@ const RHYTHM_MIN_PX = 10;      // only call a block crammed/butted where the pag
 // Runs IN the page (serialised by page.evaluate): puts `html` where the marker is (or at the end of the main text container), tags what it inserted, then reads the
 // typography, colours and spacing of the insertion and of the page around it.
 /* eslint-disable no-undef */
-export function measureBlockStyle([marker, html]) {
+export function measureBlockStyle([marker, html, ownContainer = false]) {
   const out = { injected: false, fullBleed: false, refFamily: null, blockFamily: null, headingFamilies: [], refFamilies: [], pageFamilies: [], refAlign: null, blockAlign: null, pairs: [], textElements: 0, pageSizes: [], pageColours: [], pageBackgrounds: [], blockSizes: [], blockColours: [], blockBackgrounds: [], rhythm: null, gapAbove: null, outside: null };
 
   const wrapper = document.createElement('div');
@@ -97,7 +97,9 @@ export function measureBlockStyle([marker, html]) {
       for (const ch of el.children) if (ch.tagName === 'P' || ch.tagName === 'UL' || ch.tagName === 'OL') { len += (ch.textContent || '').trim().length; if (ch.tagName === 'P') paras += 1; }
       if (paras >= 2 && len > bestLen) { best = el; bestLen = len; }
     }
-    if (!best || bestLen < 200) return out;
+    // A page with hardly any running text (a home page of cards) has no text column: a block that brings its own container is judged at the end of <main>, where it will go.
+    if ((!best || bestLen < 200) && ownContainer) best = document.querySelector('main');
+    if (!best || (bestLen < 200 && !ownContainer)) return out;
     for (const n of nodes) best.appendChild(n);
     container = best;
     out.injected = 'fallback';
@@ -377,7 +379,7 @@ export function judgeStyleFidelity(facts, { kind = 'qa', mobile = null } = {}) {
  */
 // referenceUrls: pages where the site itself already shows this component (set only when the block IS the site's own learned template). A page type's design is what the
 // site does across that type, not only what this one page happens to show: a translated post with no FAQ yet has no FAQ-sized text to compare against.
-export async function checkStyleFidelity({ pageUrl, marker, newContentHtml, intoArticle = false, referenceUrls = [], launchBrowserFn = launchBrowser } = {}) {
+export async function checkStyleFidelity({ pageUrl, marker, newContentHtml, intoArticle = false, ownContainer = false, referenceUrls = [], launchBrowserFn = launchBrowser } = {}) {
   const kind = STYLE_CHECKED_MARKERS[marker];
   if (!kind) return { ok: true, skip: true, reason: 'marker-not-judged' };
   if (!pageUrl || newContentHtml == null || !String(newContentHtml).trim()) return { ok: false, reason: 'missing-input', error: 'pageUrl and newContentHtml are required.' };
@@ -391,7 +393,7 @@ export async function checkStyleFidelity({ pageUrl, marker, newContentHtml, into
     // fonts and the site's stylesheet decide the computed styles; give them a moment, never forever
     await page.waitForLoadState('load', { timeout: 8000 }).catch(() => {});
     if (intoArticle) await page.evaluate(moveMarkerIntoArticleInPage, marker);
-    let facts = await page.evaluate(measureBlockStyle, [marker, String(newContentHtml)]);
+    let facts = await page.evaluate(measureBlockStyle, [marker, String(newContentHtml), ownContainer]);
     for (const refUrl of (referenceUrls || []).filter(Boolean).slice(0, 1)) {
       try {
         const rp = await context.newPage();

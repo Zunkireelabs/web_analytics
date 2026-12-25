@@ -663,7 +663,7 @@ export function findBareAddedBlock(before = '', after = '') {
   return /\sclass(?:Name)?\s*=\s*("[^"]*\S[^"]*"|\\"[^"\\]*[^"\\\s][^"\\]*\\"|'[^']*\S[^']*'|\{[^}]*\S[^}]*\})/.test(m[2]) ? null : m[1].toLowerCase();
 }
 
-export function checkEditDesignIntegrity({ before = '', after = '', context = null, profile = null, componentTemplates = null, extraVocabulary = null, allowScripts = false, blockEdit = false, measuredStyles = [] }) {
+export function checkEditDesignIntegrity({ before = '', after = '', context = null, profile = null, componentTemplates = null, extraVocabulary = null, allowScripts = false, blockEdit = false, measuredStyles = [], measuredBlock = false }) {
   const allowed = new Set([
     ...extractClassesFromHtml(before),
     ...(context?.vocabulary || []),
@@ -672,7 +672,8 @@ export function checkEditDesignIntegrity({ before = '', after = '', context = nu
     ...templateVocabulary(componentTemplates),
   ]);
   const issues = [];
-  if (blockEdit && (profile?.pages || []).length) {
+  // measuredBlock: a block built from this site's own measured look that passed the rendered look check carries its design in inline styles, so no class is expected.
+  if (blockEdit && !measuredBlock && (profile?.pages || []).length) {
     const bare = findBareAddedBlock(before, after);
     if (bare) issues.push({ type: 'unstyled-block', detail: `The block this edit adds starts with a bare <${bare}> that carries no class, so it would show as unstyled text; the site's own blocks are styled by classes.` });
   }
