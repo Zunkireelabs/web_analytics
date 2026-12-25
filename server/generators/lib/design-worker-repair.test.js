@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { numberElements, applyChanges, repairDesignWithWorker } from './design-worker-repair.js';
+import { numberElements, applyChanges, repairDesignWithWorker, lookAtBlock } from './design-worker-repair.js';
 
 const HTML = '<!-- SEOAI:X --><div class="a"><h2 style="color:#111;margin:0">Q <b>1</b></h2><p>x</p></div><script type="application/ld+json">{"t":"<p>no</p>"}</script>';
 
@@ -56,4 +56,16 @@ test('an answer that is wrong every time ends as a refusal after three rounds', 
 test('worker away, or a check that could not run, is no repair and never a pass', async () => {
   assert.equal(await repairDesignWithWorker({ ...base, ask: async () => { throw new Error('not connected'); }, check: async () => ({ ok: true, passed: true }) }), null);
   assert.equal(await repairDesignWithWorker({ ...base, ask, check: async () => ({ ok: false }) }), null);
+});
+
+test('what the worker sees becomes an issue naming the element; the same block is looked at once; nobody able to look is null, never a finding', async () => {
+  let shots = 0;
+  const at = { html: HTML, siteId: 1, pageUrl: 'https://a.test/', enabled: true, shoot: async () => { shots++; return ['x']; } };
+  const eyes = async (user) => { assert.match(user, /2 h2 Q/); return '{"problems":[{"el":2,"what":"heading overlaps the text"}]}'; };
+  assert.deepEqual(await lookAtBlock({ ...at, ask: eyes }), [{ type: 'looks-wrong', detail: 'Element 2: heading overlaps the text' }]);
+  await lookAtBlock({ ...at, ask: eyes }); assert.equal(shots, 1);
+  assert.deepEqual(await lookAtBlock({ ...at, pageUrl: 'https://b.test/', ask: async () => '{"problems":[]}' }), []);
+  assert.equal(await lookAtBlock({ ...at, pageUrl: 'https://c.test/', ask: async () => { throw new Error('not connected'); } }), null);
+  assert.equal(await lookAtBlock({ ...at, pageUrl: 'https://d.test/', ask: async () => 'sorry' }), null);
+  assert.equal(await lookAtBlock({ ...at, pageUrl: 'https://e.test/', enabled: false, ask: eyes }), null);
 });

@@ -1766,7 +1766,10 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   if (styleMode !== 'off' && mode === 'visible' && componentField && marker && built.values[componentField]) {
     // Judged where the change will land: the stage site when the client has one (its stage design may not be live yet), the live page otherwise.
     const stylePage = await resolveStylePageUrl(site, page).catch(() => ({ url: page, source: 'live' }));
-    const style = await checkStyleFidelity({ pageUrl: stylePage.url, marker, newContentHtml: built.values[componentField], intoArticle, ownContainer: builtForSite, referenceUrls: [siblingFaqTemplate?.referenceUrl] })
+    // A design taken from another page of this website is judged against that page's sizes and colours too: they are the website's own.
+    const copied = built.nativeKind ? storedComponents?.[built.nativeKind] : null;
+    const referenceUrls = [siblingFaqTemplate?.referenceUrl || (copied?.fromLibrary ? copied.sourceUrl : null)].filter(Boolean);
+    const style = await checkStyleFidelity({ pageUrl: stylePage.url, marker, newContentHtml: built.values[componentField], intoArticle, ownContainer: builtForSite, referenceUrls })
       .catch((err) => ({ ok: false, reason: 'unreachable', error: err.message }));
     // The check did not run (the live page was unreachable, or no browser slot was free): that is NOT a pass. Held and retried, exactly as the responsive check
     // above holds the same situation, rather than shipped unlooked-at. (Production's last 3 days: 3 browser-based runs skipped because every slot was busy.)
@@ -1783,7 +1786,7 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
     for (let attempt = 0; attempt < 2 && styleResult.ok && !styleResult.skip && !styleResult.passed && styleMode === 'enforce'; attempt++) {
       const fix = repairStyleIssues(built.values[componentField], styleResult.issues, styleResult.measured);
       if (!fix?.changed) break;
-      const again = await checkStyleFidelity({ pageUrl: stylePage.url, marker, newContentHtml: fix.html, intoArticle, ownContainer: builtForSite, referenceUrls: [siblingFaqTemplate?.referenceUrl] }).catch(() => null);
+      const again = await checkStyleFidelity({ pageUrl: stylePage.url, marker, newContentHtml: fix.html, intoArticle, ownContainer: builtForSite, referenceUrls }).catch(() => null);
       if (!again?.ok) break;
       styleRepaired = { html: fix.html, applied: [...(styleRepaired?.applied || []), ...fix.applied] };
       styleResult = again;
@@ -1809,28 +1812,36 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
       }
     }
     // Still refused: the worker is told which element is wrong, where and by how much, and its style changes go through the same checks (design-worker-repair.js).
-    if (styleMode === 'enforce' && firstInsertion && styleResult.ok && !styleResult.skip && !styleResult.passed) {
-      const { repairDesignWithWorker, inspectBlock } = await import('../generators/lib/design-worker-repair.js');
+    // Passed: the worker looks at real screenshots of it, and what it sees wrong goes through the same repair.
+    if (styleMode === 'enforce' && firstInsertion && styleResult.ok && !styleResult.skip) {
+      const { repairDesignWithWorker, inspectBlock, lookAtBlock, shootBlock } = await import('../generators/lib/design-worker-repair.js');
       const at = { pageUrl: stylePage.url, marker, intoArticle };
-      const fixed = await repairDesignWithWorker({
-        html: built.values[componentField], issues: styleResult.issues, siteId: site.id,
-        inspect: (html) => inspectBlock({ ...at, html, ownContainer: builtForSite }),
-        check: (html) => checkStyleFidelity({ ...at, newContentHtml: html, ownContainer: builtForSite, referenceUrls: [siblingFaqTemplate?.referenceUrl] }),
-      });
-      const layout = fixed ? await checkResponsivePreview({ ...at, newContentHtml: fixed.html }).catch(() => null) : null;
-      if (layout?.ok && !layout.broken) {
+      const ownContainer = built.componentOrigin === 'standard' || built.builtFromSite === true;
+      const measure = (html) => checkStyleFidelity({ ...at, newContentHtml: html, ownContainer, referenceUrls });
+      const look = (html) => lookAtBlock({ html, siteId: site.id, pageUrl: stylePage.url, shoot: (h) => shootBlock({ ...at, html: h, ownContainer }) });
+      const repair = async (issues, check) => {
+        const fixed = await repairDesignWithWorker({ html: built.values[componentField], issues, siteId: site.id, check, inspect: (html) => inspectBlock({ ...at, html, ownContainer, referenceUrl: referenceUrls[0] }) });
+        const layout = fixed ? await checkResponsivePreview({ ...at, newContentHtml: fixed.html }).catch(() => null) : null;
+        if (!layout?.ok || layout.broken) return false;
         built.values[componentField] = fixed.html; styleResult = fixed.result; responsivePreview = layout;
         console.log(`[style-fidelity] worker repaired ${page} (${marker}): ${fixed.applied.join(' | ')}`);
+        return true;
+      };
+      if (!styleResult.passed) await repair(styleResult.issues, measure);
+      const seen = styleResult.passed ? await look(built.values[componentField]) : null;
+      if (seen?.length) {
+        const both = async (html) => { const m = await measure(html); if (!m.ok || m.skip || !m.passed) return m; const l = await look(html); return l ? { ...m, passed: !l.length, issues: l } : { ok: false }; };
+        if (!await repair(seen, both)) styleResult = { ...styleResult, passed: false, issues: seen };
       }
     }
     looksLikePage = Boolean(styleResult.ok && !styleResult.skip && styleResult.passed);
     if (styleResult.ok && !styleResult.skip && !styleResult.passed) {
-      const summary = describeStyleIssues(style.issues);
+      const summary = describeStyleIssues(styleResult.issues);
       if (styleMode === 'enforce') {
         return {
           ok: false, reason: 'style-fidelity-failed',
           error: `This block would not look like the rest of the page: ${summary}`,
-          issues: style.issues, draftHtml: built.values[componentField], pageUrl: page, marker, repairTried: styleRepaired ? styleRepaired.applied : [],
+          issues: styleResult.issues, draftHtml: built.values[componentField], pageUrl: page, marker, repairTried: styleRepaired ? styleRepaired.applied : [],
         };
       }
       console.warn(`[style-fidelity] log mode — ${page} (${marker}): ${summary}`);
