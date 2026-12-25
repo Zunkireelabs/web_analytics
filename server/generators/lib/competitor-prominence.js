@@ -1,5 +1,6 @@
 import { collectStrings } from './placeholder-guard.js';
-import { getCompetitorDomainSet } from '../../agents/lib/competitor-policy.js';
+import { getCompetitorDomainSet, COMPETITOR_CONTEXT_GENERATOR_IDS } from '../../agents/lib/competitor-policy.js';
+import { loadSiteStyleRules } from './site-style-rules.js';
 import { ownDomains } from '../../agents/lib/site-domain.js';
 import { getSiteById } from '../../store/read.js';
 
@@ -105,6 +106,29 @@ function bestCount(squashedText, labels) {
   return best;
 }
 
+// Domain names that are also ordinary words or places: never treated as a company name in prose.
+const ORDINARY_WORDS = new Set(['education', 'study', 'abroad', 'university', 'universities', 'college', 'student', 'students', 'scholarship', 'scholarships', 'career', 'careers', 'visa',
+  'global', 'world', 'nepal', 'india', 'australia', 'canada', 'britain', 'london', 'europe', 'germany', 'france', 'japan', 'korea', 'ireland']);
+const NOT_PROSE = /(^|\.)(groundingContext|topic|url|targetUrl|href|slug|page|sourcesDiagnostic|publishedAt)($|\.|\[)/;
+
+/**
+ * Pure. Competitors named in the visible text, for a client whose own rules forbid it. Whole words only: a short label (IDP, AECC) must be in capitals and a
+ * longer one must start with a capital. A company the post was asked to be about (its topic) is not reported, because rewriting could never remove it.
+ */
+export function namedCompetitors(content, domains, brandLabels = []) {
+  const prose = collectStrings(content).filter((s) => !NOT_PROSE.test(s.path)).map((s) => s.text.replace(/\]\([^)]*\)|https?:\/\/\S+/g, ' ')).join('\n');
+  const topic = String(content?.topic || '').toLowerCase();
+  const found = new Set();
+  for (const domain of domains) {
+    const label = String(domain).replace(/^www\./, '').split('.')[0].toLowerCase();
+    if (!/^[a-z0-9]{3,}$/.test(label) || ORDINARY_WORDS.has(label) || brandLabels.includes(label) || new RegExp(`\\b${label}\\b`).test(topic)) continue;
+    const short = label.length < MIN_LABEL_LENGTH;
+    const m = [...prose.matchAll(new RegExp(`\\b${label}\\b`, 'gi'))].find(([w]) => (short ? w === w.toUpperCase() : w[0] === w[0].toUpperCase()));
+    if (m) found.add(m[0]);
+  }
+  return [...found];
+}
+
 /**
  * @returns {{issues: Array<{path, patternId, snippet, detail, blocking}>}} in
  * the same shape every sibling guard returns to runQualityGate. Fails OPEN on
@@ -112,7 +136,7 @@ function bestCount(squashedText, labels) {
  * same contract as competitor-policy.js: an infra hiccup or an un-onboarded
  * tenant must never block content generation.
  */
-export async function findCompetitorProminenceIssues(content, siteId) {
+export async function findCompetitorProminenceIssues(content, siteId, generatorId = null) {
   if (!siteId) return { issues: [] };
 
   const domains = await getCompetitorDomainSet(siteId);
@@ -129,6 +153,20 @@ export async function findCompetitorProminenceIssues(content, siteId) {
   // With no resolvable brand label there is nothing to measure prominence
   // against, and every ratio check below would read as "competitor wins".
   if (!brandLabels.length) return { issues: [] };
+
+  // A client whose own written rules forbid naming competitors: any name is a problem, not only a dominating one. Same generators that are told who the
+  // competitors are, because those write from general knowledge.
+  if (COMPETITOR_CONTEXT_GENERATOR_IDS.has(generatorId)) {
+    const rules = await loadSiteStyleRules(site).catch(() => null);
+    const names = rules?.noCompetitorNames ? namedCompetitors(content, domains, brandLabels) : [];
+    if (names.length) {
+      return { issues: [{
+        path: 'content', patternId: 'competitor-named', snippet: names.join(', ').slice(0, 120),
+        detail: `This draft names ${names.join(', ')}, and this client's own content rules forbid naming competitors.`,
+        correction: `Remove every mention of ${names.join(', ')}. Compare on criteria such as services, written fees and support, without naming any company.`,
+      }] };
+    }
+  }
 
   const competitors = [];
   for (const domain of domains) {

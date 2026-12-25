@@ -103,6 +103,15 @@ export function scanVisibleFaqSignals(fileContent) {
   return { strength, score, evidence };
 }
 
+// Paragraphs and list items with no templating in them, as HTML or as Markdown text lines.
+const PROSE = /<(p|li)\b[^>]*>[^{]*?<\/\1>|^(?!import\b|export\b|[\w-]+:)[A-Za-z"'*_[(][^\n{}<>]{39,}$/gim;
+
+/** The page only talks ABOUT FAQs (an article's sentence, a menu link): that says nothing about it having one, so it is not a question for the model, whose answer leans to
+ * schema-only, which is never published on a page that shows no FAQ (superrank.si, refused on every run since 2026-12-07). */
+export function onlyMentionsFaq(organicContent, signals = scanVisibleFaqSignals(organicContent)) {
+  return signals.score === 1 && FAQ_TEXT_PATTERN.test(organicContent) && !FAQ_TEXT_PATTERN.test(organicContent.replace(PROSE, ''));
+}
+
 export function hasExistingFaqSchema(fileContent) {
   return FAQ_SCHEMA_PATTERN.test(fileContent);
 }
@@ -217,7 +226,7 @@ export async function inspectRenderMode(fileContent, actionType, { visibleFaqCou
     };
   }
 
-  if (signals.strength === 'none') {
+  if (signals.strength === 'none' || onlyMentionsFaq(organicContent, signals)) {
     return {
       mode: 'visible', confidence: 90,
       reason: 'No existing visible FAQ content detected, and the file has a valid insertion point — safe to add a visible FAQ block.',

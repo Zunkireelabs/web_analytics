@@ -20,7 +20,7 @@ import { teamByline } from './lib/author-profile.js';
 import { BYLINE_SECTION_HEADING } from './lib/empty-section-guard.js';
 import { llmFailure } from './lib/llm-error.js';
 import { getFileContent } from '../github/client.js';
-import { loadSiteStyleRules, normalizeContent, styleRulesPrompt } from './lib/site-style-rules.js';
+import { loadSiteStyleRules, normalizeContent, styleRulesPrompt, trimDescription } from './lib/site-style-rules.js';
 import { acceptQuickAnswer, acceptFaqItems } from './lib/blog-contract-fields.js';
 import { baseBranch } from '../implementers/lib/github-ops.js';
 import { readJsonSiblings } from '../implementers/lib/json-post.js';
@@ -29,9 +29,11 @@ import { stripFurniture, withholdResultStats } from './lib/content-fit-guard.js'
 import { fetchSerp } from '../lib/serp.js';
 import { listPageInventory } from '../store/page-inventory.js';
 import { buildVerifiedSources, describeSourcesReport } from './lib/verified-sources.js';
+import { loadSourceLibrary } from '../lib/ensure-sources.js';
 import { buildSerpBrief, mergeQuestions } from './lib/serp-brief.js';
 import { topicalPages, siteSections, structurePrompt } from './lib/site-structure.js';
 import { untrustedPageText } from './lib/untrusted-text.js';
+import { closestPages, readExistingPages, existingFactsPrompt } from './lib/existing-facts.js';
 import { blogTargetFor, resolveAudience, evidenceOfRec, planFor, stampOf, audienceGateMode, destinationIssue } from '../lib/audience-fit.js';
 
 // Was an outline-only generator (sections of heading+notes, no real prose) —
@@ -265,6 +267,7 @@ export async function generate({ siteId, params }) {
   const topical = topicalPages(ownInventory, topic, { exclude: new Set(trafficCandidates), limit: 10 });
   const candidates = [...trafficCandidates, ...topical];
   const candidateSet = new Set(candidates);
+  const existingPages = await readExistingPages(closestPages(ownInventory, topic));
   const structureBlock = structurePrompt({ sections: siteSections(ownInventory), topical, topic });
 
   // Best-effort, not a hard gate — same reasoning as direct-answer.js: this
@@ -356,6 +359,7 @@ export async function generate({ siteId, params }) {
     'Also write "quickAnswer": one or two plain sentences (40 to 300 characters) that directly answer the post\'s main question, and ' +
     '"faqItems": 3 to 5 question-and-answer pairs a reader would ask, each answer 40 to 500 characters. Use ONLY facts, names and figures ' +
     'already stated in the sections you wrote — never add a new number, date, price or claim, and never include a URL or a source link. ' +
+    'Keep "metaDescription" between 120 and 155 characters. ' +
     'Respond with ONLY a JSON object: {"title": "...", "metaDescription": "...", ' +
     '"quickAnswer": "...", "faqItems": [{"question": "...?", "answer": "..."}], ' +
     '"sections": [{"heading": "...", "body": "..."}], "suggestedFaqTopics": ["...", "..."], ' +
@@ -379,6 +383,7 @@ export async function generate({ siteId, params }) {
     (audiencePlan ? `\n\n${audiencePlan}` : '') +
     (groundingExcerpt ? `\n\nReal site content (from ${homepage}):\n${untrustedPageText(groundingExcerpt)}` : '') +
     (tenantContext ? `\n\n${tenantContext}` : '') +
+    (existingPages.length ? `\n\n${existingFactsPrompt(existingPages)}` : '') +
     `\n\nInternal link candidates:\n${candidates.join('\n') || '(none available)'}` +
     (structureBlock ? `\n\n${structureBlock}` : '') +
     (serpBrief ? `\n\n${serpBrief.text}` : '') +
@@ -438,8 +443,10 @@ export async function generate({ siteId, params }) {
   // REAL SOURCES ONLY: the model proposes, the server fetches each page and keeps only trusted, loading pages that contain the claim (lib/verified-sources.js).
   // None verified means no Sources list, never a guessed one. BLOG_SOURCES=off skips the step.
   const sourcesReport = {};
+  const sourceTarget = site?.url_file_map?.newContentTargets?.['blog-outline'];
+  const sourceLibrary = sourceTarget?.postContract?.requiredContent?.includes('sources') ? await loadSourceLibrary(site) : [];
   const verifiedSources = process.env.BLOG_SOURCES === 'off' ? []
-    : await buildVerifiedSources(sections, topic, { extraDomains: site?.url_file_map?.newContentTargets?.['blog-outline']?.trustedSourceDomains, report: sourcesReport });
+    : await buildVerifiedSources(sections, topic, { extraDomains: sourceTarget?.trustedSourceDomains, library: sourceLibrary, report: sourcesReport });
   // Why a post has no Sources list is written down, not swallowed: the draft carries it and a refusal quotes it (implementers/frontend.js checkPostContract).
   const sourcesDiagnostic = verifiedSources.length || process.env.BLOG_SOURCES === 'off' ? '' : describeSourcesReport(sourcesReport);
   if (sourcesDiagnostic) console.log(`[blog-sources] "${String(topic).slice(0, 80)}": ${sourcesDiagnostic}`);
@@ -504,7 +511,7 @@ export async function generate({ siteId, params }) {
   const rawContent = {
     topic,
     title: parsed.title || '',
-    metaDescription: parsed.metaDescription || '',
+    metaDescription: trimDescription(parsed.metaDescription || '', 160),
     sections,
     // Only what is demonstrably grounded in the final sections survives; sources are never generated (a person supplies them).
     ...(() => { const qa = acceptQuickAnswer(parsed.quickAnswer, sections); const faq = acceptFaqItems(parsed.faqItems, sections); return { ...(qa ? { quickAnswer: qa } : {}), ...(faq.length ? { faqItems: faq } : {}) }; })(),
@@ -518,6 +525,7 @@ export async function generate({ siteId, params }) {
     // Stamped ONCE here so the page and the manifest entry agree on the publish time (they were each calling new Date()).
     publishedAt: new Date().toISOString(),
     ...(category ? { category } : {}),
+    ...(params.clientRequested === true ? { clientRequested: true } : {}), // the overlap check reports, never blocks, what a client asked for
     ...(featuredImage ? { featuredImage } : {}),
     // The real supporting text this draft was grounded in — same
     // convention as landing-page.js's content.groundingContext, for
@@ -528,7 +536,7 @@ export async function generate({ siteId, params }) {
     // own prompt explicitly allows writing from that when ungrounded, and
     // the guard only flags claim-SHAPED text (a scale/price/percent/
     // superlative pattern), not prose in general.
-    groundingContext: [context, groundingExcerpt].filter(Boolean).join('\n\n'),
+    groundingContext: [context, groundingExcerpt, ...existingPages.map((p) => p.text)].filter(Boolean).join('\n\n'),
   };
   const content = normalizeContent(rawContent, styleRules);
   const audienceStamp = stampOf(audience); // survives to the Quality Gate and the shipping decision

@@ -39,8 +39,12 @@ export function parseStyleRules(text) {
   const monthFirst = /month-first/i.test(t);
   const tm = t.match(/title\s+(?:under|below|of at most)\s+(?:about\s+)?(\d{2})\b/i);
   const titleMax = tm ? Number(tm[1]) + 5 : null; // the clients' validators allow a little above the guideline
-  if (!american && !swaps.length && !monthFirst && !titleMax) return null;
-  return { american, swaps, monthFirst, titleMax, text: t };
+  const dm = t.match(/description\s+(?:under|below|of at most)\s+(?:about\s+)?(\d{3})\b/i);
+  const descriptionMax = dm ? Number(dm[1]) : null;
+  // "Never make claims about named competitors", "Never name competitors"
+  const noCompetitorNames = /\bnever\b[^.\n]{0,40}\b(?:named? competitors?|competitors? by name)\b/i.test(t);
+  if (!american && !swaps.length && !monthFirst && !titleMax && !descriptionMax && !noCompetitorNames) return null;
+  return { american, swaps, monthFirst, titleMax, descriptionMax, noCompetitorNames, text: t };
 }
 
 const cache = new Map();
@@ -99,10 +103,23 @@ function trimTitle(title, max) {
   return cut;
 }
 
+/** A meta description within `max`: cut at the end of a sentence or clause when that leaves a useful length, else at a word. Never mid-word. */
+export function trimDescription(text, max) {
+  const t = String(text || '').trim();
+  if (!max || t.length <= max) return t;
+  const cut = t.slice(0, max);
+  const sentence = Math.max(...['. ', '? ', '! '].map((x) => cut.lastIndexOf(x))) + 1;
+  if (sentence >= 120) return cut.slice(0, sentence);
+  const clause = Math.max(...[', ', '; ', ': '].map((x) => cut.lastIndexOf(x)));
+  const base = clause >= 119 ? cut.slice(0, clause) : cut.replace(/\s+\S*$/, '').replace(/[\s,:;|&-]+$/, '').replace(/\s+(and|or|the|of|to|for|a|in|on|with|how)$/i, '');
+  return `${base}.`;
+}
+
 /** The whole draft content, normalized. The H1 (`title`) is shortened only when it would also be the meta title (no separate metaTitle). */
 export function normalizeContent(content, rules, { shortenTitle = true } = {}) {
   if (!rules || !content || typeof content !== 'object') return content;
   const out = walk(content, rules, '');
+  if (rules.descriptionMax && typeof out.metaDescription === 'string') out.metaDescription = trimDescription(out.metaDescription, rules.descriptionMax);
   if (shortenTitle && rules.titleMax && typeof out.title === 'string') out.title = trimTitle(out.title, rules.titleMax);
   return out;
 }
@@ -125,5 +142,7 @@ export function styleRulesPrompt(rules) {
   for (const [from, to] of rules.swaps || []) parts.push(`Write "${to}", never "${from}", in visible text.`);
   if (rules.monthFirst) parts.push('Write dates month-first, for example "November 30, 2026".');
   if (rules.titleMax) parts.push(`Keep the title to ${rules.titleMax - 5} characters or fewer.`);
+  if (rules.descriptionMax) parts.push(`Keep the meta description to ${rules.descriptionMax - 5} characters or fewer.`);
+  if (rules.noCompetitorNames) parts.push('Never name a competing company, not even to compare with it.');
   return parts.length ? `This site's own content rules: ${parts.join(' ')} ` : '';
 }

@@ -185,3 +185,49 @@ export function refineRelatedGuidesPlacement(content, filePath, markerName, { ma
   if (at == null) return { content, moved: false, reason: 'no-trailing-faq-or-cta' };
   return { content: `${without.slice(0, at)}\n${block}\n${without.slice(at)}`, moved: true, reason: 'after-faq-before-cta', offset: at };
 }
+
+// A plain document page (terms, privacy): ONE article holding the page's h1 and its own unclassed h2 / p sections. Its Q&A is written like any other section of that document.
+const PLAIN_H2 = /<h2(?:\s+id="[^"]*")?\s*>/gi;
+const PLAIN_P = /<p>/gi;
+export const DOCUMENT_QA_TEMPLATE = Object.freeze({ wrapper: '{{ROWS}}', row: '<h2>{{QUESTION}}</h2>\n<p>{{ANSWER}}</p>' });
+
+/**
+ * Pure. On a plain document page, the file with this marker inside the article: an EMPTY one below it is moved to the article's end (superrank.si/terms, 2026-12-25: a Q&A outside the
+ * article ran edge to edge). null when the page is not such a document, or the marker is missing, holds published content, or sits anywhere else.
+ * @returns {{ content:string, moved:boolean } | null}
+ */
+export function documentQaPlacement(content, markerName) {
+  const text = String(content || '');
+  const open = [...text.matchAll(/<article\b[^>]*>/gi)]; const close = [...text.matchAll(/<\/article>/gi)];
+  if (open.length !== 1 || close.length !== 1 || close[0].index < open[0].index) return null;
+  const article = text.slice(open[0].index, close[0].index);
+  if (!/<h1\b/i.test(article) || (article.match(PLAIN_H2) || []).length < 3 || (article.match(PLAIN_P) || []).length < 3) return null;
+  const pats = markerPattern(markerName);
+  const found = pats.jsx.exec(text) || pats.html.exec(text);
+  if (!found) return null;
+  if (found.index > open[0].index && found.index < close[0].index) return { content: text, moved: false };
+  const empty = !found[0].replace(/<!--[\s\S]*?-->|\{\/\*[\s\S]*?\*\/\}/g, '').trim();
+  if (!empty || found.index < close[0].index) return null;
+  const without = text.slice(0, found.index) + text.slice(found.index + found[0].length).replace(/^\n\n?/, '');
+  const lineStart = without.lastIndexOf('\n', close[0].index - 1) + 1;
+  const indent = without.slice(lineStart, close[0].index);
+  if (indent.trim()) return { content: `${without.slice(0, close[0].index)}${found[0]}${without.slice(close[0].index)}`, moved: true };
+  return { content: `${without.slice(0, lineStart)}${indent}  ${found[0]}\n${without.slice(lineStart)}`, moved: true };
+}
+
+/** Runs IN THE PAGE: the same move on the live page, so the render checks judge the block where it will land. The live page keeps the old position until the change is merged. */
+/* eslint-disable no-undef */
+export function moveMarkerIntoArticleInPage(marker) {
+  const articles = document.querySelectorAll('article');
+  if (articles.length !== 1) return false;
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_COMMENT);
+  let start = null; let end = null;
+  for (let n = walker.nextNode(); n && !end; n = walker.nextNode()) {
+    const t = n.data.trim();
+    if (!start && t === `SEOAI:${marker}:START`) start = n; else if (start && t === `SEOAI:${marker}:END`) end = n;
+  }
+  if (!start || !end || start.nextSibling !== end || articles[0].contains(start)) return false;
+  articles[0].append(start, end);
+  return true;
+}
+/* eslint-enable no-undef */

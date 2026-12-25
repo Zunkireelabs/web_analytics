@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { isTrustedHost, claimSupported, verifySource, buildVerifiedSources, searchVerifiedSources, keyClaims } from './verified-sources.js';
+import { isTrustedHost, claimSupported, verifySource, buildVerifiedSources, searchVerifiedSources, keyClaims, parseSourceLibrary } from './verified-sources.js';
 
 const page = (title, bodyText, extra = {}) => async () => ({ ok: true, analysis: { title, bodyText, wasRedirected: false, ...extra } });
 const CLAIM = 'Stamp duty land tax applies to residential property purchases above the nil rate threshold in England';
@@ -119,5 +119,18 @@ describe('second chance: the server searches itself when the worker\'s proposals
     const search = async () => [{ url: 'https://www.gov.uk/stamp-duty-land-tax', title: 'y' }];
     const out = await buildVerifiedSources(sections, 't', { propose: async () => [], search, fetchPage: page('Stamp Duty Land Tax - GOV.UK', TEXT) });
     assert.equal(out.length, 1);
+  });
+});
+
+describe("the client's own source list", () => {
+  const md = `# Sources\n\n## UK\n- [Stamp duty](https://www.gov.uk/sdlt): ${CLAIM}\n- [No claim](https://www.gov.uk/x)\n- [Pensions](https://www.gov.uk/pension): Workplace pension contributions employers automatic enrolment\n- [Wales](https://www.gov.uk/wales): Land tax applies to residential property purchases above the threshold in Wales\n`;
+  const sections = [{ heading: 'Tax', body: `${CLAIM}.` }];
+  test('only complete https lines are read', () => {
+    assert.deepEqual(parseSourceLibrary(md).map((e) => e.url), ['https://www.gov.uk/sdlt', 'https://www.gov.uk/pension', 'https://www.gov.uk/wales']);
+  });
+  test('an entry about the same subject is used after a fresh check; an unrelated one, or one naming another country, is not', async () => {
+    const run = (fetchPage) => buildVerifiedSources(sections, 't', { propose: async () => [], search: async () => [], library: parseSourceLibrary(md), fetchPage });
+    assert.deepEqual((await run(page('SDLT', TEXT))).map((s) => s.url), ['https://www.gov.uk/sdlt']);
+    assert.deepEqual(await run(page('Gone', 'This page has moved.')), []);
   });
 });

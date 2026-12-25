@@ -1,5 +1,7 @@
 import { listAllCompetitorDomains } from '../../store/competitor-profiles.js';
 import { classifyCandidateKind } from './competitor-category.js';
+import { getSiteById } from '../../store/read.js';
+import { loadSiteStyleRules } from '../../generators/lib/site-style-rules.js';
 
 // The single, reusable "is this URL a configured competitor for THIS site"
 // answer — every generator that can produce an outbound link (blog-outline,
@@ -115,6 +117,14 @@ export async function withCompetitorContext(system, generatorId, siteId) {
   if (!generatorId || !siteId || !COMPETITOR_CONTEXT_GENERATOR_IDS.has(generatorId)) return system;
   const domains = await getCompetitorDomainSet(siteId);
   if (!domains.size) return system;
+
+  // A client whose own rules forbid naming competitors (Admizz) must not be told below that it may.
+  const rules = await getSiteById(siteId).then((site) => loadSiteStyleRules(site)).catch(() => null);
+  if (rules?.noCompetitorNames) {
+    return `${system}\n\nThis site's real business competitors: ${[...domains].join(', ')}.\n` +
+      'This client\'s own content rules forbid naming them. Never name, link to or describe any of these companies. ' +
+      'When a comparison helps the reader, compare on criteria (services, fees in writing, support), not on companies.';
+  }
 
   return `${system}\n\nThis site's real, configured business competitors: ${[...domains].join(', ')}.\n` +
     'You MAY name these companies, compare their capabilities honestly, and describe their strengths and ' +

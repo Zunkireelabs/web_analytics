@@ -171,6 +171,15 @@ describe('checkStyleFidelity — a real browser, fixture pages', () => {
     assert.equal(r.ok, true);
     assert.equal(r.passed, true, JSON.stringify(r.issues));
   });
+  test('text running edge to edge outside the article column is refused; a full-width band whose text keeps an inner column is not', async (t) => {
+    if (!browser) return t.skip('no browser available');
+    const p = page('').replace(encodeURIComponent('<article>'), encodeURIComponent('<article style="max-width:640px;margin:0 auto">')).replace(encodeURIComponent('</article>'), encodeURIComponent('</article><!-- SEOAI:FAQ:START --><!-- SEOAI:FAQ:END -->'));
+    const loose = await run(p, 'FAQ', STYLED_FAQ);
+    assert.equal(loose.injected, 'marker');
+    assert.ok(loose.issues.some((i) => i.type === 'out-of-container'), JSON.stringify(loose.issues));
+    const band = await run(p, 'FAQ', `<section><div style="max-width:640px;margin:0 auto">${STYLED_FAQ}</div></section>`);
+    assert.ok(!band.issues.some((i) => i.type === 'out-of-container'), JSON.stringify(band.issues));
+  });
   test('the page\'s own marker is used when it exists (the bare block is still refused there)', async (t) => {
     if (!browser) return t.skip('no browser available');
     const r = await run(page('<!-- SEOAI:FAQ:START --><!-- SEOAI:FAQ:END -->'), 'FAQ', BARE_FAQ);
@@ -351,4 +360,9 @@ describe('repairStyleIssues: a size or colour that only the site\'s own css give
     const r = repairStyleIssues('<p class="text-[22px]">x</p>', [{ type: 'off-scale-size' }], { ...M2, blockTextEls: [{ tag: 'p', size: 22, colour: null }] });
     assert.doesNotMatch(r.html, /style=/);
   });
+});
+
+test('a size is never repaired to the page title\'s own size (superrank.si/terms: 40px question, 48px title, 20px sections)', () => {
+  const m = { pageSizes: [19, 14, 13, 12, 11, 48, 16, 20], titleSize: 48, blockSizes: [40, 16], blockTextEls: [{ tag: 'h3', size: 40 }, { tag: 'div', size: 16 }] };
+  assert.match(repairStyleIssues('<h3 class="faq-x__h">Q?</h3>', [{ type: 'off-scale-size' }], m).html, /<h3 class="faq-x__h" style="font-size:20px">/);
 });

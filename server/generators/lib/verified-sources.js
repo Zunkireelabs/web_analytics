@@ -145,6 +145,28 @@ export async function searchVerifiedSources(sections, topic, { extraDomains = []
   } catch { return []; }
 }
 
+// THE CLIENT'S OWN SOURCE LIST: docs/official-sources.md in the client's repo, one per line: `- [Label](https://...): what the page says`. Tried when the worker's own
+// proposals kept nothing. An entry is used only when the post talks about what the page says, and it is fetched and checked again like any other candidate.
+export const SOURCE_LIBRARY_FILE = 'docs/official-sources.md';
+export function parseSourceLibrary(md) {
+  return [...String(md || '').matchAll(/^- \[[^\]]+\]\((https:\/\/[^)\s]+)\): (.+)$/gm)].map((m) => ({ url: m[1], claim: m[2].trim() }));
+}
+async function librarySources(sections, library, { extraDomains = [], fetchPage = analyzePageUrl, max = MAX_SOURCES } = {}) {
+  const post = (sections || []).map((s) => `${s?.heading || ''} ${s?.body || ''}`).join(' ');
+  const have = new Set(words(post));
+  const share = (claim) => { const need = distinctive(claim); return need.filter((w) => have.has(w)).length / need.length; };
+  // Every name in the entry (a country, a test, a visa) must be in the post too: shared everyday words alone matched a Korean scholarship page to a post on writing an SOP.
+  const names = (claim) => claim.split(/\s+/).slice(1).filter((w) => /^[A-Z]/.test(w)).flatMap(words);
+  const fits = (library || []).filter((e) => share(e.claim) >= 0.6 && claimSupported(e.claim, post) && names(e.claim).every((w) => have.has(w))).sort((a, b) => share(b.claim) - share(a.claim)).slice(0, MAX_CANDIDATES);
+  const kept = [];
+  for (const e of fits) {
+    if (kept.length >= max) break;
+    const v = await verifySource(e, { fetchPage, extraDomains });
+    if (v.ok) kept.push(v.source);
+  }
+  return kept;
+}
+
 async function proposedSources(sections, topic, { extraDomains = [], fetchPage = analyzePageUrl, propose = null, max = MAX_SOURCES, report = null } = {}) {
   try {
     const post = (sections || []).filter((s) => s?.heading && s?.body).map((s) => `## ${s.heading}\n${s.body}`).join('\n\n');
@@ -176,9 +198,11 @@ async function proposedSources(sections, topic, { extraDomains = [], fetchPage =
   }
 }
 
-/** The worker proposes and the server verifies; when that keeps nothing, the server searches for pages itself and verifies those the same way. */
+/** The worker proposes and the server verifies; when that keeps nothing, the client's own source list is tried, then the server searches for pages itself and verifies those the same way. */
 export async function buildVerifiedSources(sections, topic, opts = {}) {
   const first = await proposedSources(sections, topic, opts);
   if (first.length) return first;
+  const listed = await librarySources(sections, opts.library, opts);
+  if (listed.length) return listed;
   return searchVerifiedSources(sections, topic, { ...opts, search: opts.search || null });
 }

@@ -110,3 +110,12 @@ test('a Markdown FAQ in the style of the blog\'s other posts and the live page i
   const refused = await validatePageDesignIntegrity({ id: 'md-faq-2' }, args[1], args[2], { ...opts, listTree: async () => ({ files: [] }) });
   assert.equal(refused.ok, false);
 });
+
+test('an inline value our measured repair took from the live page passes; the same edit without it, or with any other inline value, is refused', async () => {
+  const go = (measuredStyles, extra = '') => validatePageDesignIntegrity(site, { id: 1, action_type: 'faq', input: { page: '/blog/b' } },
+    [{ path: 'src/b.njk', content: BASE.replace('</main>', `<div class="faq-wrap"><h3 style="font-size:20px">Q?</h3>${extra}</div></main>`), measuredStyles }],
+    { fetchFile: async () => ({ content: BASE }), fetchPage: async () => '', savedMarkup: async () => [], mode: 'enforce' });
+  assert.equal((await go(['font-size:20px'])).ok, true);
+  assert.equal((await go(undefined)).ok, false);
+  assert.equal((await go(['font-size:20px'], '<p style="color:#f00">x</p>')).ok, false);
+});

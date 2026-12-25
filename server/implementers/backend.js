@@ -1,6 +1,7 @@
 import { enrichSuggestionsWithMeta } from './lib/target-meta.js';
 import { liveRelatedGuidesTemplate } from './lib/related-guides-derive.js';
 import { standardPlacementFor } from './lib/section-order.js';
+import { documentQaPlacement, DOCUMENT_QA_TEMPLATE } from './lib/expand-placement.js';
 import { resolveFile, resolveActionFile, resolveLineKeys, resolveSiteRootFile, resolveMarkers, resolveLinkDataSources, isPageMapped, MARKER_FIELD_BY_ACTION_TYPE } from './lib/url-file-map.js';
 import { isTemplatedSitemap } from './lib/sitemap-guard.js';
 import { detectBuildGeneratedSitemap, generatedSitemapMessage } from './lib/sitemap-generator-detect.js';
@@ -1525,6 +1526,12 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
     }
   }
 
+  // A plain document page (one article of unclassed h2/p sections, like a terms page) takes its Q&A as sections of that document, inside the article (expand-placement.js).
+  const documentQa = mode === 'visible' && !isMarkdownFile(filePath) && ['faq', 'qa-content'].includes(draft.action_type)
+    ? documentQaPlacement(file.content, markerMap[MARKER_FIELD_BY_ACTION_TYPE[draft.action_type]]) : null;
+  if (documentQa) siblingFaqTemplate = DOCUMENT_QA_TEMPLATE;
+  const intoArticle = Boolean(documentQa?.moved);
+
   // Checked only when this action type has SOME real design claim to verify
   // — a configured site-level componentTemplates entry, a previously
   // page-captured one, or a usable design profile buildMergeValues would
@@ -1717,7 +1724,7 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
     // does not have yet, so rendering the block into the LIVE page measured "layout breaks" the stage page does not have.
     const layoutPage = await resolveStylePageUrl(site, page).catch(() => ({ url: page, source: 'live' }));
     responsivePreview = await checkResponsivePreview({
-      pageUrl: layoutPage.url, marker, newContentHtml: built.values[componentField],
+      pageUrl: layoutPage.url, marker, newContentHtml: built.values[componentField], intoArticle,
     }).catch((err) => ({ ok: false, reason: 'unreachable', error: err.message }));
 
     // The live page could not be reached to render it: the layout check did
@@ -1745,6 +1752,9 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
     }
   }
 
+  const stylesOf = (html) => [...String(html || '').matchAll(/\sstyle\s*=\s*"([^"]*)"/g)].map((m) => m[1]);
+  const unrepairedStyles = new Set(stylesOf(built.values[componentField]));
+
   // Style fidelity (generators/lib/style-fidelity-gate.js) — the responsive check above asks whether the block overflows or clips; this one asks whether it LOOKS
   // like the page it lands on. Same live-page render, but it also covers a first insertion (no marker on the live page yet) and Markdown sites, which the
   // responsive check skips. A bare <dl> FAQ passes every other check and renders as plain text (MOBILISE and Superrank, 2026-11-23); here it is refused.
@@ -1753,7 +1763,7 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   if (styleMode !== 'off' && mode === 'visible' && componentField && marker && built.values[componentField]) {
     // Judged where the change will land: the stage site when the client has one (its stage design may not be live yet), the live page otherwise.
     const stylePage = await resolveStylePageUrl(site, page).catch(() => ({ url: page, source: 'live' }));
-    const style = await checkStyleFidelity({ pageUrl: stylePage.url, marker, newContentHtml: built.values[componentField], referenceUrls: [siblingFaqTemplate?.referenceUrl] })
+    const style = await checkStyleFidelity({ pageUrl: stylePage.url, marker, newContentHtml: built.values[componentField], intoArticle, referenceUrls: [siblingFaqTemplate?.referenceUrl] })
       .catch((err) => ({ ok: false, reason: 'unreachable', error: err.message }));
     // The check did not run (the live page was unreachable, or no browser slot was free): that is NOT a pass. Held and retried, exactly as the responsive check
     // above holds the same situation, rather than shipped unlooked-at. (Production's last 3 days: 3 browser-based runs skipped because every slot was busy.)
@@ -1770,7 +1780,7 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
     for (let attempt = 0; attempt < 2 && styleResult.ok && !styleResult.skip && !styleResult.passed && styleMode === 'enforce'; attempt++) {
       const fix = repairStyleIssues(built.values[componentField], styleResult.issues, styleResult.measured);
       if (!fix?.changed) break;
-      const again = await checkStyleFidelity({ pageUrl: stylePage.url, marker, newContentHtml: fix.html, referenceUrls: [siblingFaqTemplate?.referenceUrl] }).catch(() => null);
+      const again = await checkStyleFidelity({ pageUrl: stylePage.url, marker, newContentHtml: fix.html, intoArticle, referenceUrls: [siblingFaqTemplate?.referenceUrl] }).catch(() => null);
       if (!again?.ok) break;
       styleRepaired = { html: fix.html, applied: [...(styleRepaired?.applied || []), ...fix.applied] };
       styleResult = again;
@@ -1795,7 +1805,7 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   // ships the repaired markup when a bounded repair passed the same check. The checks above keep enforcing meanwhile.
   if (mode === 'visible' && componentField && marker && built.values[componentField]) {
     const { protectMarkerSplice, toPendingError } = await import('../lib/design-protection/hooks.js');
-    const protection = await protectMarkerSplice({ site, draft, page, marker, html: built.values[componentField], componentOrigin: built.componentOrigin || null, nativeComponent: built.nativeKind && storedComponents?.[built.nativeKind]?.ownStyle ? { kind: built.nativeKind, ownStyle: storedComponents[built.nativeKind].ownStyle } : null })
+    const protection = await protectMarkerSplice({ site, draft, page, marker, intoArticle, html: built.values[componentField], componentOrigin: built.componentOrigin || null, nativeComponent: built.nativeKind && storedComponents?.[built.nativeKind]?.ownStyle ? { kind: built.nativeKind, ownStyle: storedComponents[built.nativeKind].ownStyle } : null })
       .catch((err) => ({ ok: true, verdict: 'error', error: err.message, html: built.values[componentField], reasons: [] })); // protection's own failure never ships or blocks by itself
     if (!protection.ok) {
       if (protection.pending) throw await toPendingError(protection, page);
@@ -1803,6 +1813,9 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
     }
     if (protection.repaired && protection.html) built.values[componentField] = protection.html;
   }
+
+  // Inline values only the two measured repairs above added. The design-integrity gate refused them, so every such block was rewritten three times and dropped (2026-12-25).
+  const measuredStyles = stylesOf(built.values[componentField]).filter((st) => !unrepairedStyles.has(st));
 
   // Resolves any marker in markerMap that isn't already in the live file —
   // the universal insertion engine (insertion-engine.js's resolveInsertion):
@@ -1827,7 +1840,7 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
     || (expandPrior && componentField ? { field: componentField, beforeRoles: expandPrior.placement.before } : null);
   let placedContent = markdownNative
     ? placeMarkdownMarker(file.content, markerMap[MARKER_FIELD_BY_ACTION_TYPE[draft.action_type]], markdownNative.rendered).content
-    : file.content;
+    : documentQa?.content ?? file.content;
   let lineKeysForInsert = resolveLineKeys(site, page, draft.action_type);
   // A title fix on a front-matter page goes to the site's SEO-title field, never the visible headline (markdown-native.js). Any front-matter page, not only .md:
   // Chayce's .njk pages had their `title:` (headline AND <title>, base.njk) overwritten unchecked (SRANK-49). The layout says which key <title> prints.
@@ -1880,7 +1893,7 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   // same draft was refused again every day (zunkireelabs.com and another client, 2026-12-07: ~17 drafts). Judged here with the SAME gate, it becomes what a missing component
   // already is: held, the site's own component queued for capture, retried once it exists, and handed to a person after MAX_DEFERRALS rounds. Nothing that would have shipped is held.
   if (built.componentOrigin === 'standard' && mode === 'visible' && componentKey && pageDesignIntegrityMode() === 'enforce') {
-    const integrity = await validatePageDesignIntegrity(site, draft, [{ path: filePath, content: spliced.newContent }], { fetchFile: async () => ({ content: file.content }), mode: 'enforce' })
+    const integrity = await validatePageDesignIntegrity(site, draft, [{ path: filePath, content: spliced.newContent, measuredStyles }], { fetchFile: async () => ({ content: file.content }), mode: 'enforce' })
       .catch(() => ({ ok: true })); // a check that could not run is never a verdict (same contract as the gate itself)
     if (!integrity.ok) return holdForComponentCapture({ resolution: 'standard-block-conflicts-with-page-design', integrity: String(integrity.error || '').slice(0, 300) });
   }
@@ -1888,6 +1901,7 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   return {
     ok: true, filePath, oldContent: file.content, newContent: spliced.newContent, changedRegions: spliced.changedRegions, ...(built.notes?.length ? { notes: built.notes } : {}),
     renderMode: mode, renderModeConfidence: inspection?.confidence ?? null, renderModeReason: inspection?.reason ?? null,
+    measuredStyles,
     // Carried through even when not enforced (RESPONSIVE_GATE_ENFORCE unset)
     // so a caller/log can see what the check WOULD have refused, during the
     // watch-before-block rollout window — never silently discarded.
@@ -1972,7 +1986,7 @@ export async function apply(site, draft, opts = {}) {
   if (MARKER_MERGE_TYPES.has(draft.action_type)) {
     const merged = await computeMarkerMerge(site, draft, opts.renderModeOverride, beforeRef);
     if (!merged.ok) return merged;
-    const pushed = await pushDraftBranch(site, draft, [{ path: merged.filePath, content: merged.newContent }], batchInfo);
+    const pushed = await pushDraftBranch(site, draft, [{ path: merged.filePath, content: merged.newContent, measuredStyles: merged.measuredStyles }], batchInfo);
     return pushed.ok ? { ...pushed, renderMode: merged.renderMode } : pushed;
   }
   return { ok: false, reason: 'merge-strategy-not-implemented', error: `No merge strategy for action type "${draft.action_type}".` };

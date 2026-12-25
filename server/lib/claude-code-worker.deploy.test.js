@@ -22,6 +22,7 @@ function fakeServer(script) {
       log.push({ path, n, body, at: Date.now() });
       const r = script(path, n, body, req, res);
       if (r === 'drop') return req.socket.destroy();
+      if (r === 'drop-after') return undefined; // the script answered itself
       const { status = 200, json = {} } = r || {};
       res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(json));
     });
@@ -45,6 +46,19 @@ function startWorker(url) {
 const until = async (fn, ms = 40_000) => { const t = Date.now(); while (Date.now() - t < ms) { if (fn()) return true; await new Promise((r) => setTimeout(r, 100)); } return false; };
 
 describe('the real worker process through a server deploy', () => {
+  test('a pick-up whose reply is cut off: the next claim says what the worker holds, so the server can offer the lost request again; later claims do not', async () => {
+    const { server, log, url } = await fakeServer((path, n, body, req, res) => {
+      if (path === '/claim' && n === 1) { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"requests":[{"id":41,"sys'); return 'drop-after'; }
+      return { json: path === '/claim' ? { requests: [] } : {} };
+    });
+    const w = startWorker(url);
+    try {
+      assert.ok(await until(() => log.filter((l) => l.path === '/claim').length >= 3, 20_000), w.out.join(''));
+      const claims = log.filter((l) => l.path === '/claim').map((l) => l.body.holding);
+      assert.deepEqual(claims.slice(0, 3), [undefined, [], undefined]);
+      assert.match(w.out.join(''), /did not arrive whole/);
+    } finally { w.child.kill('SIGTERM'); await Promise.race([w.exited, new Promise((r) => setTimeout(r, 3000))]); w.child.kill('SIGKILL'); server.close(); }
+  });
   test('claim answers 404 while the app restarts, then the answer is handed over through two dropped/failed attempts: worker alive, answer delivered once, startup release called', async () => {
     let handedOver = null;
     const { server, log, url } = await fakeServer((path, n, body) => {

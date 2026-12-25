@@ -28,3 +28,11 @@ test('an item refused for its own fault waits for tomorrow; an outage, or a refu
   ], since);
   assert.deepEqual([...held].sort(), [1, 2, 3]);
 });
+
+test('a refusal of the LOOK of a FAQ or Q&A is not rewritten (their text cannot change it); expand-content still is', () => {
+  for (const reason of ['style-fidelity-failed', 'page-design-integrity-failed']) {
+    const err = { refusal: true, userFacing: true, status: 422, reason };
+    assert.equal(isRewritableRefusal('faq', err), false); assert.equal(isRewritableRefusal('qa-content', err), false);
+    assert.equal(isRewritableRefusal('expand-content', err), true, reason);
+  }
+});

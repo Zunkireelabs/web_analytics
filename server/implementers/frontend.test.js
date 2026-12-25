@@ -271,6 +271,13 @@ describe("checkPostContract — the client build's required post content", () =>
     assert.equal(checkPostContract(site, { ...full, sources: [{ label: 'x', url: 'http://insecure' }] }).ok, false);
     assert.equal(checkPostContract({ url_file_map: {} }, {}).ok, true);
   });
+  test('sourcesOnlyForFacts: advice needs no source, a post with an outside fact still does', () => {
+    const relaxed = { url_file_map: { newContentTargets: { 'blog-outline': { postContract: { requiredContent: ['sources'], sourcesOnlyForFacts: 'Admizz' } } } } };
+    const post = (body) => ({ sections: [{ heading: 'h', body }] });
+    assert.equal(checkPostContract(relaxed, post('Write in your own voice and ask for feedback.')).ok, true);
+    assert.equal(checkPostContract(relaxed, post('The visa fee is £558.')).ok, false);
+    assert.equal(checkPostContract(site, post('Write in your own voice and ask for feedback.')).ok, false);
+  });
 });
 
 describe('computeGeneratedPostsManifestUpdate — blog-outline generated-posts manifest', () => {

@@ -59,6 +59,7 @@ describe('checkSchemaOnlyFaqMatchesVisible', () => {
   test('refuses when the page shows no FAQ at all (for example the visible-FAQ cap was reached)', async () => {
     const r = await checkSchemaOnlyFaqMatchesVisible('/p/', draft('What does it cost?'), { readLivePage: live([], 'A page with no FAQ.') });
     assert.equal(r.ok, false);
+    assert.match(r.error, /this page shows none/);
     assert.equal(r.code, 'faq-schema-not-visible');
   });
 

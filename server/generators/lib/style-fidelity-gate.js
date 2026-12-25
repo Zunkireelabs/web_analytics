@@ -1,4 +1,5 @@
 import { launchBrowser, DESKTOP_VIEWPORT } from '../../design-agent/live-analysis/capture.js';
+import { moveMarkerIntoArticleInPage } from '../../implementers/lib/expand-placement.js';
 
 // STYLE FIDELITY: does a content block the agent is about to publish LOOK like part of the page it lands on?
 //
@@ -136,6 +137,7 @@ export function measureBlockStyle([marker, html]) {
   const html0 = rgb(getComputedStyle(document.documentElement).backgroundColor); if (html0 && html0.a > 0.05) pageBgs.add(key(html0));
   const body0 = rgb(getComputedStyle(document.body).backgroundColor); if (body0 && body0.a > 0.05) pageBgs.add(key(body0));
   pageBgs.add('255,255,255'); // an unpainted page is white
+  const h1 = document.querySelector('h1'); out.titleSize = h1 ? Math.round(parseFloat(getComputedStyle(h1).fontSize)) : null;
   out.pageSizes = [...pageSizes]; out.pageColours = [...pageColours]; out.pageBackgrounds = [...pageBgs];
   const refFams = refParas.filter((p) => p.getBoundingClientRect().height > 0).map(family);
   out.refFamily = mode(refFams);
@@ -188,6 +190,10 @@ export function measureBlockStyle([marker, html]) {
   // a page BAND (a <section>, or anything spanning the viewport) is spaced by its own padding and is as wide as the page by design: it is not "in" the text column
   const firstRendered = added.find((n) => n.getBoundingClientRect().width > 0 && n.getBoundingClientRect().height > 0);
   out.fullBleed = Boolean(firstRendered) && (firstRendered.tagName === 'SECTION' || (firstRendered.getBoundingClientRect().width >= window.innerWidth * 0.9 && firstRendered.getBoundingClientRect().width <= window.innerWidth + 2));
+
+  // A real band keeps its text in an inner column. Text that itself runs edge to edge on a desktop screen has no container at all (superrank.si/terms, 2026-12-25: 24px from the
+  // screen edge, the article at 516px), so it is held to the text column like any other block.
+  if (window.innerWidth >= 1024 && els.some((e) => hasOwnText(e) && e.getBoundingClientRect().width >= window.innerWidth * 0.9)) out.fullBleed = false;
 
   // the block against what is above it, and against the column it sits in
   const first = added[0];
@@ -371,7 +377,7 @@ export function judgeStyleFidelity(facts, { kind = 'qa', mobile = null } = {}) {
  */
 // referenceUrls: pages where the site itself already shows this component (set only when the block IS the site's own learned template). A page type's design is what the
 // site does across that type, not only what this one page happens to show: a translated post with no FAQ yet has no FAQ-sized text to compare against.
-export async function checkStyleFidelity({ pageUrl, marker, newContentHtml, referenceUrls = [], launchBrowserFn = launchBrowser } = {}) {
+export async function checkStyleFidelity({ pageUrl, marker, newContentHtml, intoArticle = false, referenceUrls = [], launchBrowserFn = launchBrowser } = {}) {
   const kind = STYLE_CHECKED_MARKERS[marker];
   if (!kind) return { ok: true, skip: true, reason: 'marker-not-judged' };
   if (!pageUrl || newContentHtml == null || !String(newContentHtml).trim()) return { ok: false, reason: 'missing-input', error: 'pageUrl and newContentHtml are required.' };
@@ -384,6 +390,7 @@ export async function checkStyleFidelity({ pageUrl, marker, newContentHtml, refe
     try { await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS }); } catch (err) { return { ok: false, reason: 'unreachable', error: err.message }; }
     // fonts and the site's stylesheet decide the computed styles; give them a moment, never forever
     await page.waitForLoadState('load', { timeout: 8000 }).catch(() => {});
+    if (intoArticle) await page.evaluate(moveMarkerIntoArticleInPage, marker);
     let facts = await page.evaluate(measureBlockStyle, [marker, String(newContentHtml)]);
     for (const refUrl of (referenceUrls || []).filter(Boolean).slice(0, 1)) {
       try {
@@ -402,7 +409,7 @@ export async function checkStyleFidelity({ pageUrl, marker, newContentHtml, refe
     const verdict = judgeStyleFidelity(facts, { kind, mobile });
     if (verdict.status === 'skipped') return { ok: true, skip: true, reason: verdict.reason };
     // What the repair needs (repairStyleIssues): the page's own measured sizes, alignment and colours, and what the block used.
-    const measured = { pageSizes: facts.pageSizes || [], blockSizes: facts.blockSizes || [], refAlign: facts.refAlign || null, blockAlign: facts.blockAlign || null, pageColours: facts.pageColours || [], blockColours: facts.blockColours || [], blockTextEls: facts.blockTextEls || [] };
+    const measured = { pageSizes: facts.pageSizes || [], titleSize: facts.titleSize || null, blockSizes: facts.blockSizes || [], refAlign: facts.refAlign || null, blockAlign: facts.blockAlign || null, pageColours: facts.pageColours || [], blockColours: facts.blockColours || [], blockTextEls: facts.blockTextEls || [] };
     return { ok: true, passed: verdict.status === 'passed', issues: verdict.issues, warnings: verdict.warnings, injected: facts.injected, measured };
   } catch (err) {
     // The page did open: this is a fault of the check on this one page, never "the site is down" (that reason stops the whole client's run).
@@ -463,8 +470,10 @@ export function repairStyleIssues(html, issues, measured) {
   }
   if (kinds.has('off-scale-size') && measured.pageSizes?.length) {
     const off = (measured.blockSizes || []).filter((sz) => !measured.pageSizes.some((p) => Math.abs(p - sz) <= 1));
+    // Never the page title's size: a 40px question on superrank.si/terms was "repaired" up to that page's 48px h1, where its sections are 20px (2026-12-25).
+    const below = measured.titleSize ? measured.pageSizes.filter((p) => p < measured.titleSize) : [];
     for (const sz of off) {
-      const to = nearest(sz, measured.pageSizes); if (to == null) continue;
+      const to = nearest(sz, below.length ? below : measured.pageSizes); if (to == null) continue;
       const before = out;
       out = out.replace(new RegExp(`((?:(?:sm|md|lg|xl):)?)text-\\[${sz}(?:\\.\\d+)?px\\]`, 'g'), (m, bp) => sizeClass(bp, to))
         .replace(/((?:(?:sm|md|lg|xl):)?)text-(xs|sm|base|lg|xl|[2-6]xl)(?=[\s"'])/g, (m, bp, name) => (Math.abs(TAILWIND_PX[name] - sz) <= 1 ? sizeClass(bp, to) : m))

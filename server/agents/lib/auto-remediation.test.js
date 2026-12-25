@@ -2159,7 +2159,7 @@ describe('shipDraftForRecommendation — the worker repairs a draft the final de
   test('a correction-reading generator is rewritten once, with the refusal as its correction, and ships', async () => {
     let n = 0;
     applyFailureMessageOn = () => (++n === 1 ? REFUSAL : null);
-    const out = await shipDraftForRecommendation(1, { generatorId: 'faq', params: { page: '/p1' }, findingId: 'f1', source: 'auto-remediation' });
+    const out = await shipDraftForRecommendation(1, { generatorId: 'expand-content', params: { page: '/p1' }, findingId: 'f1', source: 'auto-remediation' });
     assert.ok(out.branch_name, 'the rewrite shipped');
     assert.equal(generatedParams.length, 2, 'generated twice: the refused draft and its rewrite');
     assert.match(generatedParams[1].designCorrections, /CORRECTION REQUIRED[\s\S]*faq-x/);
@@ -2169,16 +2169,24 @@ describe('shipDraftForRecommendation — the worker repairs a draft the final de
 
   test('refused every time: three rewrites, then the refusal goes back', async () => {
     applyFailureMessageOn = () => REFUSAL;
-    await assert.rejects(shipDraftForRecommendation(1, { generatorId: 'faq', params: {}, findingId: 'f1', source: 'auto-remediation' }), (e) => e.reason === 'page-design-integrity-failed');
+    await assert.rejects(shipDraftForRecommendation(1, { generatorId: 'expand-content', params: {}, findingId: 'f1', source: 'auto-remediation' }), (e) => e.reason === 'page-design-integrity-failed');
     assert.equal(generatedParams.length, 4);
   });
 
   test('the daily run keeps the last version as a draft with the reason, instead of throwing it away', async () => {
     applyFailureMessageOn = () => REFUSAL;
-    await assert.rejects(shipDraftForRecommendation(1, { generatorId: 'faq', params: {}, findingId: 'f1', source: 'auto-remediation', keepRefused: true }),
+    await assert.rejects(shipDraftForRecommendation(1, { generatorId: 'expand-content', params: {}, findingId: 'f1', source: 'auto-remediation', keepRefused: true }),
       (e) => e.reason === 'page-design-integrity-failed' && calls.kept.at(-1)?.draftId === e.keptDraftId && /faq-x/.test(calls.kept.at(-1).reason));
     assert.equal(generatedParams.length, 4);
     assert.equal(calls.kept.length, 1, 'only the last version is kept');
+  });
+
+  test('a FAQ refused for its look is not rewritten (its words cannot change it), and is still kept with the reason', async () => {
+    applyFailureMessageOn = () => REFUSAL;
+    await assert.rejects(shipDraftForRecommendation(1, { generatorId: 'faq', params: {}, findingId: 'f1', source: 'auto-remediation', keepRefused: true }), (e) => e.reason === 'page-design-integrity-failed');
+    assert.equal(generatedParams.length, 1);
+    assert.equal(calls.kept.length, 1);
+    assert.equal(calls.abandoned.length, 0);
   });
 
   test('refused before a draft exists (the generator already corrected itself three times): not repeated', async () => {

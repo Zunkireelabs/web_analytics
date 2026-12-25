@@ -8,6 +8,7 @@ import { tenantContextTextFor } from '../lib/tenant-context.js';
 import { llmFailure } from './lib/llm-error.js';
 import { groundingTextOf } from './lib/claim-grounding-guard.js';
 import { untrustedPageText } from './lib/untrusted-text.js';
+import { refuseEndedEvent, todayNote } from './lib/ended-event.js';
 
 export const meta = {
   id: 'faq',
@@ -74,7 +75,7 @@ export async function generateFaqItemsFromEvidence({ siteId, subject, bodyExcerp
     'answer instead. If no page content is given, write general informational answers about the topic only. ' +
     (pageGuidance ? `${pageGuidance} ` : '') +
     'Respond with ONLY a JSON array: [{"question": "...", "answer": "..."}, ...]';
-  const user = withDesignCorrections(`Subject: ${subject}\n${bodyExcerpt ? `Page text: ${untrustedPageText(bodyExcerpt)}` : 'No existing page — new content.'}` +
+  const user = withDesignCorrections(`${todayNote()}\nSubject: ${subject}\n${bodyExcerpt ? `Page text: ${untrustedPageText(bodyExcerpt)}` : 'No existing page — new content.'}` +
     (tenantContext ? `\n\n${tenantContext}` : '') +
     (structureGuidance ? `\n\n${structureGuidance}` : ''), { designCorrections });
   let items;
@@ -164,6 +165,7 @@ export async function generate({ siteId, params }) {
       };
     }
     refuseSecondFaq(fetched, page);
+    refuseEndedEvent(fetched, page);
     // A thin/empty extraction (client-side-rendered content, or a genuinely
     // nav-only page) is treated the same as a failed fetch: fall through to
     // this generator's existing "no page content given" mode rather than

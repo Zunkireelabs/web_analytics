@@ -45,6 +45,8 @@ export function makeHandlers({ store = realStore, env = process.env, now = Date.
       const workerId = workerIdOf(req); if (!workerId) return bad(res, 'workerId must be 3-64 letters, digits, dots, dashes or underscores.');
       await store.heartbeat(workerId, { host: String(req.body?.info?.host ?? '').slice(0, 80) });
       if (now() - lastSweep > 30_000) { lastSweep = now(); await store.sweep().catch(() => {}); }
+      // Sent only after a pick-up whose reply never arrived whole (worker.mjs): whatever it does not hold was lost on the way.
+      if (Array.isArray(req.body?.holding)) await store.releaseLost(workerId, req.body.holding.map(Number).filter(Number.isSafeInteger)).catch(() => {});
       const limit = Math.max(1, Math.min(Number(req.body?.limit) || 1, 5));
       const deadline = now() + Math.max(0, Math.min(Number(req.body?.waitMs) || 0, MAX_WAIT_MS));
       for (;;) {

@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeChange, __testables } from './nextjs-metadata-export.js';
+import { canHandleMetadata, computeChange, __testables } from './nextjs-metadata-export.js';
 
 const { findMetadataObjectRange, valuesFromDraft } = __testables;
 
@@ -196,5 +196,46 @@ describe('computeChange', () => {
     }, fetchPage);
     assert.equal(r.ok, false);
     assert.equal(r.reason, 'invalid-config');
+  });
+});
+
+// zennly.io's home page (2026-12-25): no adapter entry, and Next's `title: { absolute }` form. Every title draft for it was refused.
+describe('a page with no adapter entry', () => {
+  const HOME = `export const metadata: Metadata = {
+  title: { absolute: "Zennly: book spas" },
+  description:
+    "Old description.",
+  openGraph: { title: "Social title", description: "Social text" },
+};
+export default function Page() { return <main />; }
+`;
+  const own = { repo_owner: 'o', repo_name: 'r', url_file_map: {
+    pages: { '/': { file: 'src/app/(marketplace)/page.tsx' } },
+    patterns: [{ match: '^/(.+)/?$', file: 'src/app/(marketplace)/[...unmatched]/page.tsx' }],
+  } };
+  const fetchHome = async () => ({ content: HOME });
+  const title = (page) => ({ action_type: 'meta-title', content: { page, selectedTitle: 'New "title"', metaDescription: 'New description.' } });
+
+  test('its title and description are written in place, and nothing else changes', async () => {
+    assert.equal(await canHandleMetadata(own, 'https://zennly.io/', 'meta-title', fetchHome, 'main'), true);
+    const r = await computeChange(own, title('https://zennly.io/'), fetchHome, 'main');
+    assert.equal(r.ok, true);
+    assert.equal(r.newContent, HOME.replace('"Zennly: book spas"', '"New \\"title\\""').replace('"Old description."', '"New description."'));
+  });
+
+  test('an absolute title that is not a plain string is refused, never duplicated', async () => {
+    const r = await computeChange(own, title('https://zennly.io/'), async () => ({ content: HOME.replace('"Zennly: book spas"', 'TITLE') }), 'main');
+    assert.equal(r.reason, 'non-literal-existing-value');
+  });
+
+  test('a template shared by many pages is never taken or written', async () => {
+    assert.equal(await canHandleMetadata(own, 'https://zennly.io/areas/x', 'meta-title', fetchHome, 'main'), false);
+    assert.equal((await computeChange(own, title('https://zennly.io/areas/x'), fetchHome, 'main')).ok, false);
+  });
+
+  test('other pages and actions keep their normal route', async () => {
+    assert.equal(await canHandleMetadata(own, 'https://zennly.io/', 'schema', fetchHome, 'main'), false);
+    assert.equal(await canHandleMetadata(own, 'https://zennly.io/', 'meta-title', async () => ({ content: NO_METADATA_FIXTURE }), 'main'), false);
+    assert.equal(await canHandleMetadata(own, 'https://zennly.io/', 'meta-title', async () => { throw new Error('github down'); }, 'main'), false);
   });
 });
