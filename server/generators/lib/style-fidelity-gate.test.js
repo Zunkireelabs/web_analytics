@@ -319,11 +319,12 @@ describe('repairStyleIssues: a style failure is repaired toward the page\'s OWN 
     const r = repairStyleIssues('<p class="text-[#c81e1e]" style="color:#c81e1e">x</p>', [{ type: 'off-palette-colour' }], M);
     assert.ok(!/c81e1e/i.test(r.html)); assert.match(r.html, /#111827|#4b5563/i);
   });
-  test('any issue a mechanical repair cannot fix (no hierarchy, out of the container, mobile overflow) means NO repair is attempted', () => {
+  test('any issue a mechanical repair cannot fix (no hierarchy, out of the container, mobile overflow without a table) means NO repair is attempted', () => {
     assert.equal(repairStyleIssues('<p>x</p>', [{ type: 'alignment-mismatch' }, { type: 'out-of-container' }], M), null);
     assert.equal(repairStyleIssues('<p>x</p>', [{ type: 'no-hierarchy' }], M), null);
     assert.equal(repairStyleIssues('<p>x</p>', [{ type: 'off-scale-size' }], null), null);
-    assert.deepEqual([...STYLE_REPAIRABLE].sort(), ['alignment-mismatch', 'off-palette-colour', 'off-scale-size']);
+    assert.equal(repairStyleIssues('<p>x</p>', [{ type: 'mobile-overflow' }], M), null);
+    assert.deepEqual([...STYLE_REPAIRABLE].sort(), ['alignment-mismatch', 'mobile-overflow', 'off-palette-colour', 'off-scale-size']);
   });
   test('markup with nothing to change reports changed:false, so the caller does not re-run the check for nothing', () => {
     assert.equal(repairStyleIssues('<p>plain</p>', [{ type: 'alignment-mismatch' }], M).changed, false);

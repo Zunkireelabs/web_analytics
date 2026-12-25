@@ -129,10 +129,10 @@ export async function routePrompts(site, eligible, { deps = null, log = console.
     const queue = todo.slice(0, PER_PASS);
     await Promise.all(Array.from({ length: AT_ONCE }, async () => {
       for (let rec = queue.shift(); rec; rec = queue.shift()) {
-        try { await one(rec); } catch (err) { n.held++; log(`[prompt-route] site ${site.id}: "${rec.params?.topic}" held for the next pass: ${err.message}`); }
+        try { await one(rec); } catch (err) { n.held++; console.error(`[prompt-route] site ${site.id}: "${rec.params?.topic}" held for the next pass: ${err.message}`); }
       }
     }));
-  } catch (err) { log(`[prompt-route] site ${site.id}: could not decide where prompts go (${err.message}); they wait for the next pass.`); }
+  } catch (err) { console.error(`[prompt-route] site ${site.id}: could not decide where prompts go (${err.message}); they wait for the next pass.`); }
   log(`[prompt-route] site ${site.id}: ${n.covered} already answered, ${n.add} added to an existing page, ${n.new} need a new post, ${n.held} waiting.`);
   return eligible.filter((r) => !drop.has(r.id));
 }

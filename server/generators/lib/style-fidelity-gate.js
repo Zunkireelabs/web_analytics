@@ -20,6 +20,7 @@ import { moveMarkerIntoArticleInPage } from '../../implementers/lib/expand-place
 //                          position: a guessed position says nothing about where the block will really sit).
 //   out-of-container       the block sticks out of the page's own text column (the column the page's paragraphs sit in).
 //   alignment-mismatch     the block's text is aligned differently from the page's own paragraphs (centered answers in a left-aligned article).
+//   low-contrast           the block's text can hardly be told from the solid background it sits on (dark headings on a dark section).
 //   mobile-overflow        at a phone width the block is wider than the screen.
 //   mobile-tiny-text       at a phone width the block's text is below a readable size.
 //
@@ -172,6 +173,10 @@ export function measureBlockStyle([marker, html, ownContainer = false]) {
   out.blockColours = [...new Set(textEls.map((e) => rgb(getComputedStyle(e).color)).filter(Boolean).map(key))];
   // Which tags carry which measured size and colour, so a repair can reach a value the block's HTML never writes (it comes from the site's own css for that tag).
   out.blockTextEls = [...new Map(textEls.slice(0, 400).map((e) => { const cs = getComputedStyle(e); const c = rgb(cs.color); const row = { tag: e.tagName.toLowerCase(), size: Math.round(parseFloat(cs.fontSize)), colour: c ? key(c) : null }; return [`${row.tag}|${row.size}|${row.colour}`, row]; })).values()].slice(0, 60);
+  // Text against the solid colour behind it. A picture or gradient behind the text has no single colour, so it is not judged.
+  const lum = (c) => { const f = (v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
+  const behind = (e) => { for (let n = e; n; n = n.parentElement) { const cs = getComputedStyle(n); if (cs.backgroundImage !== 'none') return null; const b = rgb(cs.backgroundColor); if (b && b.a > 0.9) return b; if (b && b.a > 0.05) return null; } return { r: 255, g: 255, b: 255 }; };
+  out.lowContrast = textEls.slice(0, 400).map((e) => { const t = rgb(getComputedStyle(e).color); const b = behind(e); if (!t || !b || t.a < 0.9) return null; const [hi, lo] = [lum(t), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); }).filter((r) => r != null && r < 2).length;
   const bgs = new Set();
   for (const e of els) { const b = rgb(getComputedStyle(e).backgroundColor); if (b && b.a > 0.05 && visible(e)) bgs.add(key(b)); }
   out.blockBackgrounds = [...bgs];
@@ -339,6 +344,7 @@ export function judgeStyleFidelity(facts, { kind = 'qa', mobile = null } = {}) {
     const off = (facts.blockColours || []).filter((c) => !inPalette(c, facts.pageColours));
     if (off.length) issues.push({ type: 'off-palette-colour', detail: `The block's text uses ${off.slice(0, 3).map(hex).join(', ')}, which no text on this page uses.` });
   }
+  if (facts.lowContrast > 0) issues.push({ type: 'low-contrast', detail: 'The block\'s text is almost the same colour as the background it sits on, so it cannot be read.' });
   if (facts.pageBackgrounds?.length >= 1) {
     const off = (facts.blockBackgrounds || []).filter((c) => !inPalette(c, facts.pageBackgrounds));
     if (off.length) issues.push({ type: 'off-palette-background', detail: `The block has a ${off.slice(0, 3).map(hex).join(', ')} background, which no part of this page has.` });
@@ -430,7 +436,7 @@ export function describeStyleIssues(issues) {
 // The gate says WHAT differs from the page the block lands on; for three of its issue kinds the fix is a mechanical one that only moves the block TOWARD the page's own
 // measured values: its alignment, a font size the page does use, a colour the page does use. Nothing is invented, nothing about the page changes, and the repaired block is
 // put through the SAME gate again (the caller), so a repair that did not work is still a failure with the same evidence.
-export const STYLE_REPAIRABLE = new Set(['alignment-mismatch', 'off-scale-size', 'off-palette-colour']);
+export const STYLE_REPAIRABLE = new Set(['alignment-mismatch', 'off-scale-size', 'off-palette-colour', 'mobile-overflow']);
 const TAILWIND_PX = { xs: 12, sm: 14, base: 16, lg: 18, xl: 20, '2xl': 24, '3xl': 30, '4xl': 36, '5xl': 48, '6xl': 60 };
 // The class for a size: the named Tailwind class when the size is one of the default scale (text-4xl, not text-[36px]). The page-design check refuses a class the page and
 // site never use, and an arbitrary-value class is exactly that, while the default scale names are what the site's own blocks are built from.
@@ -459,10 +465,19 @@ export function addInlineStyle(html, tags, prop, value) {
 }
 
 /** Pure. @returns {{ html:string, changed:boolean, applied:string[] } | null} null when any issue is not one a repair can act on. */
+// width:0 + min-width:100% keeps the table's own width from stretching the boxes around it.
+const TABLE_SCROLL_STYLE = 'overflow-x:auto;width:0;min-width:100%';
 export function repairStyleIssues(html, issues, measured) {
   const kinds = new Set((issues || []).map((i) => i.type));
   if (!kinds.size || [...kinds].some((k) => !STYLE_REPAIRABLE.has(k)) || !measured) return null;
+  // Only a table, not yet boxed, can be the cause a repair knows how to fix.
+  if (kinds.has('mobile-overflow') && (!/<table\b/i.test(html) || String(html).includes(TABLE_SCROLL_STYLE))) return null;
   let out = String(html); const applied = [];
+  // A wide table must scroll inside its own box. Its wrapper's class does nothing on a site whose css does not define it (Chayce has no overflow-x-auto, 2026-12-25), so the box is written inline.
+  if (kinds.has('mobile-overflow')) {
+    out = out.replace(/<table\b[\s\S]*?<\/table>/gi, (t) => `<div style="${TABLE_SCROLL_STYLE}">${t}</div>`);
+    applied.push('table scrolls inside its own box');
+  }
   if (kinds.has('alignment-mismatch') && measured.refAlign) {
     const to = ({ start: 'left', end: 'right' })[measured.refAlign] || measured.refAlign;
     const before = out;

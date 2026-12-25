@@ -1689,12 +1689,13 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
       }
     } catch { storedComponents = null; designTokens = null; }
   }
-  const built = markdownNative ? { ok: true, values: { [MARKER_FIELD_BY_ACTION_TYPE[draft.action_type]]: markdownNative.rendered.value } } : buildMergeValues(draft.action_type, contentForBuild, mode, componentTemplatesForMerge, site.url_file_map?.siteRoot?.designProfile, {
-    suppressSchema, page, fileContent: file.content, pageHtml, storedComponents, designTokens, siteId: site.id, cardsOnly: true,
+  const buildWith = (components) => buildMergeValues(draft.action_type, contentForBuild, mode, componentTemplatesForMerge, site.url_file_map?.siteRoot?.designProfile, {
+    suppressSchema, page, fileContent: file.content, pageHtml, storedComponents: components, designTokens, siteId: site.id, cardsOnly: true,
     // A link target must resolve in this site's url_file_map; a site with no
     // page map at all is not judged on it (nothing to resolve against).
     resolveLinkTarget: hasLinkMap ? (url) => isPageMapped(site, url, 'internal-links') : null,
   });
+  const built = markdownNative ? { ok: true, values: { [MARKER_FIELD_BY_ACTION_TYPE[draft.action_type]]: markdownNative.rendered.value } } : buildWith(storedComponents);
   if (!built.ok) return { ok: false, reason: 'draft-not-ready', error: built.error };
 
   // Responsive preview (generators/lib/responsive-preview-gate.js) — every
@@ -1789,6 +1790,24 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
       if (again.passed) { built.values[componentField] = fix.html; console.log(`[style-fidelity] repaired ${page} (${marker}): ${styleRepaired.applied.join('; ')}`); }
     }
     if (styleResult !== style && styleResult.ok && !styleResult.passed) styleResult = style; // the repair did not pass: report the ORIGINAL failure, not the repaired one
+    // The component copied from elsewhere on the site does not suit THIS page: rewriting the words cannot change that (3 wasted rewrites a page, 2026-12-25), so the block is rebuilt
+    // in the site's plain section design and put through the same look and layout checks. Used only when it passes both, and never over a section the page already has.
+    const own = file.content.split(`SEOAI:${marker}:START`)[1]?.split(`SEOAI:${marker}:END`)[0] || '';
+    const firstInsertion = !/<[a-z]/i.test(own);
+    if (styleMode === 'enforce' && firstInsertion && built.nativeKind && styleResult.ok && !styleResult.skip && !styleResult.passed) {
+      const plain = buildWith(null);
+      const html = plain.ok ? plain.values[componentField] : null;
+      if (html && html !== built.values[componentField]) {
+        const ownContainer = plain.componentOrigin === 'standard' || plain.builtFromSite === true;
+        const look = await checkStyleFidelity({ pageUrl: stylePage.url, marker, newContentHtml: html, intoArticle, ownContainer }).catch(() => null);
+        const layout = look?.ok && !look.skip && look.passed ? await checkResponsivePreview({ pageUrl: stylePage.url, marker, newContentHtml: html, intoArticle }).catch(() => null) : null;
+        if (layout?.ok && !layout.broken) {
+          Object.assign(built, { nativeKind: undefined, componentOrigin: undefined, builtFromSite: undefined }, plain);
+          styleResult = look; responsivePreview = layout;
+          console.log(`[style-fidelity] ${page} (${marker}): the copied component did not suit this page, so the site's plain design was used.`);
+        }
+      }
+    }
     looksLikePage = Boolean(styleResult.ok && !styleResult.skip && styleResult.passed);
     if (styleResult.ok && !styleResult.skip && !styleResult.passed) {
       const summary = describeStyleIssues(style.issues);
@@ -1820,7 +1839,7 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   // Inline values only the two measured repairs above added. The design-integrity gate refused them, so every such block was rewritten three times and dropped (2026-12-25).
   // A block the site has no example of is built from its measured look, or copied from its own card, and carries that look inline. Once the rendered check above has passed it,
   // all of its inline values are the site's own: refusing them sent back every block the site had no design for (owner, 2026-12-25: build it, do not send it back).
-  const measuredBlock = looksLikePage && builtForSite;
+  const measuredBlock = looksLikePage && (built.componentOrigin === 'standard' || built.builtFromSite === true);
   const measuredStyles = stylesOf(built.values[componentField]).filter((st) => measuredBlock || !unrepairedStyles.has(st));
 
   // Resolves any marker in markerMap that isn't already in the live file —
