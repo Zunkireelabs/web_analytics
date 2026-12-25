@@ -1808,6 +1808,21 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
         }
       }
     }
+    // Still refused: the worker is told which element is wrong, where and by how much, and its style changes go through the same checks (design-worker-repair.js).
+    if (styleMode === 'enforce' && firstInsertion && styleResult.ok && !styleResult.skip && !styleResult.passed) {
+      const { repairDesignWithWorker, inspectBlock } = await import('../generators/lib/design-worker-repair.js');
+      const at = { pageUrl: stylePage.url, marker, intoArticle };
+      const fixed = await repairDesignWithWorker({
+        html: built.values[componentField], issues: styleResult.issues, siteId: site.id,
+        inspect: (html) => inspectBlock({ ...at, html, ownContainer: builtForSite }),
+        check: (html) => checkStyleFidelity({ ...at, newContentHtml: html, ownContainer: builtForSite, referenceUrls: [siblingFaqTemplate?.referenceUrl] }),
+      });
+      const layout = fixed ? await checkResponsivePreview({ ...at, newContentHtml: fixed.html }).catch(() => null) : null;
+      if (layout?.ok && !layout.broken) {
+        built.values[componentField] = fixed.html; styleResult = fixed.result; responsivePreview = layout;
+        console.log(`[style-fidelity] worker repaired ${page} (${marker}): ${fixed.applied.join(' | ')}`);
+      }
+    }
     looksLikePage = Boolean(styleResult.ok && !styleResult.skip && styleResult.passed);
     if (styleResult.ok && !styleResult.skip && !styleResult.passed) {
       const summary = describeStyleIssues(style.issues);
