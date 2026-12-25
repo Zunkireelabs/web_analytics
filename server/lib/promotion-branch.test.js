@@ -121,3 +121,38 @@ test('bad input is refused, not guessed at', async () => {
   assert.equal((await buildPromotionBranch(SITE, { main: 'main', prs: 'nope', branchName: 'b' }, {})).reason, 'bad-input');
   assert.equal((await buildPromotionBranch(SITE, { prs: [], branchName: 'b' }, {})).reason, 'bad-input');
 });
+
+// Chayce's fully managed moving page, 2026-12-25: a conflict between two batches was resolved by keeping both versions of the block.
+const qa = (body) => `<!-- SEOAI:QACONTENT:START -->${body}<!-- SEOAI:QACONTENT:END -->`;
+const ACCORDION = '<div><details><summary><h3>How does it work?</h3></summary><p>One coordinator.</p></details></div>\n<script>{"a":1}</script>';
+const PLAIN = '<div>\n<h3>How does it work?</h3>\n<p>One coordinator.</p>\n</div><script>{"a":1}</script>';
+const promote = async (live, stage) => {
+  const r = repo({ main: { 'p.md': live }, snapshots: { P1: { 'p.md': live }, M1: { 'p.md': stage } }, prFiles: { 1: [{ path: 'p.md', status: 'modified' }] }, parents: { M1: 'P1' } });
+  const out = await buildPromotionBranch(SITE, { main: 'main', prs: [pr(1, 'M1', '2026-01-01')], branchName: 'promote/x' }, r.deps);
+  return { out, sent: r.calls.commits[0]?.[1][0].content };
+};
+
+test('a block a merge left twice is promoted once, as the live page has it, with the rest of the change kept', async () => {
+  for (const both of [`${qa(PLAIN)}\n\n${qa(ACCORDION)}`, `${qa(ACCORDION)}\n\n${qa(PLAIN)}`]) {
+    const { out, sent } = await promote(`Top\n${qa(ACCORDION)}\nEnd`, `New top\n${both}\nEnd`);
+    assert.deepEqual(out.applied.map((a) => a.number), [1]);
+    assert.equal(sent.match(/QACONTENT:START/g).length, 1);
+    assert.match(sent, /<details>/);
+    assert.match(sent, /^New top\n[\s\S]*\nEnd$/);
+  }
+});
+
+test('two copies with different words, or a new page with a repeat, are held for a person', async () => {
+  const other = await promote(`Top\n${qa(ACCORDION)}`, `Top\n${qa(ACCORDION)}\n${qa(PLAIN.replace('One coordinator', 'Two coordinators'))}`);
+  assert.deepEqual(other.out.skipped, [{ number: 1, reason: 'repeated-block', detail: 'p.md (QACONTENT)' }]);
+  assert.equal(other.sent, undefined);
+  const fresh = await promote('Top', `Top\n${qa(PLAIN)}\n${qa(ACCORDION)}`);
+  assert.equal(fresh.out.skipped[0].reason, 'repeated-block');
+});
+
+test('a single changed block, and a repeat the live page already had, are promoted untouched', async () => {
+  const one = `Top\n${qa(PLAIN)}`;
+  assert.equal((await promote(`Top\n${qa(ACCORDION)}`, one)).sent, one);
+  const old = `${qa(PLAIN)}\n${qa(ACCORDION)}`;
+  assert.equal((await promote(`Top\n${old}`, `New\n${old}`)).sent, `New\n${old}`);
+});
