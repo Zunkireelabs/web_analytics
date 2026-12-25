@@ -39,6 +39,20 @@ test('only a block that then passes the same check is used; a second round gets 
   assert.equal(await repairDesignWithWorker({ ...base, ask, check: async () => ({ ok: true, passed: false, issues: [] }) }), null);
 });
 
+test('a value the page does not have is sent back with the element and the values it may use, and the next answer is used', async () => {
+  const asked = []; let checks = 0;
+  const r = await repairDesignWithWorker({ ...base, ask: async (u) => { asked.push(u); return { changes: [{ el: 2, css: { color: asked.length === 1 ? '#ff0000' : '#fff' } }] }; }, check: async () => { checks++; return { ok: true, passed: true }; } });
+  assert.match(r.html, /color:#fff/); assert.equal(checks, 1);
+  assert.doesNotMatch(asked[0], /THROWN AWAY/);
+  assert.match(asked[1], /Element 2: color "#ff0000" was not used, because this page does not have it\. Choose one of: rgb\(255,255,255\)/);
+});
+
+test('an answer that is wrong every time ends as a refusal after three rounds', async () => {
+  let n = 0;
+  assert.equal(await repairDesignWithWorker({ ...base, ask: async () => { n++; return { changes: [{ el: 2, css: { color: 'red' } }] }; }, check: async () => ({ ok: true, passed: true }) }), null);
+  assert.equal(n, 3);
+});
+
 test('worker away, or a check that could not run, is no repair and never a pass', async () => {
   assert.equal(await repairDesignWithWorker({ ...base, ask: async () => { throw new Error('not connected'); }, check: async () => ({ ok: true, passed: true }) }), null);
   assert.equal(await repairDesignWithWorker({ ...base, ask, check: async () => ({ ok: false }) }), null);

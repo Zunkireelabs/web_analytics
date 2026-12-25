@@ -5,7 +5,7 @@ import { moveMarkerIntoArticleInPage } from '../../implementers/lib/expand-place
 import { measureBlockStyle, MOBILE_VIEWPORT, describeStyleIssues } from './style-fidelity-gate.js';
 import { untrustedPageText } from './untrusted-text.js';
 
-const ROUNDS = 2;
+const ROUNDS = 3;
 const ATTR = 'data-fix-el';
 const ALLOWED = new Set(['font-family', 'font-size', 'color', 'background-color', 'text-align', 'margin', 'margin-top', 'margin-bottom', 'margin-left', 'margin-right',
   'padding', 'padding-top', 'padding-bottom', 'padding-left', 'padding-right', 'width', 'min-width', 'max-width', 'overflow-x', 'overflow-wrap']);
@@ -36,11 +36,25 @@ function fromThePage(prop, value, uses) {
   return true; // spacing, width and alignment: judged by the measured checks
 }
 
-/** Puts the worker's css on the numbered elements. A property outside the allowed set, or a look the page (`uses`) does not have, is dropped. */
+const PAGE_LIST = { 'font-family': 'allFonts', 'font-size': 'sizesPx', color: 'textColours', 'background-color': 'backgrounds' };
+/** What the worker is told about a value that was thrown away: which element, what was wrong, and what this page does have. */
+function whyRefused(el, prop, value, uses) {
+  const at = `Element ${el}: ${prop} "${value.replace(/[^#\w\s.,%()'-]/g, '').slice(0, 60)}" was not used`;
+  if (!ALLOWED.has(prop)) return `${at}, because ${prop.replace(/[^a-z-]/g, '').slice(0, 30)} may not be changed.`;
+  const has = uses[PAGE_LIST[prop]];
+  if (!PAGE_LIST[prop]) return `${at}, because it is not a plain css value.`;
+  return has?.length ? `${at}, because this page does not have it. Choose one of: ${has.join(' | ')}.` : `${at}, because nothing was measured on this page for it. Leave it as it is.`;
+}
+
+/** Puts the worker's css on the numbered elements. A property outside the allowed set, or a look the page (`uses`) does not have, is dropped and named in `refused`. */
 export function applyChanges(numbered, changes, uses = {}) {
-  let out = numbered; const applied = [];
+  let out = numbered; const applied = []; const refused = [];
   for (const c of (Array.isArray(changes) ? changes : []).slice(0, 60)) {
-    const css = Object.entries(c?.css || {}).map(([k, v]) => [k.toLowerCase().trim(), String(v).replace(/"/g, "'").replace(/\s*!important/i, '').trim()]).filter(([k, v]) => ALLOWED.has(k) && SAFE_VALUE.test(v) && fromThePage(k, v, uses));
+    const css = Object.entries(c?.css || {}).map(([k, v]) => [k.toLowerCase().trim(), String(v).replace(/"/g, "'").replace(/\s*!important/i, '').trim()]).filter(([k, v]) => {
+      const good = ALLOWED.has(k) && SAFE_VALUE.test(v) && fromThePage(k, v, uses);
+      if (!good && Number.isInteger(c?.el)) refused.push(whyRefused(c.el, k, v, uses));
+      return good;
+    });
     if (!Number.isInteger(c?.el) || !css.length) continue;
     out = out.replace(new RegExp(`<[a-z][\\w-]* ${ATTR}="${c.el}"[^>]*>`, 'i'), (tag) => {
       const old = /\sstyle\s*=\s*"([^"]*)"/i.exec(tag)?.[1] || '';
@@ -50,7 +64,7 @@ export function applyChanges(numbered, changes, uses = {}) {
       return old || /\sstyle\s*=\s*"/i.test(tag) ? tag.replace(/\sstyle\s*=\s*"[^"]*"/i, () => style) : tag.replace(new RegExp(` ${ATTR}="${c.el}"`), (a) => a + style);
     });
   }
-  return { html: unnumber(out), applied };
+  return { html: unnumber(out), applied, refused };
 }
 
 /* eslint-disable no-undef */
@@ -92,7 +106,7 @@ export const SYSTEM = 'You repair the design of one block on a web page so it lo
   + 'Text must be clearly readable on the colour behind it. You cannot change words or structure. A wide table is fixed on the element around it (overflow-x:auto; width:0; min-width:100%). '
   + `Allowed css properties: ${[...ALLOWED].join(', ')}. Reply with ONLY JSON: {"changes": [{"el": <number>, "css": {"<property>": "<value>"}}]}`;
 
-export const repairRequest = (issues, seen) => `PROBLEMS MEASURED: ${describeStyleIssues(issues)}\n\nTHE PAGE USES: ${JSON.stringify(seen.page)}\n\nTHE BLOCK'S ELEMENTS:${untrustedPageText(seen.elements.map((e) => JSON.stringify(e)).join('\n'))}`;
+export const repairRequest = (issues, seen, refused = []) => `${refused.length ? `YOUR LAST ANSWER HAD VALUES THAT WERE THROWN AWAY. Fix these places again:\n${refused.slice(0, 20).join('\n')}\n\n` : ''}PROBLEMS MEASURED: ${describeStyleIssues(issues)}\n\nTHE PAGE USES: ${JSON.stringify(seen.page)}\n\nTHE BLOCK'S ELEMENTS:${untrustedPageText(seen.elements.map((e) => JSON.stringify(e)).join('\n'))}`;
 
 async function askWorker(user, siteId) {
   const { callLLMForJson } = await import('../../llm.js');
@@ -100,17 +114,18 @@ async function askWorker(user, siteId) {
 }
 
 /**
- * Up to two rounds of: measure every element, ask the worker, apply, `check` again (the same gate that refused it). Resolves { html, applied, result } only when the gate passes;
+ * Up to three rounds of: measure every element, ask the worker, apply, `check` again (the same gate that refused it). A value that was thrown away is named in the next round, with what the page has instead. Resolves { html, applied, result } only when the gate passes;
  * null otherwise, and the caller refuses the block with its original evidence. Never throws: a worker that is away means no repair, not a pass.
  */
 export async function repairDesignWithWorker({ html, issues, siteId, check, inspect, ask = askWorker, log = console.log }) {
-  let current = html; let problems = issues; const applied = [];
+  let current = html; let problems = issues; let refused = []; const applied = [];
   try {
     for (let round = 0; round < ROUNDS; round++) {
       const numbered = numberElements(current);
       const seen = await inspect(numbered);
-      const fix = applyChanges(numbered, (await ask(repairRequest(problems, seen), siteId)).changes, seen.page);
-      if (!fix.applied.length) return null;
+      const fix = applyChanges(numbered, (await ask(repairRequest(problems, seen, refused), siteId)).changes, seen.page);
+      refused = fix.refused;
+      if (!fix.applied.length) { if (refused.length) continue; return null; }
       applied.push(...fix.applied); current = fix.html;
       const result = await check(current);
       if (!result?.ok || result.skip) return null;
