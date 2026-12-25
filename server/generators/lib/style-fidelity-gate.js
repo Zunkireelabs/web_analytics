@@ -1,4 +1,5 @@
 import { launchBrowser, DESKTOP_VIEWPORT } from '../../design-agent/live-analysis/capture.js';
+import { moveMarkerIntoArticleInPage } from '../../implementers/lib/expand-placement.js';
 
 // STYLE FIDELITY: does a content block the agent is about to publish LOOK like part of the page it lands on?
 //
@@ -19,6 +20,7 @@ import { launchBrowser, DESKTOP_VIEWPORT } from '../../design-agent/live-analysi
 //                          position: a guessed position says nothing about where the block will really sit).
 //   out-of-container       the block sticks out of the page's own text column (the column the page's paragraphs sit in).
 //   alignment-mismatch     the block's text is aligned differently from the page's own paragraphs (centered answers in a left-aligned article).
+//   low-contrast           the block's text can hardly be told from the solid background it sits on (dark headings on a dark section).
 //   mobile-overflow        at a phone width the block is wider than the screen.
 //   mobile-tiny-text       at a phone width the block's text is below a readable size.
 //
@@ -51,7 +53,7 @@ const RHYTHM_MIN_PX = 10;      // only call a block crammed/butted where the pag
 // Runs IN the page (serialised by page.evaluate): puts `html` where the marker is (or at the end of the main text container), tags what it inserted, then reads the
 // typography, colours and spacing of the insertion and of the page around it.
 /* eslint-disable no-undef */
-export function measureBlockStyle([marker, html]) {
+export function measureBlockStyle([marker, html, ownContainer = false]) {
   const out = { injected: false, fullBleed: false, refFamily: null, blockFamily: null, headingFamilies: [], refFamilies: [], pageFamilies: [], refAlign: null, blockAlign: null, pairs: [], textElements: 0, pageSizes: [], pageColours: [], pageBackgrounds: [], blockSizes: [], blockColours: [], blockBackgrounds: [], rhythm: null, gapAbove: null, outside: null };
 
   const wrapper = document.createElement('div');
@@ -96,7 +98,9 @@ export function measureBlockStyle([marker, html]) {
       for (const ch of el.children) if (ch.tagName === 'P' || ch.tagName === 'UL' || ch.tagName === 'OL') { len += (ch.textContent || '').trim().length; if (ch.tagName === 'P') paras += 1; }
       if (paras >= 2 && len > bestLen) { best = el; bestLen = len; }
     }
-    if (!best || bestLen < 200) return out;
+    // A page with hardly any running text (a home page of cards) has no text column: a block that brings its own container is judged at the end of <main>, where it will go.
+    if ((!best || bestLen < 200) && ownContainer) best = document.querySelector('main');
+    if (!best || (bestLen < 200 && !ownContainer)) return out;
     for (const n of nodes) best.appendChild(n);
     container = best;
     out.injected = 'fallback';
@@ -136,6 +140,7 @@ export function measureBlockStyle([marker, html]) {
   const html0 = rgb(getComputedStyle(document.documentElement).backgroundColor); if (html0 && html0.a > 0.05) pageBgs.add(key(html0));
   const body0 = rgb(getComputedStyle(document.body).backgroundColor); if (body0 && body0.a > 0.05) pageBgs.add(key(body0));
   pageBgs.add('255,255,255'); // an unpainted page is white
+  const h1 = document.querySelector('h1'); out.titleSize = h1 ? Math.round(parseFloat(getComputedStyle(h1).fontSize)) : null;
   out.pageSizes = [...pageSizes]; out.pageColours = [...pageColours]; out.pageBackgrounds = [...pageBgs];
   const refFams = refParas.filter((p) => p.getBoundingClientRect().height > 0).map(family);
   out.refFamily = mode(refFams);
@@ -168,6 +173,10 @@ export function measureBlockStyle([marker, html]) {
   out.blockColours = [...new Set(textEls.map((e) => rgb(getComputedStyle(e).color)).filter(Boolean).map(key))];
   // Which tags carry which measured size and colour, so a repair can reach a value the block's HTML never writes (it comes from the site's own css for that tag).
   out.blockTextEls = [...new Map(textEls.slice(0, 400).map((e) => { const cs = getComputedStyle(e); const c = rgb(cs.color); const row = { tag: e.tagName.toLowerCase(), size: Math.round(parseFloat(cs.fontSize)), colour: c ? key(c) : null }; return [`${row.tag}|${row.size}|${row.colour}`, row]; })).values()].slice(0, 60);
+  // Text against the solid colour behind it. A picture or gradient behind the text has no single colour, so it is not judged.
+  const lum = (c) => { const f = (v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
+  const behind = (e) => { for (let n = e; n; n = n.parentElement) { const cs = getComputedStyle(n); if (cs.backgroundImage !== 'none') return null; const b = rgb(cs.backgroundColor); if (b && b.a > 0.9) return b; if (b && b.a > 0.05) return null; } return { r: 255, g: 255, b: 255 }; };
+  out.lowContrast = textEls.slice(0, 400).map((e) => { const t = rgb(getComputedStyle(e).color); const b = behind(e); if (!t || !b || t.a < 0.9) return null; const [hi, lo] = [lum(t), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); }).filter((r) => r != null && r < 2).length;
   const bgs = new Set();
   for (const e of els) { const b = rgb(getComputedStyle(e).backgroundColor); if (b && b.a > 0.05 && visible(e)) bgs.add(key(b)); }
   out.blockBackgrounds = [...bgs];
@@ -188,6 +197,10 @@ export function measureBlockStyle([marker, html]) {
   // a page BAND (a <section>, or anything spanning the viewport) is spaced by its own padding and is as wide as the page by design: it is not "in" the text column
   const firstRendered = added.find((n) => n.getBoundingClientRect().width > 0 && n.getBoundingClientRect().height > 0);
   out.fullBleed = Boolean(firstRendered) && (firstRendered.tagName === 'SECTION' || (firstRendered.getBoundingClientRect().width >= window.innerWidth * 0.9 && firstRendered.getBoundingClientRect().width <= window.innerWidth + 2));
+
+  // A real band keeps its text in an inner column. Text that itself runs edge to edge on a desktop screen has no container at all (superrank.si/terms, 2026-12-25: 24px from the
+  // screen edge, the article at 516px), so it is held to the text column like any other block.
+  if (window.innerWidth >= 1024 && els.some((e) => hasOwnText(e) && e.getBoundingClientRect().width >= window.innerWidth * 0.9)) out.fullBleed = false;
 
   // the block against what is above it, and against the column it sits in
   const first = added[0];
@@ -331,6 +344,7 @@ export function judgeStyleFidelity(facts, { kind = 'qa', mobile = null } = {}) {
     const off = (facts.blockColours || []).filter((c) => !inPalette(c, facts.pageColours));
     if (off.length) issues.push({ type: 'off-palette-colour', detail: `The block's text uses ${off.slice(0, 3).map(hex).join(', ')}, which no text on this page uses.` });
   }
+  if (facts.lowContrast > 0) issues.push({ type: 'low-contrast', detail: 'The block\'s text is almost the same colour as the background it sits on, so it cannot be read.' });
   if (facts.pageBackgrounds?.length >= 1) {
     const off = (facts.blockBackgrounds || []).filter((c) => !inPalette(c, facts.pageBackgrounds));
     if (off.length) issues.push({ type: 'off-palette-background', detail: `The block has a ${off.slice(0, 3).map(hex).join(', ')} background, which no part of this page has.` });
@@ -371,7 +385,7 @@ export function judgeStyleFidelity(facts, { kind = 'qa', mobile = null } = {}) {
  */
 // referenceUrls: pages where the site itself already shows this component (set only when the block IS the site's own learned template). A page type's design is what the
 // site does across that type, not only what this one page happens to show: a translated post with no FAQ yet has no FAQ-sized text to compare against.
-export async function checkStyleFidelity({ pageUrl, marker, newContentHtml, referenceUrls = [], launchBrowserFn = launchBrowser } = {}) {
+export async function checkStyleFidelity({ pageUrl, marker, newContentHtml, intoArticle = false, ownContainer = false, referenceUrls = [], launchBrowserFn = launchBrowser } = {}) {
   const kind = STYLE_CHECKED_MARKERS[marker];
   if (!kind) return { ok: true, skip: true, reason: 'marker-not-judged' };
   if (!pageUrl || newContentHtml == null || !String(newContentHtml).trim()) return { ok: false, reason: 'missing-input', error: 'pageUrl and newContentHtml are required.' };
@@ -384,7 +398,8 @@ export async function checkStyleFidelity({ pageUrl, marker, newContentHtml, refe
     try { await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS }); } catch (err) { return { ok: false, reason: 'unreachable', error: err.message }; }
     // fonts and the site's stylesheet decide the computed styles; give them a moment, never forever
     await page.waitForLoadState('load', { timeout: 8000 }).catch(() => {});
-    let facts = await page.evaluate(measureBlockStyle, [marker, String(newContentHtml)]);
+    if (intoArticle) await page.evaluate(moveMarkerIntoArticleInPage, marker);
+    let facts = await page.evaluate(measureBlockStyle, [marker, String(newContentHtml), ownContainer]);
     for (const refUrl of (referenceUrls || []).filter(Boolean).slice(0, 1)) {
       try {
         const rp = await context.newPage();
@@ -402,7 +417,7 @@ export async function checkStyleFidelity({ pageUrl, marker, newContentHtml, refe
     const verdict = judgeStyleFidelity(facts, { kind, mobile });
     if (verdict.status === 'skipped') return { ok: true, skip: true, reason: verdict.reason };
     // What the repair needs (repairStyleIssues): the page's own measured sizes, alignment and colours, and what the block used.
-    const measured = { pageSizes: facts.pageSizes || [], blockSizes: facts.blockSizes || [], refAlign: facts.refAlign || null, blockAlign: facts.blockAlign || null, pageColours: facts.pageColours || [], blockColours: facts.blockColours || [], blockTextEls: facts.blockTextEls || [] };
+    const measured = { pageSizes: facts.pageSizes || [], titleSize: facts.titleSize || null, blockSizes: facts.blockSizes || [], refAlign: facts.refAlign || null, blockAlign: facts.blockAlign || null, pageColours: facts.pageColours || [], blockColours: facts.blockColours || [], blockTextEls: facts.blockTextEls || [] };
     return { ok: true, passed: verdict.status === 'passed', issues: verdict.issues, warnings: verdict.warnings, injected: facts.injected, measured };
   } catch (err) {
     // The page did open: this is a fault of the check on this one page, never "the site is down" (that reason stops the whole client's run).
@@ -421,7 +436,7 @@ export function describeStyleIssues(issues) {
 // The gate says WHAT differs from the page the block lands on; for three of its issue kinds the fix is a mechanical one that only moves the block TOWARD the page's own
 // measured values: its alignment, a font size the page does use, a colour the page does use. Nothing is invented, nothing about the page changes, and the repaired block is
 // put through the SAME gate again (the caller), so a repair that did not work is still a failure with the same evidence.
-export const STYLE_REPAIRABLE = new Set(['alignment-mismatch', 'off-scale-size', 'off-palette-colour']);
+export const STYLE_REPAIRABLE = new Set(['alignment-mismatch', 'off-scale-size', 'off-palette-colour', 'mobile-overflow']);
 const TAILWIND_PX = { xs: 12, sm: 14, base: 16, lg: 18, xl: 20, '2xl': 24, '3xl': 30, '4xl': 36, '5xl': 48, '6xl': 60 };
 // The class for a size: the named Tailwind class when the size is one of the default scale (text-4xl, not text-[36px]). The page-design check refuses a class the page and
 // site never use, and an arbitrary-value class is exactly that, while the default scale names are what the site's own blocks are built from.
@@ -450,10 +465,19 @@ export function addInlineStyle(html, tags, prop, value) {
 }
 
 /** Pure. @returns {{ html:string, changed:boolean, applied:string[] } | null} null when any issue is not one a repair can act on. */
+// width:0 + min-width:100% keeps the table's own width from stretching the boxes around it.
+const TABLE_SCROLL_STYLE = 'overflow-x:auto;width:0;min-width:100%';
 export function repairStyleIssues(html, issues, measured) {
   const kinds = new Set((issues || []).map((i) => i.type));
   if (!kinds.size || [...kinds].some((k) => !STYLE_REPAIRABLE.has(k)) || !measured) return null;
+  // Only a table, not yet boxed, can be the cause a repair knows how to fix.
+  if (kinds.has('mobile-overflow') && (!/<table\b/i.test(html) || String(html).includes(TABLE_SCROLL_STYLE))) return null;
   let out = String(html); const applied = [];
+  // A wide table must scroll inside its own box. Its wrapper's class does nothing on a site whose css does not define it (Chayce has no overflow-x-auto, 2026-12-25), so the box is written inline.
+  if (kinds.has('mobile-overflow')) {
+    out = out.replace(/<table\b[\s\S]*?<\/table>/gi, (t) => `<div style="${TABLE_SCROLL_STYLE}">${t}</div>`);
+    applied.push('table scrolls inside its own box');
+  }
   if (kinds.has('alignment-mismatch') && measured.refAlign) {
     const to = ({ start: 'left', end: 'right' })[measured.refAlign] || measured.refAlign;
     const before = out;
@@ -463,8 +487,10 @@ export function repairStyleIssues(html, issues, measured) {
   }
   if (kinds.has('off-scale-size') && measured.pageSizes?.length) {
     const off = (measured.blockSizes || []).filter((sz) => !measured.pageSizes.some((p) => Math.abs(p - sz) <= 1));
+    // Never the page title's size: a 40px question on superrank.si/terms was "repaired" up to that page's 48px h1, where its sections are 20px (2026-12-25).
+    const below = measured.titleSize ? measured.pageSizes.filter((p) => p < measured.titleSize) : [];
     for (const sz of off) {
-      const to = nearest(sz, measured.pageSizes); if (to == null) continue;
+      const to = nearest(sz, below.length ? below : measured.pageSizes); if (to == null) continue;
       const before = out;
       out = out.replace(new RegExp(`((?:(?:sm|md|lg|xl):)?)text-\\[${sz}(?:\\.\\d+)?px\\]`, 'g'), (m, bp) => sizeClass(bp, to))
         .replace(/((?:(?:sm|md|lg|xl):)?)text-(xs|sm|base|lg|xl|[2-6]xl)(?=[\s"'])/g, (m, bp, name) => (Math.abs(TAILWIND_PX[name] - sz) <= 1 ? sizeClass(bp, to) : m))

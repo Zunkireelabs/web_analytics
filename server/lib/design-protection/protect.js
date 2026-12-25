@@ -117,7 +117,7 @@ export async function protectVisibleChange({ site, change, mode = gateModeFor(si
   const renderOnce = async (html) => {
     const check = deps.renderCheck || (await import('./render-check.js')).runDesignRenderCheck;
     const baselineFor = change.nativeComponent?.ownStyle ? { ...row, nativeOwnStyle: change.nativeComponent.ownStyle } : row;
-    const r = await check({ pageUrl: renderUrl, html, mode: insertMode, marker: change.marker || null, baseline: baselineFor });
+    const r = await check({ pageUrl: renderUrl, html, mode: insertMode, marker: change.marker || null, intoArticle: change.intoArticle === true, baseline: baselineFor });
     headingContext = mergeHeadingContext(r?.evidence?.viewports) || headingContext;
     // A first insertion has no marker on the live page yet (the implementer creates it when it applies the change). That is not "could not check":
     // the change is judged where a first insertion really lands, at the end of the body region.

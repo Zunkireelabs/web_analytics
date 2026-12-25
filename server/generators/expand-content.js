@@ -1,5 +1,6 @@
 import { analyzePageUrl, requireGroundedContent } from '../agents/lib/page-content.js';
 import { getSiteById } from '../store/read.js';
+import { refuseEndedEvent } from './lib/ended-event.js';
 import { callLLMForJson } from '../llm.js';
 import { withDesignCorrections } from './lib/design-corrections.js';
 import { buildVerifiedSources } from './lib/verified-sources.js';
@@ -229,6 +230,7 @@ export async function generate({ siteId, params }) {
   const fetched = await analyzePageUrl(page);
   if (!fetched.ok) throw Object.assign(new Error(`Could not fetch page: ${fetched.error}`), { status: 400, userFacing: true });
   requireGroundedContent(fetched.analysis, { generatorId: meta.id });
+  refuseEndedEvent(fetched, page);
 
   if (focus === 'freshness-date') {
     // RETIRED 2026-09-20. This used to draft a VISIBLE "Last Updated"

@@ -202,6 +202,31 @@ export function findMarkerCorruption(fileContent, filePath = '') {
   return corrupted;
 }
 
+/**
+ * Pure. A hand-resolved merge conflict can keep BOTH versions of one block (Chayce's fully managed moving page, 2026-12-25: five questions shown twice). When the copies say the
+ * same words and exactly one is built like the live page's block, that one is kept. Anything else is left alone and named, for a person. A repeat the live page already has is ignored.
+ * @returns {{ content: string, unresolved: string[] }}
+ */
+export function removeRepeatedBlocks(fileContent, liveContent = '') {
+  const blocksOf = (text, name) => [...text.matchAll(new RegExp(`(<!--|\\{/\\*)\\s*SEOAI:${escapeRegExp(name)}:START\\s*(?:-->|\\*/\\})([\\s\\S]*?)\\1\\s*SEOAI:${escapeRegExp(name)}:END\\s*(?:-->|\\*/\\})`, 'g'))];
+  const words = (html) => html.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  const tags = (html) => (html.match(/<\/?[a-z][a-z0-9]*/gi) || []).join('');
+  const already = new Set(findMarkerCorruption(liveContent || ''));
+  const unresolved = [];
+  let content = fileContent;
+  for (const name of findMarkerCorruption(fileContent)) {
+    if (already.has(name)) continue;
+    const copies = blocksOf(content, name);
+    const live = blocksOf(liveContent || '', name)[0]?.[2];
+    const keep = live === undefined ? [] : copies.filter((c) => tags(c[2]) === tags(live));
+    if (copies.length < 2 || keep.length !== 1 || copies.some((c) => words(c[2]) !== words(copies[0][2]))) { unresolved.push(name); continue; }
+    let fixed = content;
+    for (const c of [...copies].reverse()) if (c !== keep[0]) fixed = fixed.slice(0, c.index) + fixed.slice(c.index + c[0].length).replace(/^\s*\n/, '');
+    if (findMarkerCorruption(fixed).includes(name)) unresolved.push(name); else content = fixed;
+  }
+  return { content, unresolved };
+}
+
 // A block value (expanded content, FAQ, ...) is spliced into a page between its markers, so an unclosed or extra <div>/<section> breaks every section after it. Returns the tags that do not balance.
 export function findUnbalancedBlockHtml(html) {
   const bad = [];
@@ -1804,14 +1829,14 @@ function buildMergeValuesUnchecked(actionType, content, mode = 'visible', compon
     const suggestions = [...new Map(content.suggestions.map((sg) => [sg.targetUrl, sg])).values()];
     const items = suggestions.map((sg) => ({ url: sg.targetUrl, title: sg.meta?.title || sg.anchorText, description: sg.meta?.description || null, image: sg.meta?.image || null }));
     const ownCard = componentTemplates.relatedGuidesCard?.card && componentTemplates.relatedGuidesCard?.section ? renderRelatedGuides(componentTemplates.relatedGuidesCard, items) : null;
-    if (ownCard?.ok) return { ok: true, values: { links: withoutRepeatedHeading(ownCard.html, componentTemplates.relatedGuidesCard.heading, pageHtml) }, notes: [] };
+    if (ownCard?.ok) return { ok: true, builtFromSite: true, values: { links: withoutRepeatedHeading(ownCard.html, componentTemplates.relatedGuidesCard.heading, pageHtml) }, notes: [] };
     // The template's browser-verified native component (cards, else related links) comes before the platform standard card or the plain list.
     const nativeLinks = storedRelatedLinks(suggestions, cardsOnly ? { cards: storedComponents?.cards } : storedComponents, content.heading || undefined);
     if (nativeLinks?.ok) return { ok: true, nativeKind: nativeLinks.kind, componentOrigin: 'native', values: { links: nativeLinks.html }, notes: [`Built from the site's own verified ${nativeLinks.kind} component.`] };
     // the site's own component exists but cannot carry these links: never a generic one in its place
     if (designNativeStrict(process.env, siteId) && nativeLinks) return { ok: false, reason: 'native-component-unfillable', error: `The site's verified component could not carry these links (${nativeLinks.reason}), so nothing was generated.` };
     const standard = componentTemplates.relatedGuidesStandard ? standardRelatedGuides(items, componentTemplates.relatedGuidesStandard) : null;
-    if (standard?.ok) return { ok: true, values: { links: standard.html }, notes: ['This site has no related-guides card of its own, so the platform standard card was built from its measured look. Check how it looks before approving; once approved it is the site\'s saved standard.'] };
+    if (standard?.ok) return { ok: true, builtFromSite: true, values: { links: standard.html }, notes: ['This site has no related-guides card of its own, so the platform standard card was built from its measured look. Check how it looks before approving; once approved it is the site\'s saved standard.'] };
     const universal = !componentTemplates.relatedGuidesCard && !componentTemplates.relatedGuidesStandard && !nativeLinks ? standardRelatedLinks(suggestions, designTokens, content.heading || undefined) : null;
     if (universal?.ok && !(cardsOnly && universal.kind !== 'cards')) return { ok: true, componentOrigin: 'standard', values: { links: universal.html }, notes: [`This site shows no ${universal.kind === 'cards' ? 'card' : 'related-links'} component of its own, so the standard one was built from its measured typography, colours and spacing. Check how it looks before approving.`] };
     // The site HAS a related-guides card but it could not be built (no usable items, a template missing a slot): a plain list on a card site is a design break, so this draft waits.

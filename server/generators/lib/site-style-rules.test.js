@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseStyleRules, applyToText, normalizeContent, styleViolations, styleRulesPrompt, loadSiteStyleRules, clearSiteStyleRulesCache } from './site-style-rules.js';
+import { parseStyleRules, applyToText, normalizeContent, styleViolations, styleRulesPrompt, loadSiteStyleRules, clearSiteStyleRulesCache, trimDescription } from './site-style-rules.js';
 
 const ADMIZZ = `## Language and style (American English, site-wide)
 - American spelling in all visible text: counseling/counselor, program.
@@ -77,4 +77,21 @@ test('a failed read is never cached, and the ship step can ask for it to throw i
   clearSiteStyleRulesCache();
   await assert.rejects(loadSiteStyleRules({ id: 12 }, { fetchFile: async () => { throw new Error('GitHub 502'); }, strict: true }), /502/);
   assert.equal(await loadSiteStyleRules({ id: 13 }, { fetchFile: async () => null, strict: true }), null, 'a site with no rules file simply has none');
+});
+
+test('a description the client\'s build would reject is cut at a clause, never mid-word (Admizz PR 166)', () => {
+  const long = 'Wondering which UK universities are easiest to get into as an international student? Admizz Education explains entry requirements, realistic options, and how to apply.';
+  const r = parseStyleRules(ADMIZZ);
+  assert.equal(r.descriptionMax, 160);
+  const out = normalizeContent({ title: 'T', metaDescription: long }, r, { shortenTitle: false }).metaDescription;
+  assert.ok(out.length <= 160 && out.endsWith('realistic options.'), out);
+  assert.equal(trimDescription('Short one.', 160), 'Short one.');
+  const plain = trimDescription('word '.repeat(60), 160);
+  assert.ok(plain.length <= 160 && /word\.$/.test(plain), plain);
+});
+test('a rule against naming competitors is read, and its absence is not guessed', () => {
+  assert.equal(parseStyleRules(ADMIZZ).noCompetitorNames, false);
+  const r = parseStyleRules('- Never make claims about named competitors. Compare on criteria.');
+  assert.equal(r.noCompetitorNames, true);
+  assert.match(styleRulesPrompt(r), /Never name a competing company/);
 });

@@ -98,7 +98,7 @@ export async function promoteMergedStageBatches(siteId, deps = {}) {
     branch: built.branch, base: main,
     title: `Promote ${appliedNumbers.length} reviewed batch${appliedNumbers.length === 1 ? '' : 'es'} from ${stage} to ${main}`,
     body: `This is a fresh branch cut from the latest \`${main}\`. It contains only the batch${appliedNumbers.length === 1 ? '' : 'es'} a person already reviewed and merged on \`${stage}\`, and nothing else that is on \`${stage}\`:\n${built.applied.map(line).join('\n')}\n\n`
-        + (heldBack.length ? `Held back, because \`${main}\` has changed those files since (a person needs to look):\n${heldLines}\n\n` : '')
+        + (heldBack.length ? `Held back (\`main-changed\`: \`${main}\` has changed that file since; \`repeated-block\`: the page shows the same block twice). A person needs to look:\n${heldLines}\n\n` : '')
         + (noCheck ? `No automated build check was found on \`${stage}\`, so please look at the stage site before merging.\n\n` : `\`${stage}\`'s build check passed.\n\n`)
         + `Review the diff and merge into \`${main}\` to publish. The agent never merges this for you.`,
   });

@@ -282,7 +282,8 @@ export function pexelsPhotoIdFromUrl(url) {
 const MAX_PEXELS_PAGES = 2;
 
 // AI and robot pictures are only for posts about AI: a penalty was not enough (a robot on "Moving my mum", an "ARTIFICIAL INTELLIGENCE" typewriter on a scholarship post, 2026-12-20).
-const AI_PHOTO = /\b(artificial intelligence|robots?|robotic|humanoid|cyborg)\b/i;
+// Plain "AI" counts too: "Abstract illustration of AI with silhouette head full of eyes" reached a UK universities post (2026-12-23).
+const AI_PHOTO = /\b(ai|artificial intelligence|robots?|robotic|humanoid|cyborg)\b/i;
 const AI_SUBJECT = /\b(ai|artificial|robots?|robotics|automation|machine learning)\b/i;
 
 const DEFAULT_FALLBACK = 'artificial intelligence technology';

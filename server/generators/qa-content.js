@@ -5,6 +5,7 @@ import { llmFailure } from './lib/llm-error.js';
 import { groundingTextOf } from './lib/claim-grounding-guard.js';
 import { untrustedPageText } from './lib/untrusted-text.js';
 import { visibleFaqItems, refuseSecondFaq } from './faq.js';
+import { refuseEndedEvent, todayNote } from './lib/ended-event.js';
 
 export const meta = {
   id: 'qa-content',
@@ -30,9 +31,9 @@ export async function generate({ siteId, params }) {
   requireGroundedContent(fetched.analysis, { generatorId: meta.id });
   // A page that already shows an FAQ gets structured data for THOSE questions, or nothing (faq.js).
   const shown = visibleFaqItems(fetched.analysis);
-  if (!shown) refuseSecondFaq(fetched, page);
+  if (!shown) { refuseSecondFaq(fetched, page); refuseEndedEvent(fetched, page); }
 
-  const user = withDesignCorrections(`Query: ${query || ''}\nPage title: ${fetched.analysis.title}\nPage text: ${untrustedPageText(fetched.analysis.bodyText.slice(0, 3000))}`, params);
+  const user = withDesignCorrections(`${todayNote()}\nQuery: ${query || ''}\nPage title: ${fetched.analysis.title}\nPage text: ${untrustedPageText(fetched.analysis.bodyText.slice(0, 3000))}`, params);
   let items = shown;
   try {
     items ||= await callLLMForJson(SYSTEM, user, { task: 'content', maxTokens: 1000, generatorId: meta.id, siteId, pageUrl: page });

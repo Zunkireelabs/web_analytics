@@ -119,6 +119,18 @@ export async function releaseRequests(workerId, ids = null) {
   return { released: rowCount };
 }
 
+export const LOST_AFTER_MS = 15_000; // younger claims may still be on their way to the worker's other lane
+
+/** A reply that never reached the laptop leaves its request 'claimed' by a worker that does not know it. The worker says what it really holds; the rest is offered again now, not after STALE_CLAIM_MS. */
+export async function releaseLost(workerId, holding = []) {
+  const { rowCount } = await query(
+    `UPDATE llm_requests SET status = 'pending', worker_id = NULL, claimed_at = NULL, attempts = GREATEST(attempts - 1, 0)
+      WHERE worker_id = $1 AND status = 'claimed' AND NOT (id = ANY($2::bigint[])) AND claimed_at < now() - ($3::int * interval '1 millisecond')`,
+    [workerId, holding, LOST_AFTER_MS],
+  );
+  return { released: rowCount };
+}
+
 /** For the dashboard and the daily report: what the queue looks like right now. */
 export async function queueStatus() {
   const { rows } = await query(`SELECT status, count(*)::int n FROM llm_requests WHERE created_at > now() - interval '1 day' GROUP BY status`);

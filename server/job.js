@@ -1507,7 +1507,7 @@ export async function runAiVisibilityShipForAllSites({
     const { queuePromptBlogRecommendation } = await import('./agents/lib/analyst-seo-mapping.js');
     return shipPromptDraft(siteId, prompt, { ...store, queueRecommendation: (pr) => queuePromptBlogRecommendation(siteId, site, pr) });
   },
-  perSiteLimit = 10,
+  perSiteLimit = 100,
   // Queues the most worth-covering missing prompts itself (see pickMissingPrompts), so drafting does not wait for someone to tick them. Stops while a site already has
   // maxOpenBlogDrafts blog drafts waiting for a person.
   autoQueue = async (siteId, limit, maxOpen, site = null) => {
@@ -1521,8 +1521,8 @@ export async function runAiVisibilityShipForAllSites({
     const ids = pickMissingPrompts(await store.listPromptsWithRuns(siteId), Math.min(limit, maxOpen - open), await store.listPromptIdsWithRecommendation(siteId));
     return (await store.requestPromptShip(siteId, ids)).length;
   },
-  autoQueueLimit = Number(process.env.AI_VISIBILITY_AUTO_QUEUE_PER_RUN ?? 10),
-  maxOpenBlogDrafts = Number(process.env.AI_VISIBILITY_MAX_OPEN_BLOG_DRAFTS ?? 20),
+  autoQueueLimit = Number(process.env.AI_VISIBILITY_AUTO_QUEUE_PER_RUN ?? 100),
+  maxOpenBlogDrafts = Number(process.env.AI_VISIBILITY_MAX_OPEN_BLOG_DRAFTS ?? 100),
 } = {}) {
   const sites = await listAllSites();
   const totals = { sites: 0, drafted: 0, failed: 0, queued: 0 };

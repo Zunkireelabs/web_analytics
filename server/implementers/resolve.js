@@ -79,6 +79,12 @@ async function resolveImplementerForApplyInner(site, draft, renderModeOverride) 
     if (canHandle && await canHandle(site, page)) return { implementer: pdo, implementerId: `adapter:${pdo.meta.id}` };
   }
 
+  // A title, canonical or social-preview fix on a Next.js page whose own file has a static metadata object is written into that object: no marker can be placed there.
+  if (!adapterConfig && page) {
+    const nme = await getAdapter('nextjs-metadata-export');
+    if (await nme?.canHandleMetadata?.(site, page, draft.action_type)) return { implementer: nme, implementerId: `adapter:${nme.meta.id}` };
+  }
+
   if (adapterConfig && draft.action_type === 'faq') {
     let mode = renderModeOverride || null;
     if (!mode) {

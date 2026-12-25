@@ -39,6 +39,7 @@
 // rollout and only start refusing once the signal has been watched for false
 // positives on real traffic.
 import { launchBrowser, DESKTOP_VIEWPORT, RESPONSIVE_VIEWPORTS, measureResponsiveInPage } from '../../design-agent/live-analysis/capture.js';
+import { moveMarkerIntoArticleInPage } from '../../implementers/lib/expand-placement.js';
 
 const NAV_TIMEOUT_MS = Number(process.env.RESPONSIVE_PREVIEW_NAV_TIMEOUT_MS) || 20_000;
 
@@ -146,7 +147,7 @@ function diffMeasurement(before, after, viewport) {
  * @returns {{ ok: boolean, skip?: boolean, reason?: string, error?: string, broken?: boolean, regressions?: object[] }}
  */
 export async function checkResponsivePreview({
-  pageUrl, marker, newContentHtml,
+  pageUrl, marker, newContentHtml, intoArticle = false,
   viewports = [DESKTOP_VIEWPORT, ...RESPONSIVE_VIEWPORTS],
   launchBrowserFn = launchBrowser,
 } = {}) {
@@ -177,6 +178,8 @@ export async function checkResponsivePreview({
     } catch (err) {
       return { ok: false, reason: 'unreachable', pageUrl, error: err.message };
     }
+
+    if (intoArticle) await page.evaluate(moveMarkerIntoArticleInPage, marker);
 
     const before = {};
     for (const vp of viewports) {

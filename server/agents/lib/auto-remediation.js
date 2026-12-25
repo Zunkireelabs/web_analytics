@@ -366,11 +366,13 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
     if (n) console.log(`[auto-remediation] ${clientLabel}: ${n} site file repair(s) added to the day's batch.`);
   }
 
-  let gatedEligible = eligible;
+  // Prompts first: already answered, added to an existing page, or a new post (prompt-route.js).
+  const routed = act && promptDayMode() === 'prompt' ? await (await import('./prompt-route.js')).routePrompts(site, eligible) : eligible;
+  let gatedEligible = routed;
   if ((blogDayMode() !== 'normal' || promptDayMode() === 'prompt') && eligible.some((r) => r.recommendation_type === 'blog-outline')) {
     try {
       const { applyBlogEvidenceGate } = await import('../../lib/blog-cycle/select.js');
-      const gated = await applyBlogEvidenceGate(site, eligible);
+      const gated = await applyBlogEvidenceGate(site, routed);
       gatedEligible = gated.kept;
       for (const note of gated.notes) console.log(`[auto-remediation] ${clientLabel}: ${note}`);
       if (act && workerLed && blogDayMode() === 'blog' && !topicsOnlyFor(site)) {
@@ -1551,7 +1553,7 @@ export async function shipDraftForRecommendation(siteId, options) {
         if (made.draft && (err.reason === 'page-design-integrity-failed' || err.reason === 'design-integrity-failed')) await requestRecaptureAfterIntegrityRefusal(siteId, made.draft);
         // Rewritten as often as allowed and still refused: the last version waits for a person with the reason, never thrown away. Nothing is published, and the
         // refusal is still thrown, so the run's own counting (a kind refused twice the same way is not tried on every page) is unchanged.
-        if (opts.keepRefused && made.draft && isRewritableRefusal(opts.generatorId, err)) {
+        if (opts.keepRefused && made.draft && (isRewritableRefusal(opts.generatorId, err) || isLookRefusal(opts.generatorId, err))) {
           const kept = await keepDraftForReview(siteId, made.draft.id, sanitizeForCustomer(err.message, err.reason || 'refused')).catch(() => null);
           if (kept) {
             console.log(`[auto-remediation] site ${siteId} ${opts.generatorId}: draft #${kept.id} still refused after ${rewrites} rewrite(s) (${err.reason || 'refused'}) — kept as a draft for review`);
@@ -1849,10 +1851,16 @@ export function refusedAlreadyToday(outcomes, since = PROCESS_STARTED_AT) {
 // shortcut: hand-kept list; add a generator here when it starts reading designCorrections.
 const CORRECTION_READING_GENERATORS = new Set(['faq', 'cta', 'table', 'direct-answer', 'expand-content', 'refresh-content', 'qa-content', 'missing-page-create', 'landing-page', 'blog-outline', 'translation', 'meta-title', 'internal-links', 'alt-text']);
 
+// These two write questions and answers only; the look comes from our template, so a refusal of the look repeats however often the words are rewritten (3 wasted rounds a page, 2026-12-25).
+const TEXT_ONLY_GENERATORS = new Set(['faq', 'qa-content']);
+const LOOK_REFUSALS = new Set(['style-fidelity-failed', 'page-design-integrity-failed']);
+const isLookRefusal = (generatorId, err) => TEXT_ONLY_GENERATORS.has(generatorId) && LOOK_REFUSALS.has(err?.reason);
+
 /** True when rewriting the content could change the answer: a refusal of what was WRITTEN, not a missing input, a stale page or a service outage. */
 export function isRewritableRefusal(generatorId, err) {
   const refused = err?.refusal === true || (err?.userFacing === true && err?.status >= 400 && err?.status < 500);
   // err.diagnosis: the approval path's own layout repair already rewrote this one and gave up.
+  if (isLookRefusal(generatorId, err)) return false;
   return refused && !err.diagnosis && CORRECTION_READING_GENERATORS.has(generatorId) && classifyRefusal(err) === REFUSAL_KIND.GENERATOR_DEFECT;
 }
 

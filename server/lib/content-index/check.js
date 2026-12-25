@@ -1,6 +1,7 @@
 // "Does this already exist, or is it already being made?": the one check every generator and research path asks before drafting.
 // PURE over the index entries. A match is a reason, not a silent skip: the caller logs `reason` and writes it to the topic decision log.
 import { topicTokens, topicMatch, urlKey, pathKey } from './normalize.js';
+import { detectMarkets } from '../../agents/lib/keyword-coverage.js';
 
 // Most telling first: something already in flight is reported before something already live.
 const STATE_ORDER = ['in_pr', 'approved', 'draft', 'merged', 'published'];
@@ -12,6 +13,14 @@ const STATE_PHRASE = {
   published: 'is already published',
 };
 
+// The site's own name is not a topic word: "Study in South Korea from Nepal: Admizz Guide" is the same topic as "Study in South Korea from Nepal".
+// Read from the entries' own host, so every caller gets it without passing the site.
+const brandHosts = (entries) => [...new Set(entries.map((e) => (urlKey(e.url) || '').split(/[./]/)[0]).filter(Boolean))];
+const withoutBrand = (tokens, hosts) => tokens.filter((t) => t.length < 4 || !hosts.some((h) => h.startsWith(t)));
+
+// Country names are not topic words either, so two posts that each name a country the other does not ("Canada scholarships", "India scholarships") would look the same.
+export const otherCountry = (a, b) => a.some((m) => !b.includes(m)) && b.some((m) => !a.includes(m));
+
 /**
  * @param {object} p
  *   topic          the topic text
@@ -21,15 +30,18 @@ const STATE_PHRASE = {
  * @returns {{ ok: boolean, matches: Array, reason: string|null }}
  */
 export function checkTopicAgainstIndex({ topic, entries = [], ignoreDraftIds = [], blogsOnly = true } = {}) {
-  const tokens = topicTokens(topic);
+  const hosts = brandHosts(entries);
+  const tokens = withoutBrand(topicTokens(topic), hosts);
+  const markets = detectMarkets(topic);
   if (!tokens.length) return { ok: true, matches: [], reason: null };
   const ignore = new Set(ignoreDraftIds.map(Number));
   const matches = [];
   for (const e of entries) {
     if (blogsOnly && e.kind !== 'blog') continue;
     if (e.draftId != null && ignore.has(Number(e.draftId))) continue;
-    const m = topicMatch(tokens, e.tokens || []);
+    const m = topicMatch(tokens, withoutBrand(e.tokens || [], hosts));
     if (!m.match) continue;
+    if (otherCountry(markets, detectMarkets(`${e.title || ''} ${(pathKey(e.url) || '').replace(/[-_/]+/g, ' ')}`))) continue;
     matches.push({ state: e.state, kind: m.kind, score: m.score, url: e.url, title: e.title, draftId: e.draftId, prUrl: e.prUrl, branchName: e.branchName });
   }
   if (!matches.length) return { ok: true, matches: [], reason: null };

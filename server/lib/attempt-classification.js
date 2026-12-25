@@ -366,7 +366,7 @@ const RULES = [
     match: (r) => r === 'faq-schema-not-visible' || /FAQ structured data was not published/i.test(r),
     failureClass: null,
     policy: RETRY_POLICY.ALREADY_RESOLVED,
-    summary: 'The page already shows its own FAQ, and this draft’s questions are not on it, so no FAQ structured data was published.',
+    summary: 'This draft’s questions are not shown on the page, so no FAQ structured data was published.',
   },
   {
     // "This page already has an FAQPage schema from another FAQ/Q&A draft —

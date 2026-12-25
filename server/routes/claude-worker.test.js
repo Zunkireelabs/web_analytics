@@ -60,6 +60,14 @@ describe('the handlers', () => {
     assert.deepEqual(r.body, { requests: [] });
     assert.ok(t <= 26_000 && polls >= 20, `waited ${t}ms in ${polls} polls`);
   });
+  test('a claim that says what the worker holds gives back the rest first; an ordinary claim gives back nothing', async () => {
+    const calls = [];
+    const s = store({ releaseLost: async (w, ids) => { calls.push(['lost', w, ids]); }, claimRequests: async () => { calls.push(['claim']); return []; } });
+    await H(s).claim(req({ workerId: 'laptop-1' }), res());
+    assert.deepEqual(calls, [['claim']]);
+    await H(s).claim(req({ workerId: 'laptop-1', holding: [4, '5', 'x'] }), res());
+    assert.deepEqual(calls.slice(1), [['lost', 'laptop-1', [4, 5]], ['claim']]);
+  });
   test('claim with no wait answers immediately', async () => {
     let polls = 0; const r = res();
     await H(store({ claimRequests: async () => { polls++; return []; } })).claim(req({ workerId: 'laptop-1' }), r);

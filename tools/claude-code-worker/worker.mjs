@@ -125,16 +125,18 @@ async function handle(req, lane) {
 }
 
 async function lane() {
-  let attempt = 0; let firstNotFoundAt = null;
+  let attempt = 0; let firstNotFoundAt = null; let lost = false;   // lost: the last pick-up failed, so the server may think we hold a request we never received
   const lane = { state: null };   // this lane's open session: one client's quick fixes, see nextSession
   while (!stopping) {
     if (Date.now() < restUntil) { await sleep(Math.min(5000, restUntil - Date.now())); continue; }
     try {
-      const { requests } = await api('/claim', { limit: 1, waitMs: 20_000, preferSite: lane.state?.siteId, info: { host: hostname(), version: VERSION } }, { timeoutMs: 45_000 });
-      attempt = 0; serverFailures = 0; firstNotFoundAt = null;
+      const { requests } = await api('/claim', { limit: 1, waitMs: 20_000, preferSite: lane.state?.siteId, ...(lost ? { holding: [...held] } : {}), info: { host: hostname(), version: VERSION } }, { timeoutMs: 45_000 });
+      if (!Array.isArray(requests)) throw new Error('the reply did not arrive whole');
+      attempt = 0; serverFailures = 0; firstNotFoundAt = null; lost = false;
       for (const r of requests) await handle(r, lane);
       if (!requests.length && lane.state) { clearSession(lane.state.sessionId); lane.state = null; }   // nothing left for this client: clear its session
     } catch (e) {
+      lost = true;
       if (e.status === 404) firstNotFoundAt ??= Date.now(); else firstNotFoundAt = null;
       const d = decideClaimFailure({ status: e.status, firstNotFoundAt });
       if (d.action === 'stop') { console.error(`The server refused the worker (${e.status}): ${e.message}. Check SUPERRANK_URL and the token, and that LLM_WORKER_TOKEN is set on the server.`); process.exitCode = 3; stopping = true; return; }

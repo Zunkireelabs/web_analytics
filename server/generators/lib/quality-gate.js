@@ -173,7 +173,7 @@ export async function runQualityGate(content, generatorId, siteId, { site = null
     // page's SUBJECT (topical leakage) — the failure mode that shipped live on
     // a post with no competitor links at all. Mentions and comparisons stay
     // allowed; domination does not. See competitor-prominence.js.
-    ...(await findCompetitorProminenceIssues(content, siteId)).issues,
+    ...(await findCompetitorProminenceIssues(content, siteId, generatorId)).issues,
     // Runs for every generator NOT in NO_MARKUP_GENERATOR_IDS — see
     // needsDesignIntegrityCheck above. See design-integrity-guard.js for the
     // log-only -> enforce rollout this implements (DESIGN_INTEGRITY_ENFORCE).

@@ -110,3 +110,26 @@ test('a Markdown FAQ in the style of the blog\'s other posts and the live page i
   const refused = await validatePageDesignIntegrity({ id: 'md-faq-2' }, args[1], args[2], { ...opts, listTree: async () => ({ files: [] }) });
   assert.equal(refused.ok, false);
 });
+
+test('an inline value our measured repair took from the live page passes; the same edit without it, or with any other inline value, is refused', async () => {
+  const go = (measuredStyles, extra = '') => validatePageDesignIntegrity(site, { id: 1, action_type: 'faq', input: { page: '/blog/b' } },
+    [{ path: 'src/b.njk', content: BASE.replace('</main>', `<div class="faq-wrap"><h3 style="font-size:20px">Q?</h3>${extra}</div></main>`), measuredStyles }],
+    { fetchFile: async () => ({ content: BASE }), fetchPage: async () => '', savedMarkup: async () => [], mode: 'enforce' });
+  assert.equal((await go(['font-size:20px'])).ok, true);
+  assert.equal((await go(undefined)).ok, false);
+  assert.equal((await go(['font-size:20px'], '<p style="color:#f00">x</p>')).ok, false);
+});
+
+// Chayce drafts #5779-#5781 (2026-12-25): the site's own "More from Chayce" card, inline styles included, was refused three times and dropped. A card built for a site that has none is
+// all inline styles in a bare <section>, so it could never pass.
+test('a block built from the site\'s own look passes once the rendered check passed it; unchecked, or with a value or class added since, it is refused', async () => {
+  const card = '<section style="padding:64px 0"><h2 style="font-size:28px;color:#1a1a1a">Related guides</h2></section>';
+  const go = (extra, more = '') => validatePageDesignIntegrity(site, { id: 1, action_type: 'internal-links', input: { page: '/blog/b' } },
+    [{ path: 'src/b.njk', content: BASE.replace('</main>', `${card}${more}</main>`), ...extra }],
+    { fetchFile: async () => ({ content: BASE }), fetchPage: async () => '', savedMarkup: async () => [], liveCards: async () => null, mode: 'enforce' });
+  const checked = { measuredStyles: ['padding:64px 0', 'font-size:28px;color:#1a1a1a'], measuredBlock: true };
+  assert.equal((await go(checked)).ok, true);
+  assert.deepEqual((await go({})).issues.map((i) => i.type), ['unstyled-block', 'inline-style']);
+  assert.deepEqual((await go(checked, '<p style="color:#f00">x</p>')).issues.map((i) => i.type), ['inline-style']);
+  assert.deepEqual((await go(checked, '<p class="neon-hero">x</p>')).issues.map((i) => i.type), ['unknown-class']);
+});

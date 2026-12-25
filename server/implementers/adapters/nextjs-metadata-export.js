@@ -1,6 +1,7 @@
 import { getFileContent } from '../../github/client.js';
 import { pushDraftBranch, getOrInitBatchBranch, baseBranch, batchBranchConflictError } from '../lib/github-ops.js';
-import { resolveAdapter, resolveFile } from '../lib/url-file-map.js';
+import { resolveActionFile, resolveAdapter, resolveFile, isSharedTemplateFile } from '../lib/url-file-map.js';
+import { hasMarker } from '../lib/marker-merge.js';
 import {
   scanBalanced, findObjectFieldRange, findScalarFieldRange, spliceScalarField, insertNewScalarField, scalarFieldKeyExists,
 } from './lib/js-data-splice.js';
@@ -35,6 +36,9 @@ import { openPrWithSnapshot, rollbackFromSnapshot } from './lib/data-file-writer
 // does either. String splicing at verified byte offsets is the established,
 // safer pattern here.
 //
+// A page with NO adapter entry is also routed here when its own file has a static metadata object (canHandleMetadata, implementers/resolve.js): a marker can never be
+// placed in such a file, so every title draft for it was refused (zennly.io home page, 2026-12-25).
+//
 // url_file_map config shape (patterns[].adapters[actionType] or
 // pages[url].adapters[actionType]): just `{ "id": "nextjs-metadata-export" }`
 // — no per-site parameters needed. The file path comes from the SAME
@@ -45,7 +49,7 @@ import { openPrWithSnapshot, rollbackFromSnapshot } from './lib/data-file-writer
 //
 // Fields handled (intentionally narrow — only what a real Next.js Metadata
 // object commonly has as a plain string, top-level or one level nested):
-//   meta-title  -> title (top-level), description (top-level, optional)
+//   meta-title  -> title (top-level, or its `absolute` string: `title: { absolute: "..." }`), description (top-level, optional)
 //   canonical   -> alternates.canonical (requires an existing `alternates`
 //                  object; this adapter never invents that object itself —
 //                  see computeChange's no-insertion-marker case)
@@ -124,6 +128,17 @@ function writeFields(content, objRange, fieldMap, values) {
   for (const [valueKey, fieldName] of Object.entries(fieldMap)) {
     const newValue = values[valueKey];
     if (newValue == null) continue;
+    // `title: { absolute: "..." }` is Next's form for a title the layout's template must not change: the string inside it is the title.
+    const absolute = fieldName === 'title' ? findObjectFieldRange(content, objRange, 'title') : null;
+    const current = absolute && findScalarFieldRange(content, absolute, 'absolute');
+    if (current) {
+      const beforeValue = content.slice(current.valueStart, current.valueEnd);
+      const spliced = spliceScalarField(content, absolute, 'absolute', newValue);
+      objRange = { start: objRange.start, end: objRange.end + (spliced.length - content.length) };
+      content = spliced;
+      changedRegions.push({ field: valueKey, targetField: 'title.absolute', before: beforeValue, after: JSON.stringify(newValue) });
+      continue;
+    }
     const before = findScalarFieldRange(content, objRange, fieldName);
     if (!before && scalarFieldKeyExists(content, objRange, fieldName)) {
       // The key is already there but findScalarFieldRange wouldn't touch it
@@ -147,12 +162,25 @@ function writeFields(content, objRange, fieldMap, values) {
   return { ok: true, content, objRange, changedRegions };
 }
 
+const isSharedFile = (site, page) => isSharedTemplateFile(site, page) || /\/\[[^\]/]+\]\//.test(resolveFile(site, page) || '');
+const MARKERS = { 'meta-title': ['TITLE', 'METADESCRIPTION'], canonical: ['CANONICAL'], 'open-graph': ['OPENGRAPH'] };
+
+/** True when a page with no adapter entry has its own file with a static metadata object, and no marker already set up for this action. Never throws: false = normal route. */
+export async function canHandleMetadata(site, page, actionType, fetchFile = getFileContent, ref = null) {
+  try {
+    const filePath = resolveFile(site, page);
+    if (!MARKERS[actionType] || !/\.[jt]sx?$/.test(filePath || '') || isSharedFile(site, page) || resolveActionFile(site, page, actionType) !== filePath) return false;
+    const content = (await fetchFile(site, filePath, ref || baseBranch(site)))?.content;
+    return Boolean(content && findMetadataObjectRange(content)) && !MARKERS[actionType].some((name) => hasMarker(content, name));
+  } catch { return false; }
+}
+
 export async function computeChange(site, draft, fetchFile = getFileContent, beforeRef = baseBranch(site)) {
   const page = draft.content?.page || draft.input?.page;
   if (!page) return { ok: false, reason: 'draft-not-ready', error: 'Draft has no page URL' };
 
-  const config = resolveAdapter(site, page, draft.action_type);
-  if (!config) return { ok: false, reason: 'no-file-mapping', error: `No nextjs-metadata-export adapter route configured for ${page} / ${draft.action_type}` };
+  // Without an adapter entry the page's own file is used, never a template that many pages share.
+  if (!resolveAdapter(site, page, draft.action_type) && isSharedFile(site, page)) return { ok: false, reason: 'no-file-mapping', error: `No nextjs-metadata-export adapter route configured for ${page} / ${draft.action_type}` };
 
   const filePath = resolveFile(site, page);
   if (!filePath) return { ok: false, reason: 'no-file-mapping', error: `No url_file_map file mapping for ${page}` };

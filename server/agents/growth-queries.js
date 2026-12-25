@@ -316,7 +316,8 @@ export async function run({ siteId, start, end }) {
   // itself is used as the probe prompt (most GSC/llm-question/llm-comparison
   // queries already read as natural phrasing; this deliberately avoids a
   // second LLM rephrasing call for a cosmetic improvement).
-  const topMissingForProbe = rankedGaps.filter((g) => g.status.coverage_status === 'missing').slice(0, AI_PROBE_SEED_CAP);
+  const { promptBacklogOpen } = await import('./lib/ai-visibility-ship.js');
+  const topMissingForProbe = await promptBacklogOpen(siteId) ? [] : rankedGaps.filter((g) => g.status.coverage_status === 'missing').slice(0, AI_PROBE_SEED_CAP);
   await Promise.all(topMissingForProbe.map((g) =>
     upsertTrackedPrompt(siteId, g.query.query_text, 'growth-query', g.query.id)
       .catch((err) => console.error('[agents] growth-queries: failed to seed AI probe prompt:', err.message))));

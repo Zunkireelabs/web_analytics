@@ -12,6 +12,7 @@
 //   current == after   -> already there, nothing to do
 //   current == before  -> apply it
 //   anything else      -> main has diverged on this file: the WHOLE PR is skipped, never half-applied, and reported
+// A block that a hand-made merge left on the page twice is reduced to one copy first; if it is not clear which copy is right, the PR is skipped ('repeated-block').
 // A PR with a binary file is skipped too (the contents API round-trips text only). Skipped PRs are returned with the
 // reason so the caller can tell a person exactly what needs a look; nothing is silently dropped.
 //
@@ -19,8 +20,10 @@
 import {
   getBranchSha, createBranch, commitFilesAtomic, getFileContent, listPullRequestFiles, getCommitParentSha,
 } from '../github/client.js';
+import { removeRepeatedBlocks } from '../implementers/lib/marker-merge.js';
 
 const BINARY = /\.(png|jpe?g|gif|webp|avif|ico|bmp|tiff?|pdf|zip|gz|tgz|woff2?|ttf|otf|eot|mp[34]|mov|webm|wasm|jar|exe|bin)$/i;
+const PAGE = /\.(md|mdx|html?|njk|liquid|astro|jsx|tsx|vue)$/i;
 
 export async function buildPromotionBranch(site, { main, prs, branchName, message }, deps = {}) {
   const {
@@ -59,9 +62,14 @@ export async function buildPromotionBranch(site, { main, prs, branchName, messag
         // eslint-disable-next-line no-await-in-loop
         const before = await readAt(op.path, parent);
         // eslint-disable-next-line no-await-in-loop
-        const after = op.remove ? null : await readAt(op.path, pr.mergeSha);
+        let after = op.remove ? null : await readAt(op.path, pr.mergeSha);
         // eslint-disable-next-line no-await-in-loop
         const current = virtual.has(op.path) ? virtual.get(op.path) : await readAt(op.path, mainSha);
+        if (after !== null && after !== current && PAGE.test(op.path)) {
+          const cleaned = removeRepeatedBlocks(after, current || '');
+          if (cleaned.unresolved.length) { problem = { reason: 'repeated-block', detail: `${op.path} (${cleaned.unresolved.join(', ')})` }; break; }
+          after = cleaned.content;
+        }
         if (current === after) continue;
         if (current === before) { plan.push({ path: op.path, content: after, delete: after === null }); continue; }
         problem = { reason: 'main-changed', detail: op.path };

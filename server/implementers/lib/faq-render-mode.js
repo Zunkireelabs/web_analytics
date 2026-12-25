@@ -304,6 +304,6 @@ export async function checkSchemaOnlyFaqMatchesVisible(page, draftItems, { readL
   if (missing.length === 0) return { ok: true };
   return {
     ok: false, code: 'faq-schema-not-visible', missing,
-    error: `FAQ structured data was not published: ${missing.length} of ${items.length} question(s) in this draft are not shown on ${page} (for example "${String(missing[0]).slice(0, 80)}"). FAQ schema must match the visible FAQ, and this page already shows its own.`,
+    error: `FAQ structured data was not published: ${missing.length} of ${items.length} question(s) in this draft are not shown on ${page} (for example "${String(missing[0]).slice(0, 80)}"). FAQ schema must match the visible FAQ, and ${a.faqVisibleItems?.length || a.hasFaqHeading ? 'this page already shows its own' : 'this page shows none'}.`,
   };
 }

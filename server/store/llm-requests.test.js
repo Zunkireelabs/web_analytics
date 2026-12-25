@@ -75,6 +75,14 @@ describe('the worker\'s side', () => {
   });
 });
 
+test('a request the worker never received goes back at once, without costing an attempt; one it holds or one just handed out does not', async () => {
+  respond = () => ({ rows: [], rowCount: 1 });
+  assert.deepEqual(await S.releaseLost('w1', [7]), { released: 1 });
+  assert.match(issued[0].sql, /worker_id = \$1 AND status = 'claimed' AND NOT \(id = ANY\(\$2::bigint\[\]\)\) AND claimed_at < now\(\) -/);
+  assert.match(issued[0].sql, /GREATEST\(attempts - 1, 0\)/);
+  assert.deepEqual(issued[0].params, ['w1', [7], S.LOST_AFTER_MS]);
+});
+
 describe('who is connected, and housekeeping', () => {
   test('a worker is online when it reported within the window', async () => {
     respond = () => ({ rows: [{}] });

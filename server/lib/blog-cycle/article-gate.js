@@ -5,7 +5,7 @@
 // Placeholders, scaffolding, empty sections, competitor links, design integrity and ungrounded business claims are already enforced by the gate's
 // own guards; routes, rendering and layout by pushDraftBranch's gates. This adds, it does not repeat.
 //
-// BLOG_ARTICLE_GATE: 'off' | 'log' (default: every issue is reported with blocking:false, so nothing is refused) | 'enforce'.
+// BLOG_ARTICLE_GATE: 'off' | 'log' (default: issues are reported with blocking:false, except a title that repeats a live page, which always blocks) | 'enforce'.
 import { checkTopicAgainstIndex } from '../content-index/check.js';
 import { blogArticleGateMode } from './ceiling.js';
 
@@ -63,6 +63,8 @@ export function validateBlogContent(content, { entries = [], ownDraftId = null, 
       `Remove every statistic, percentage and "studies show"-style claim you cannot support with a real, citable source, and say the same thing in plain words without invented numbers. Affected: ${shown}`, true, unsupported[0]);
   }
 
+  // A repeated TITLE blocks, because a rewrite with another angle fixes it; a repeated topic is reported only (no rewrite can change it), and so is anything a
+  // client asked for by name.
   // The finished article must not duplicate content that is already LIVE (published or merged). Drafts and open PRs are deliberately not compared here:
   // a regenerated draft (a revision, a repair attempt) would match its own earlier version. Something already in flight is caught earlier, when the
   // topic is selected (blog-cycle/select.js) and again by the pre-draft verifier (generators/lib/blog-topic-verifier.js).
@@ -70,7 +72,7 @@ export function validateBlogContent(content, { entries = [], ownDraftId = null, 
   for (const [label, text] of [['title', content?.title], ['topic', content?.topic]]) {
     if (!text) continue;
     const r = checkTopicAgainstIndex({ topic: text, entries: live, ignoreDraftIds: ownDraftId != null ? [ownDraftId] : [] });
-    if (!r.ok) { add('blog-duplicates-existing-content', r.reason, `This ${label} repeats existing content. Choose a clearly different angle, audience or question for this post, and a title that does not match the existing one.`, true, text); break; }
+    if (!r.ok) { add('blog-duplicates-existing-content', r.reason, `This ${label} repeats existing content. Choose a clearly different angle, audience or question for this post, and a title that does not match the existing one.`, label === 'title' && content?.clientRequested !== true, text); break; }
   }
 
   // SEO basics (never blocking: a person can retitle in review)
@@ -94,7 +96,7 @@ export function validateBlogContent(content, { entries = [], ownDraftId = null, 
 }
 
 /**
- * The Quality Gate hook (one line in generators/lib/quality-gate.js). Blog posts only. In 'log' mode every issue is non-blocking.
+ * The Quality Gate hook (one line in generators/lib/quality-gate.js). Blog posts only. In 'log' mode only a repeated title blocks.
  * Never throws: a failure to read the index only skips the duplicate check.
  */
 export async function findBlogCycleIssues(generatorId, content, siteId, { mode = blogArticleGateMode(), getEntries = null } = {}) {
@@ -104,5 +106,5 @@ export async function findBlogCycleIssues(generatorId, content, siteId, { mode =
     entries = (await (getEntries || (async (id) => (await (await import('../content-index/store.js')).getFreshContentIndex(id)).entries))(siteId)) || [];
   } catch { entries = []; }
   const { issues } = validateBlogContent(content, { entries });
-  return mode === 'enforce' ? issues : issues.map((i) => ({ ...i, blocking: false }));
+  return mode === 'enforce' ? issues : issues.map((i) => ({ ...i, blocking: i.patternId === 'blog-duplicates-existing-content' && i.blocking }));
 }

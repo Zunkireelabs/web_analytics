@@ -9,6 +9,7 @@ import { measureBodyInPage, MEASURE_VIEWPORTS } from '../../design-agent/live-an
 import { measureInsertedBlockInPage, snapshotOutsideInPage, injectBlockInPage } from './tokens.js';
 import { measurePixelContrast } from './pixel-contrast.js';
 import { compareBlockToBaseline, compareOutside, headingIssues, overflowRegression } from './compare.js';
+import { moveMarkerIntoArticleInPage } from '../../implementers/lib/expand-placement.js';
 
 /**
  * @param {object} a
@@ -19,7 +20,7 @@ import { compareBlockToBaseline, compareOutside, headingIssues, overflowRegressi
  *   baseline  the template baseline row (tokens per viewport, vocabulary, patterns)
  * @returns {Promise<{status:'ok'|'unreachable'|'no-region'|'error', deviations?, outside?, heading?, overflow?, evidence?, error?}>}
  */
-export async function runDesignRenderCheck({ pageUrl, html, mode = 'marker', marker = null, baseline, viewports = MEASURE_VIEWPORTS, launchBrowserFn = launchBrowser, navTimeoutMs = 20000, settleTries = 8, settleGapMs = 700 } = {}) {
+export async function runDesignRenderCheck({ pageUrl, html, mode = 'marker', marker = null, intoArticle = false, baseline, viewports = MEASURE_VIEWPORTS, launchBrowserFn = launchBrowser, navTimeoutMs = 20000, settleTries = 8, settleGapMs = 700 } = {}) {
   if (!pageUrl || html == null || !baseline) return { status: 'error', error: 'pageUrl, html and a baseline are required.' };
   let browser;
   try { browser = await launchBrowserFn(); } catch (err) { return { status: 'unreachable', error: err.message }; }
@@ -32,6 +33,8 @@ export async function runDesignRenderCheck({ pageUrl, html, mode = 'marker', mar
         // eslint-disable-next-line no-await-in-loop
         const page = await context.newPage();
         try { await page.goto(pageUrl, { waitUntil: 'load', timeout: navTimeoutMs }); } catch (err) { return { status: 'unreachable', error: err.message, evidence: out.evidence }; }
+        // eslint-disable-next-line no-await-in-loop
+        if (intoArticle) await page.evaluate(moveMarkerIntoArticleInPage, marker);
         // eslint-disable-next-line no-await-in-loop
         const body = await page.evaluate(measureBodyInPage, true);
         if (mode !== 'marker' && !body?.found) return { status: 'no-region', error: 'the page has no body region to put the change in', evidence: out.evidence };

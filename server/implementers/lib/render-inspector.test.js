@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { scanVisibleFaqSignals, hasExistingFaqSchema, hasVisibleFaqSignal, hasSafeInsertionPoint, inspectRenderMode, INSPECTABLE_ACTION_TYPES } from './render-inspector.js';
+import { scanVisibleFaqSignals, hasExistingFaqSchema, hasVisibleFaqSignal, hasSafeInsertionPoint, inspectRenderMode, onlyMentionsFaq, INSPECTABLE_ACTION_TYPES } from './render-inspector.js';
 
 // Only exercises the deterministic paths (regex/structural evidence, the
 // sitewide cap short-circuit) — llmAssistedInspection needs a real LLM call
@@ -155,5 +155,22 @@ describe('inspectRenderMode — deterministic short-circuits', () => {
     });
     assert.equal(result.mode, 'visible');
     assert.equal(result.source, 'deterministic');
+  });
+});
+
+describe('onlyMentionsFaq: an article that talks about FAQs does not have one', () => {
+  const article = '<h2>The short answer</h2>\n<p>When a page has no direct answer and no FAQ schema, it drafts the change.</p>';
+  test('a sentence gets a visible FAQ with no model call; the sitewide cap still wins', async () => {
+    assert.equal(onlyMentionsFaq(article), true);
+    const r = await inspectRenderMode(article, 'faq', { visibleFaqCount: 1, visibleFaqCap: 5 });
+    assert.deepEqual([r.mode, r.source], ['visible', 'deterministic']);
+    assert.equal((await inspectRenderMode(article, 'faq', { visibleFaqCount: 5, visibleFaqCap: 5 })).mode, 'schema-only');
+  });
+  test('a menu link and a Markdown paragraph are mentions too', () => {
+    assert.equal(onlyMentionsFaq('<li><a href="/faq">FAQ</a></li>'), true);
+    assert.equal(onlyMentionsFaq('Most sites add an FAQ page long before they need one.'), true);
+  });
+  test('a heading, an include, a component, front matter or an accordion may be a real FAQ: still judged as before', () => {
+    for (const s of ['<h2>FAQ</h2>', '## FAQ', '{% include "faq.njk" %}', '<Faq />', 'import Faq from "../components/faq.astro";', 'layout: a-long-layout-name-that-carries-the-faq-block', '<p>{{ faq.intro }}</p>', '<div class="accordion"><p>See our FAQ</p></div>']) assert.equal(onlyMentionsFaq(s), false, s);
   });
 });

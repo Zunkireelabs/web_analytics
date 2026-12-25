@@ -102,16 +102,17 @@ export async function validatePageDesignIntegrity(site, draft, files, {
       extraVocabulary: [...ownClasses, ...(captured ? capturedClasses(captured.sections) : [])],
       allowScripts: SCRIPT_PERMITTED_ACTION_TYPES.has(draft?.action_type),
       blockEdit: BLOCK_ACTION_TYPES.has(draft?.action_type),
+      measuredStyles: file.measuredStyles, measuredBlock: file.measuredBlock,
     });
     // expand-content too: its block is copied from the page's own live section (extractPageSectionTemplate), whose classes a layout may draw (Chayce, 2026-12-24).
     if (!verdict.ok && ['faq', 'qa-content', 'expand-content'].includes(draft?.action_type)) {
       const vocabulary = await markdownVocabulary(site, draft, file.path, { fetchFile, listTree, fetchPage, ref: baseRef });
-      verdict = checkEditDesignIntegrity({ before: withoutOwnStyles(existing.content), after, profile, componentTemplates: templates, extraVocabulary: [...ownClasses, ...vocabulary, ...(captured ? capturedClasses(captured.sections) : [])], blockEdit: true });
+      verdict = checkEditDesignIntegrity({ before: withoutOwnStyles(existing.content), after, profile, componentTemplates: templates, extraVocabulary: [...ownClasses, ...vocabulary, ...(captured ? capturedClasses(captured.sections) : [])], blockEdit: true, measuredStyles: file.measuredStyles, measuredBlock: file.measuredBlock });
     }
     // Link cards copy a card read from the site's live pages, which is not always saved on the site yet: that card is the site's design too.
     if (!verdict.ok && draft?.action_type === 'internal-links') {
       const live = await Promise.resolve().then(() => liveCards(site, pagePath)).catch(() => null);
-      if (live) verdict = checkEditDesignIntegrity({ before: withoutOwnStyles(existing.content), after, profile, componentTemplates: { ...templates, ...live }, extraVocabulary: [...ownClasses, ...(captured ? capturedClasses(captured.sections) : [])], blockEdit: true });
+      if (live) verdict = checkEditDesignIntegrity({ before: withoutOwnStyles(existing.content), after, profile, componentTemplates: { ...templates, ...live }, extraVocabulary: [...ownClasses, ...(captured ? capturedClasses(captured.sections) : [])], blockEdit: true, measuredStyles: file.measuredStyles, measuredBlock: file.measuredBlock });
     }
     if (record) {
       await Promise.resolve(record(site.id, {

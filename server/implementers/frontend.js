@@ -1,3 +1,4 @@
+import { statesOutsideFacts, postText } from '../lib/outside-facts.js';
 import { findFrontMatterTarget } from './lib/front-matter-page.js';
 import { fetchHtml } from '../agents/lib/page-content.js';
 import { resolveConvertedBlogPost } from './lib/converted-blog-resolve.js';
@@ -488,6 +489,9 @@ export function checkPostContract(site, content) {
     faqItems: Array.isArray(content?.faqItems) && content.faqItems.some((x) => x?.question && x?.answer),
     sources: Array.isArray(content?.sources) && content.sources.some((x) => x?.label && /^https:\/\//.test(x.url || '')),
   };
+  // postContract.sourcesOnlyForFacts = the client's brand name: a post that states no outside fact needs no source. Set it only once the client's own build allows the same.
+  const brand = site.url_file_map?.newContentTargets?.['blog-outline']?.postContract?.sourcesOnlyForFacts;
+  if (brand && !statesOutsideFacts(postText(content), brand)) has.sources = true;
   const missing = required.filter((k) => !has[k]);
   return missing.length
     ? { ok: false, reason: 'draft-not-ready', error: `This site's build requires ${missing.join(', ')} on every new post, and this draft has none of ${missing.length === 1 ? 'it' : 'them'}. A person must supply ${missing.length === 1 ? 'it' : 'them'} (official sources in particular are never generated) before this can be applied.${missing.includes('sources') && content?.sourcesDiagnostic ? ` Why no verified source was found: ${String(content.sourcesDiagnostic).slice(0, 300)}.` : ''}` }

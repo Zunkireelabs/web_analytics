@@ -7,8 +7,8 @@
 // cover every relevant page that exists, and not invent categories that do not). Pure: rows in, lists out.
 
 const STOP = new Set(['the', 'a', 'an', 'and', 'or', 'of', 'in', 'on', 'for', 'to', 'with', 'how', 'what', 'why', 'is', 'are', 'your', 'you', 'best', 'top', 'guide', 'vs', 'about', 'new', 'from', 'by', 'at', 'do', 'does', 'can', 'it', 'its']);
-const tokens = (s) => String(s || '').toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length > 2 && !STOP.has(t));
-const stem = (t) => t.replace(/(ing|ies|es|s|ed)$/, '');
+export const tokens = (s) => String(s || '').toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length > 2 && !STOP.has(t));
+export const stem = (t) => t.replace(/(ing|ies|es|s|ed)$/, '');
 const pathOf = (url) => { try { return new URL(url).pathname; } catch { return ''; } };
 
 /**

@@ -663,7 +663,7 @@ export function findBareAddedBlock(before = '', after = '') {
   return /\sclass(?:Name)?\s*=\s*("[^"]*\S[^"]*"|\\"[^"\\]*[^"\\\s][^"\\]*\\"|'[^']*\S[^']*'|\{[^}]*\S[^}]*\})/.test(m[2]) ? null : m[1].toLowerCase();
 }
 
-export function checkEditDesignIntegrity({ before = '', after = '', context = null, profile = null, componentTemplates = null, extraVocabulary = null, allowScripts = false, blockEdit = false }) {
+export function checkEditDesignIntegrity({ before = '', after = '', context = null, profile = null, componentTemplates = null, extraVocabulary = null, allowScripts = false, blockEdit = false, measuredStyles = [], measuredBlock = false }) {
   const allowed = new Set([
     ...extractClassesFromHtml(before),
     ...(context?.vocabulary || []),
@@ -672,14 +672,16 @@ export function checkEditDesignIntegrity({ before = '', after = '', context = nu
     ...templateVocabulary(componentTemplates),
   ]);
   const issues = [];
-  if (blockEdit && (profile?.pages || []).length) {
+  // measuredBlock: a block built from this site's own measured look that passed the rendered look check carries its design in inline styles, so no class is expected.
+  if (blockEdit && !measuredBlock && (profile?.pages || []).length) {
     const bare = findBareAddedBlock(before, after);
     if (bare) issues.push({ type: 'unstyled-block', detail: `The block this edit adds starts with a bare <${bare}> that carries no class, so it would show as unstyled text; the site's own blocks are styled by classes.` });
   }
   const added = [...extractClassesFromHtml(after)].filter((c) => !allowed.has(c));
   if (added.length) issues.push({ type: 'unknown-class', detail: `Edit introduces ${added.length} class(es) this page and site never use: ${added.slice(0, 8).join(', ')}`, classes: added });
 
-  const stylesBefore = new Set([...String(before).matchAll(/\sstyle\s*=\s*"([^"]*)"/g)].map((m) => m[1]));
+  // measuredStyles: values our own repair took from the live page and re-checked there (backend.js), so they are the page's design, not new design.
+  const stylesBefore = new Set([...[...String(before).matchAll(/\sstyle\s*=\s*"([^"]*)"/g)].map((m) => m[1]), ...measuredStyles]);
   const newStyles = [...String(after).matchAll(/\sstyle\s*=\s*"([^"]*)"/g)].map((m) => m[1]).filter((st) => !stylesBefore.has(st) && INLINE_STYLE_RISK.test(st));
   if (newStyles.length) issues.push({ type: 'inline-style', detail: `Edit adds inline design styles (${newStyles.slice(0, 3).join(' | ')}); the page's design lives in its classes.` });
 

@@ -76,6 +76,12 @@ describe('searchImage — real fetch behavior, mocked at the network boundary', 
     assert.equal(result, null, 'a low-relevance match must not be returned just because it is the only result');
   });
 
+  test('a picture captioned plain "AI" never lands on a post that is not about AI', async () => {
+    const q = 'What easiest to get into actually means';
+    global.fetch = mockFetchReturning({ [q]: [photo({ alt: 'Abstract illustration of AI: what easiest to get into actually means' })] });
+    assert.equal(await searchImage([q]), null);
+  });
+
   test('picks the genuinely relevant candidate over the first-returned one', async () => {
     global.fetch = mockFetchReturning({
       'How to Build a RAG Pipeline': [
