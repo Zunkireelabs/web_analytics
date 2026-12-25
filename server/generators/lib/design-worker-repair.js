@@ -7,7 +7,7 @@ import { untrustedPageText } from './untrusted-text.js';
 
 const ROUNDS = 2;
 const ATTR = 'data-fix-el';
-const ALLOWED = new Set(['font-family', 'font-size', 'font-weight', 'line-height', 'color', 'background-color', 'text-align', 'margin', 'margin-top', 'margin-bottom', 'margin-left', 'margin-right',
+const ALLOWED = new Set(['font-family', 'font-size', 'color', 'background-color', 'text-align', 'margin', 'margin-top', 'margin-bottom', 'margin-left', 'margin-right',
   'padding', 'padding-top', 'padding-bottom', 'padding-left', 'padding-right', 'width', 'min-width', 'max-width', 'overflow-x', 'overflow-wrap']);
 const SAFE_VALUE = /^(?!.*(?:url|expression|var)\s*\()[#\w\s.,%()'-]{1,80}$/i;
 
@@ -20,11 +20,27 @@ export function numberElements(html) {
 }
 const unnumber = (html) => html.replace(new RegExp(` ${ATTR}="\\d+"`, 'g'), '');
 
-/** Puts the worker's css on the numbered elements. A property or value outside the allowed set is dropped. */
-export function applyChanges(numbered, changes) {
+const colourKey = (v) => {
+  const s = v.toLowerCase().replace(/^white$/, '#fff').replace(/^black$/, '#000');
+  const h = /^#([\da-f]{3}|[\da-f]{6})$/.exec(s)?.[1];
+  if (h) return (h.length === 3 ? [...h].map((c) => c + c) : h.match(/../g)).map((x) => parseInt(x, 16)).join();
+  return /^rgb\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)\s*\)$/.exec(s)?.slice(1).join() || null;
+};
+/** No new design: a font, size or colour is taken only when this website's own page already uses it. Nothing measured for it means nothing is allowed. */
+function fromThePage(prop, value, uses) {
+  const colourIn = (list) => { const k = colourKey(value); return k != null && (list || []).some((c) => colourKey(c) === k); };
+  if (prop === 'font-family') return (uses.allFonts || []).includes(value.split(',')[0].replace(/["']/g, '').trim().toLowerCase());
+  if (prop === 'font-size') return /^[\d.]+px$/i.test(value) && (uses.sizesPx || []).includes(parseFloat(value));
+  if (prop === 'color') return colourIn(uses.textColours);
+  if (prop === 'background-color') return colourIn(uses.backgrounds);
+  return true; // spacing, width and alignment: judged by the measured checks
+}
+
+/** Puts the worker's css on the numbered elements. A property outside the allowed set, or a look the page (`uses`) does not have, is dropped. */
+export function applyChanges(numbered, changes, uses = {}) {
   let out = numbered; const applied = [];
   for (const c of (Array.isArray(changes) ? changes : []).slice(0, 60)) {
-    const css = Object.entries(c?.css || {}).map(([k, v]) => [k.toLowerCase().trim(), String(v).replace(/"/g, "'").replace(/\s*!important/i, '').trim()]).filter(([k, v]) => ALLOWED.has(k) && SAFE_VALUE.test(v));
+    const css = Object.entries(c?.css || {}).map(([k, v]) => [k.toLowerCase().trim(), String(v).replace(/"/g, "'").replace(/\s*!important/i, '').trim()]).filter(([k, v]) => ALLOWED.has(k) && SAFE_VALUE.test(v) && fromThePage(k, v, uses));
     if (!Number.isInteger(c?.el) || !css.length) continue;
     out = out.replace(new RegExp(`<[a-z][\\w-]* ${ATTR}="${c.el}"[^>]*>`, 'i'), (tag) => {
       const old = /\sstyle\s*=\s*"([^"]*)"/i.exec(tag)?.[1] || '';
@@ -72,7 +88,7 @@ export async function inspectBlock({ pageUrl, marker, html, intoArticle = false,
 }
 
 export const SYSTEM = 'You repair the design of one block on a web page so it looks like the rest of that page. You get the exact problems a browser measured, what the page itself uses, and every element of the '
-  + 'block with its measured font, size, colour, the colour behind it, and how far it sticks out on a phone. Fix ONLY the listed problems, on the elements that cause them, with values the page already uses. '
+  + 'block with its measured font, size, colour, the colour behind it, and how far it sticks out on a phone. Fix ONLY the listed problems, on the elements that cause them, with values the page already uses: never invent a look. A font, size or colour not listed under THE PAGE USES is thrown away. Sizes in px. '
   + 'Text must be clearly readable on the colour behind it. You cannot change words or structure. A wide table is fixed on the element around it (overflow-x:auto; width:0; min-width:100%). '
   + `Allowed css properties: ${[...ALLOWED].join(', ')}. Reply with ONLY JSON: {"changes": [{"el": <number>, "css": {"<property>": "<value>"}}]}`;
 
@@ -92,7 +108,8 @@ export async function repairDesignWithWorker({ html, issues, siteId, check, insp
   try {
     for (let round = 0; round < ROUNDS; round++) {
       const numbered = numberElements(current);
-      const fix = applyChanges(numbered, (await ask(repairRequest(problems, await inspect(numbered)), siteId)).changes);
+      const seen = await inspect(numbered);
+      const fix = applyChanges(numbered, (await ask(repairRequest(problems, seen), siteId)).changes, seen.page);
       if (!fix.applied.length) return null;
       applied.push(...fix.applied); current = fix.html;
       const result = await check(current);

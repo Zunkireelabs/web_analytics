@@ -4,6 +4,8 @@ import { numberElements, applyChanges, repairDesignWithWorker } from './design-w
 
 const HTML = '<!-- SEOAI:X --><div class="a"><h2 style="color:#111;margin:0">Q <b>1</b></h2><p>x</p></div><script type="application/ld+json">{"t":"<p>no</p>"}</script>';
 
+const PAGE = { allFonts: ['inter'], sizesPx: [16, 28], textColours: ['rgb(255,255,255)', 'rgb(160,183,191)'], backgrounds: ['rgb(10,20,30)'] };
+
 test('numbering skips comments and scripts, and an empty answer gives back the very same html', () => {
   const n = numberElements(HTML);
   assert.equal((n.match(/data-fix-el/g) || []).length, 4);
@@ -12,15 +14,22 @@ test('numbering skips comments and scripts, and an empty answer gives back the v
 });
 
 test('css lands on the named element only, replaces its old value and keeps the rest and every word', () => {
-  const r = applyChanges(numberElements(HTML), [{ el: 2, css: { color: '#fff' } }, { el: 4, css: { 'font-family': '"Inter", sans-serif' } }]);
+  const r = applyChanges(numberElements(HTML), [{ el: 2, css: { color: '#fff' } }, { el: 4, css: { 'font-family': '"Inter", sans-serif' } }], PAGE);
   assert.equal(r.html, HTML.replace('style="color:#111;margin:0"', 'style="margin:0;color:#fff"').replace('<p>x', '<p style="font-family:\'Inter\', sans-serif">x'));
 });
 
 test('anything outside the allowed css is dropped', () => {
-  for (const css of [{ position: 'fixed' }, { color: 'red;background:url(x)' }, { 'background-color': 'url(http://x)' }, { color: '"><script>' }]) assert.deepEqual(applyChanges(numberElements(HTML), [{ el: 2, css }]).applied, []);
+  for (const css of [{ position: 'fixed' }, { color: 'red;background:url(x)' }, { 'background-color': 'url(http://x)' }, { color: '"><script>' }]) assert.deepEqual(applyChanges(numberElements(HTML), [{ el: 2, css }], PAGE).applied, []);
 });
 
-const base = { html: HTML, issues: [{ type: 'font-mismatch', detail: 'd' }], siteId: 1, inspect: async () => ({ page: {}, elements: [{ el: 2 }] }), log: () => {} };
+test('no new design: a font, size or colour this website does not use is thrown away, one it uses is kept', () => {
+  const put = (css, uses = PAGE) => applyChanges(numberElements(HTML), [{ el: 2, css }], uses).applied.length;
+  for (const css of [{ color: '#ff0000' }, { color: 'red' }, { 'font-size': '19px' }, { 'font-size': '2em' }, { 'font-family': 'Roboto' }, { 'background-color': '#fff' }, { 'font-weight': '900' }]) assert.equal(put(css), 0, JSON.stringify(css));
+  for (const css of [{ color: 'white' }, { color: 'rgb(160, 183, 191)' }, { 'font-size': '28px' }, { 'font-family': 'Inter' }, { 'background-color': '#0a141e' }]) assert.equal(put(css), 1, JSON.stringify(css));
+  assert.equal(put({ color: '#fff' }, {}), 0);
+});
+
+const base = { html: HTML, issues: [{ type: 'font-mismatch', detail: 'd' }], siteId: 1, inspect: async () => ({ page: PAGE, elements: [{ el: 2 }] }), log: () => {} };
 const ask = async () => ({ changes: [{ el: 2, css: { color: '#fff' } }] });
 
 test('only a block that then passes the same check is used; a second round gets the problems still left', async () => {
