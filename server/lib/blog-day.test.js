@@ -64,7 +64,7 @@ test('prompt days start tomorrow (2026-12-08), repeat every third day, and never
 test('prompt days are off unless configured, and the batch size is bounded', () => {
   assert.equal(promptDayMode({ now: day('2026-12-08'), env: {} }), 'off');
   assert.equal(promptDayMax({}), 5);
-  assert.equal(promptDayMax({ PROMPT_DAY_MAX: '99' }), 20);
+  assert.equal(promptDayMax({ PROMPT_DAY_MAX: '999' }), 100);
   assert.equal(promptDayMax({ PROMPT_DAY_MAX: 'x' }), 5);
 });
 
@@ -76,4 +76,9 @@ test('a prompt blog is kept on a prompt day only, and is no part of a blog day; 
   assert.deepEqual(applyBlogDay(list, 'off', 'normal').map((r) => r.id), [2, 3]);
   assert.deepEqual(applyBlogDay(list, 'blog', 'off').map((r) => r.id), [1, 2, 3], 'prompt days off: a prompt blog is an ordinary blog');
   assert.equal(isPromptBlog(rec(9, 'blog-outline')), false);
+});
+
+test('PROMPT_DAY_EVERY_N_DAYS=1 makes every day a prompt day, blog days included (clearing the backlog)', () => {
+  const env = { ...ON, BLOG_DAY_START: '2026-11-25', PROMPT_DAY_EVERY_N_DAYS: '1', PROMPT_DAY_START: '2026-12-08' };
+  for (const d of ['2026-12-25', '2026-12-26', '2026-12-28']) assert.equal(promptDayMode({ now: day(d), env }), 'prompt', d);
 });

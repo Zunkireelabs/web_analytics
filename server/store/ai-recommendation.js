@@ -216,12 +216,12 @@ export async function clearPromptShipRequest(siteId, promptId) {
   await query('UPDATE ai_tracked_prompts SET ship_requested_at = NULL, ship_error = NULL WHERE site_id = $1 AND id = $2', [siteId, promptId]);
 }
 
-// Prompt ids that already have a recommendation of any status (open, shipped, dismissed): never queued a second time.
+// Prompt ids that already have a recommendation (open, shipped, dismissed): never queued a second time. A 'superseded' one was closed unwritten (460 by the topic-key re-check fault), so it may be queued again.
 export async function listPromptIdsWithRecommendation(siteId) {
   const { rows } = await query(
     `SELECT DISTINCT substring(f from 'ai-visibility:prompt:([0-9]+)')::int AS id
        FROM recommendations r, unnest(r.finding_ids) AS f
-      WHERE r.site_id = $1 AND f LIKE 'ai-visibility:prompt:%'`, [siteId]);
+      WHERE r.site_id = $1 AND f LIKE 'ai-visibility:prompt:%' AND r.status <> 'superseded'`, [siteId]);
   return new Set(rows.map((r) => r.id));
 }
 

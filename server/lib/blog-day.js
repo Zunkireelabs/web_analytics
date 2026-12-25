@@ -32,13 +32,13 @@ export function blogDayMax(env = process.env) {
 }
 
 // PROMPT DAYS (owner, 2026-12-07): the AI-visibility prompt blogs run on their own 3-day rhythm, offset from the blog days (a prompt day never falls on a blog day), each prompt day
-// shipping a fresh batch. Off unless PROMPT_DAY_EVERY_N_DAYS is 2 or more: unset, prompt blogs are ordinary blogs and ship on blog days like any other.
+// shipping a fresh batch. Off unless PROMPT_DAY_EVERY_N_DAYS is 1 (every day, to clear a backlog) or more: unset, prompt blogs are ordinary blogs and ship on blog days like any other.
 export const PROMPT_FINDING_PREFIX = 'ai-visibility:prompt:';
 export const isPromptBlog = (r) => r?.recommendation_type === BLOG && (r.finding_ids || []).some((f) => String(f).startsWith(PROMPT_FINDING_PREFIX));
 
 export function promptDayEvery(env = process.env) {
   const n = Number(env.PROMPT_DAY_EVERY_N_DAYS ?? 0);
-  return Number.isInteger(n) && n > 1 ? n : 0;
+  return Number.isInteger(n) && n > 0 ? n : 0;
 }
 
 /** @returns {'off'|'prompt'|'normal'} PROMPT_DAY_START (YYYY-MM-DD, UTC) is the first prompt day, then every Nth day after it. */
@@ -50,10 +50,10 @@ export function promptDayMode({ now = Date.now(), env = process.env } = {}) {
   return ((since % n) + n) % n === 0 ? 'prompt' : 'normal';
 }
 
-// How many prompt blogs one project ships on a prompt day. PROMPT_DAY_MAX, default 5 (owner, 2026-12-07), at most 20.
+// How many prompt blogs one project ships on a prompt day. PROMPT_DAY_MAX, default 5 (owner, 2026-12-07), at most 100 (owner, 2026-12-25).
 export function promptDayMax(env = process.env) {
   const n = Number(env.PROMPT_DAY_MAX ?? 5);
-  return Number.isInteger(n) && n >= 1 ? Math.min(n, 20) : 5;
+  return Number.isInteger(n) && n >= 1 ? Math.min(n, 100) : 5;
 }
 
 export function applyBlogDay(candidates, mode, promptMode = 'off') {

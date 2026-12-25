@@ -294,7 +294,8 @@ export async function run({ siteId, start, end }) {
   const homepage = topPageUrls[0] ? await analyzePageUrl(topPageUrls[0]).catch(() => ({ ok: false })) : { ok: false };
   const tenant = await import('../lib/tenant-context.js'); // the handler is attached in the same expression: an await between the call and .catch() leaves a fast rejection unhandled
   const businessCtx = await tenant.loadBusinessContext(siteId, { agent: 'aeo' }).catch(tenant.degradedContext('ai-recommendation'));
-  const candidates = await generatePromptCandidates({
+  const { promptBacklogOpen } = await import('./lib/ai-visibility-ship.js');
+  const candidates = await promptBacklogOpen(siteId) ? [] : await generatePromptCandidates({
     businessDescription: businessCtx?.canonical ? businessCtx.description : '',
     companyName: site.name,
     homepageTitle: homepage.ok ? homepage.analysis.title : null,

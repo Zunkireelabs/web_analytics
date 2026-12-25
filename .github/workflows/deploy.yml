@@ -132,10 +132,10 @@ jobs:
             VISUAL_GATE_MODE=log
 
             # ── Prompt days (owner, 2026-12-07) ───────────────────────────
-            PROMPT_DAY_EVERY_N_DAYS=3
+            PROMPT_DAY_EVERY_N_DAYS=1
             PROMPT_DAY_START=2026-12-08
-            # Owner, 2026-12-08: was 5; 20 is the code's maximum, to clear the prompt-blog backlog.
-            PROMPT_DAY_MAX=5
+            # Owner, 2026-12-25: every waiting prompt, up to 100 per project on a prompt day.
+            PROMPT_DAY_MAX=100
 
             # Owner, 2026-12-23: a ranking page whose title works is not retitled, so no weekly title trials.
             PROTECTED_TITLE_WEEKLY_LIMIT=0

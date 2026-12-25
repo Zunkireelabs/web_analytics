@@ -366,11 +366,13 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
     if (n) console.log(`[auto-remediation] ${clientLabel}: ${n} site file repair(s) added to the day's batch.`);
   }
 
-  let gatedEligible = eligible;
+  // Prompts first: already answered, added to an existing page, or a new post (prompt-route.js).
+  const routed = act && promptDayMode() === 'prompt' ? await (await import('./prompt-route.js')).routePrompts(site, eligible) : eligible;
+  let gatedEligible = routed;
   if ((blogDayMode() !== 'normal' || promptDayMode() === 'prompt') && eligible.some((r) => r.recommendation_type === 'blog-outline')) {
     try {
       const { applyBlogEvidenceGate } = await import('../../lib/blog-cycle/select.js');
-      const gated = await applyBlogEvidenceGate(site, eligible);
+      const gated = await applyBlogEvidenceGate(site, routed);
       gatedEligible = gated.kept;
       for (const note of gated.notes) console.log(`[auto-remediation] ${clientLabel}: ${note}`);
       if (act && workerLed && blogDayMode() === 'blog' && !topicsOnlyFor(site)) {

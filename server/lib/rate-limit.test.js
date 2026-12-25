@@ -7,7 +7,8 @@ const mkRes = () => ({ code: 200, headers: {}, body: null, set(k, v) { this.head
 describe('hit', () => {
   test('within the limit is allowed, past it is not', async () => {
     let n = 0;
-    const run = async () => ({ rows: [{ count: ++n, retry_after: 120 }] });
+    // hit() now and then also sends a cleanup DELETE through `run`; it must not count.
+    const run = async (sql) => ({ rows: [{ count: sql.startsWith('DELETE') ? n : ++n, retry_after: 120 }] });
     assert.equal((await hit('k', 2, 60, { run })).allowed, true);
     assert.equal((await hit('k', 2, 60, { run })).allowed, true);
     const third = await hit('k', 2, 60, { run });

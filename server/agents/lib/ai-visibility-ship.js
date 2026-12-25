@@ -40,3 +40,14 @@ export function pickMissingPrompts({ prompts, runs }, limit = 3, exclude = new S
   const board = buildBoard({ prompts: prompts || [], runs: runs || [], pages: [] });
   return board.missing.filter((row) => !row.ship && !exclude.has(row.id)).slice(0, Math.max(0, limit)).map((row) => row.id);
 }
+
+// PUBLISH WHAT WE HAVE BEFORE ADDING MORE (owner, 2026-12-25): while a project still has prompts not yet written, no new prompts are added. Never throws; unreadable means "add as before".
+// shortcut: a few prompts are refused forever, so "clear" is BACKLOG_CLEAR or fewer, not zero; lower it if the stuck ones get fixed.
+const BACKLOG_CLEAR = 10;
+export async function promptBacklogOpen(siteId, deps = null) {
+  try {
+    const store = deps || await import('../../store/ai-recommendation.js');
+    const waiting = pickMissingPrompts(await store.listPromptsWithRuns(siteId), Infinity, await store.listPromptIdsWithRecommendation(siteId)).length;
+    return waiting + await store.countOpenPromptRecommendations(siteId) > BACKLOG_CLEAR;
+  } catch { return false; }
+}
