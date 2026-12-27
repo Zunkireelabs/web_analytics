@@ -99,7 +99,7 @@ describe('portable-text-post-body: expand-content for a post served by the share
     assert.equal(meta.id, 'portable-text-post-body');
     assert.ok((await listAdapterMeta()).some((m) => m.id === 'portable-text-post-body'));
     assert.equal((await getAdapter('portable-text-post-body')).meta.id, 'portable-text-post-body');
-    assert.deepEqual(SUPPORTED_ACTIONS, ['expand-content', 'refresh-content', 'qa-content']);
+    assert.deepEqual(SUPPORTED_ACTIONS, ['expand-content', 'refresh-content', 'qa-content', 'internal-links']);
   });
 
   test('writes the post\'s own file, inserts above the closing part, changes nothing else', async () => {
@@ -206,4 +206,19 @@ describe('portable-text-post-body: expand-content for a post served by the share
     assert.equal(await isDataReady(site(), 'https://admizzeducation.com/nope', CFG, fetchFile, 'main'), false);
     assert.equal((await identifyTarget(site(), 'https://admizzeducation.com/study-uk', { id: 'portable-text-post-body' }, fetchFile, 'main')).reason, 'invalid-config');
   });
+});
+
+test('internal links: words already in the body are linked, the text is unchanged, and words it does not say add nothing', async () => {
+  const post = { content: [{ _key: 'a', _type: 'block', style: 'h2', markDefs: [], children: [{ _key: 's0', _type: 'span', marks: [], text: 'Study in South Korea' }] },
+    { _key: 'b', _type: 'block', style: 'normal', markDefs: [], children: [{ _key: 's1', _type: 'span', marks: [], text: 'Plan to study in South Korea early.' }] }] };
+  const content = `${JSON.stringify(post, null, 2)}\n`;
+  const site = { url_file_map: { pages: { '/p': { adapters: { 'internal-links': { id: meta.id, contentFile: 'posts/{key}.json', urlPattern: '^/([^/]+)/?$' } } } } } };
+  const run = (anchorText) => computeChange(site, { action_type: 'internal-links', content: { page: 'https://x.test/p', suggestions: [{ anchorText, targetUrl: '/korea' }] } }, async () => ({ content }), 'main');
+  const out = await run('study in South Korea');
+  assert.equal(out.ok, true, out.error);
+  const block = JSON.parse(out.newContent).content[1];
+  assert.equal(block.children.map((c) => c.text).join(''), 'Plan to study in South Korea early.');
+  assert.equal(block.markDefs[0].href, '/korea');
+  assert.deepEqual(block.children[1].marks, [block.markDefs[0]._key]);
+  assert.equal((await run('study in Japan')).ok, false);
 });

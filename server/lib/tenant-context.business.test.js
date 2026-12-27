@@ -131,3 +131,16 @@ describe('businessContextPrompt with the company\'s own documents', () => {
     assert.equal(businessContextPrompt({ status: 'insufficient' }), '');
   });
 });
+
+describe('the client\'s wording rules travel with its context', () => {
+  test('a project with rules gets them in the prompt; its neighbour does not', async () => {
+    SITES[8862].url_file_map = { siteRoot: { visibleClaimBans: ['consultancy'], bannedWords: ['cheap'] } };
+    profiles[8862] = superrank(); profiles[8871] = superrank();
+    try {
+      const [ruled, free] = await Promise.all([8862, 8871].map(async (id) => businessContextPrompt(await loadBusinessContext(id))));
+      assert.match(ruled, /do not describe the company with "consultancy"/);
+      assert.match(ruled, /everywhere: never use "cheap"/);
+      assert.ok(!free.includes('wording rule'));
+    } finally { delete SITES[8862].url_file_map; }
+  });
+});

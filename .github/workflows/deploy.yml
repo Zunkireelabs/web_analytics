@@ -116,6 +116,8 @@ jobs:
             # The worker's day and delivery time, Nepal time (owner, 2026-12-20; was 18:00): each client's one PR opens at 17:30
             # and merged batches are promoted to main at 18:30 (lib/worker-session.js derives every one of these from this value).
             WORKER_CUTOFF_TIME=17:30
+            # Weekly re-read of every client's website into its business profile (Wednesday 11:00, worker hours). Confirmed facts never change; differences wait for review.
+            BUSINESS_PROFILE_WEEKLY_ENABLED=true
 
             # ── Analyst findings reach the fix queue the same night ───────
             ANALYST_SYNC_CRON_SCHEDULE=0 0,3 * * *
@@ -134,8 +136,10 @@ jobs:
             # ── Prompt days (owner, 2026-12-07) ───────────────────────────
             PROMPT_DAY_EVERY_N_DAYS=1
             PROMPT_DAY_START=2026-12-08
-            # Owner, 2026-12-25: every waiting prompt, up to 100 per project on a prompt day.
-            PROMPT_DAY_MAX=100
+            # Owner, 2026-12-27: up to 50 new prompt blogs a day (inside the 60) until the backlog is cleared; prompts answered on an existing page
+            # are outside the 60, up to 100 a day (server/lib/blog-day.js).
+            PROMPT_DAY_MAX=50
+            PROMPT_ADD_DAY_MAX=100
 
             # Owner, 2026-12-23: a ranking page whose title works is not retitled, so no weekly title trials.
             PROTECTED_TITLE_WEEKLY_LIMIT=0

@@ -146,18 +146,17 @@ describe('honesty about evidence', () => {
 });
 
 describe('confirmed information is protected', () => {
-  test('a run that finds a different industry leaves the confirmed value and records a pending change with evidence', async () => {
+  test('a run that finds a different industry leaves the confirmed value, suggests nothing, and was told the confirmed value', async () => {
     const confirmed = applyReview(extractionToProfile(goodExtraction()), [{ field: 'ownIndustry', accept: true }], { userId: 2 }).profile;
     const wrong = goodExtraction();
     wrong.ownIndustry = { value: { label: 'Wellness' }, confidence: 'medium', evidence: [{ ref: 'https://zennly.io/', quote: 'for spas, salons and gyms in Nepal' }] };
-    const { deps, saved } = baseDeps({ llm: async () => wrong, getCurrent: async () => ({ version: 2, profile: confirmed, pending: [] }) });
+    let asked;
+    const { deps, saved } = baseDeps({ llm: async (_s, user) => { asked = user; return wrong; }, getCurrent: async () => ({ version: 2, profile: confirmed, pending: [] }) });
     const out = await refreshBusinessProfile(8872, { deps });
     assert.equal(ownIndustryLabel(saved[0].body.profile), 'Software (SaaS)');
     assert.equal(saved[0].body.profile.fields.ownIndustry.status, 'confirmed');
-    assert.equal(out.pending.length, 1);
-    assert.equal(out.pending[0].field, 'ownIndustry');
-    assert.deepEqual(out.pending[0].proposed, { label: 'Wellness' });
-    assert.match(out.pending[0].evidence[0].quote, /spas, salons and gyms/);
+    assert.deepEqual(out.pending, []);
+    assert.match(asked, /CONFIRMED BY THE OWNER[\s\S]*ownIndustry: \{"label":"Software \(SaaS\)"\}/);
   });
 });
 

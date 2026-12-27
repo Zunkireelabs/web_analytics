@@ -12,7 +12,9 @@ import { impactFromPriority } from './findings.js';
 import { topicsAsLandingFor } from './client-topics.js';
 import { mayInsertContentBlock } from './content-placement-policy.js';
 
-// shortcut: a fixed number per night, because predictions are not yet checked against results; raise it once they are.
+// The Analyst marks a keyword actionable only when its backtest beats the naive guesses and this site's own scored record has not failed
+// (data-analyst-agent/app/predict/keywords.py). The "Write for it" button stays a person's choice and ignores this.
+// shortcut: a fixed number per night; raise it once the live record is long enough to trust.
 export const PREDICTED_KEYWORDS_PER_RUN = 3;
 
 const defaults = {
@@ -30,13 +32,14 @@ const defaults = {
 export async function queuePredictedKeywords(site, deps = {}) {
   const d = { ...defaults, ...deps };
   const py = await d.outlook(site.id);
-  if (py?.status !== 'ok' || !py.keywords?.length) return { created: 0 };
-  const verdicts = await d.judge(site.id, py.keywords.map((k) => k.keyword));
+  const keywords = py?.status === 'ok' ? (py.keywords || []).filter((k) => k.actionable === true) : [];
+  if (!keywords.length) return { created: 0 };
+  const verdicts = await d.judge(site.id, keywords.map((k) => k.keyword));
   const gates = d.gates(site.id, site);
   // A landing-page site (MOBILISE) writes no blogs: the keyword becomes a landing page (owner, 2026-12-21).
   const landing = topicsAsLandingFor(site);
   let created = 0;
-  for (const k of py.keywords) {
+  for (const k of keywords) {
     if (created >= PREDICTED_KEYWORDS_PER_RUN) break;
     // Unlike the button, nobody is looking: only a keyword positively judged relevant goes in (an unjudged one is retried next night).
     const verdict = verdicts.get(k.keyword)?.verdict;

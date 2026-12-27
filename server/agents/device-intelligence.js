@@ -4,7 +4,7 @@ import { priorityByRank, impactFromPriority, makeFinding } from './lib/findings.
 import { VERDICT, makeVerification } from './lib/verdict.js';
 import { assessWindows, clipWindowToLag, computeShareShifts, splitShareShifts, GSC_LAG_DAYS } from './lib/window-coverage.js';
 import { priorPeriod } from '../util/dates.js';
-import { callLLM } from '../llm.js';
+import { narrate } from './lib/run-summary.js';
 import { diagnoseDeviceCtrDeficit } from './lib/device-ctr-diagnosis.js';
 
 export const meta = {
@@ -167,9 +167,7 @@ export async function run({ siteId, start, end }) {
     'only if a device is in lowCtrDevices, suggest ONE concrete optimization action (e.g. mobile page speed, ' +
     'responsive layout, tap-target sizing) for it. Use ONLY the numbers given, never invent a benchmark. A lower ' +
     'average position is BETTER. Plain text, no markdown, no bullets.';
-  const user = `Facts: ${JSON.stringify(facts)}`;
-  const narrative = await callLLM(system, user, { maxTokens: 300 })
-    .catch((err) => { console.warn('[agents] device-intelligence narrative failed:', err.message); return null; });
+  const narrative = await narrate(system, facts, { maxTokens: 300, label: 'device-intelligence' });
 
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString() };
 }

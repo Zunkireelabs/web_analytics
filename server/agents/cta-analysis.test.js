@@ -6,6 +6,7 @@ const resolve = (p) => new URL(p, import.meta.url).href;
 // what is imported, same convention as content-integrity.test.js.
 mock.module(resolve('../store/read.js'), { namedExports: { getSiteById: async () => null, getSearchPerformanceRange: async () => [], getSearchPerformanceForPages: async () => [] } });
 
+const { RECOMMENDATION_AGENT_IDS } = await import('./lib/insights.js');
 const { extractCtaCandidates, checkDestination } = await import('./cta-analysis.js');
 const { VERDICT } = await import('./lib/verdict.js');
 
@@ -54,4 +55,8 @@ describe('checkDestination', () => {
   test('a "#" href with nothing else is confirmed dead', async () => {
     assert.equal((await checkDestination('#', 'https://x.com', ok)).verdict, VERDICT.CONFIRMED);
   });
+});
+
+test('cta-analysis is scheduled: a broken primary CTA must be able to reach the queue', () => {
+  assert.ok(RECOMMENDATION_AGENT_IDS.includes('cta-analysis'));
 });

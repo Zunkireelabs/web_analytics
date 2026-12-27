@@ -2,7 +2,7 @@ import { fetchResponseHeaders, effortForGenerator } from './lib/page-content.js'
 import { getSearchPerformanceForPages, getSiteById } from '../store/read.js';
 import { aggregateSystemicFinding, makeFinding } from './lib/findings.js';
 import { selectCandidatePages, markPagesChecked } from './lib/candidate-pages.js';
-import { callLLM } from '../llm.js';
+import { narrate } from './lib/run-summary.js';
 
 export const meta = {
   id: 'security-headers',
@@ -187,8 +187,7 @@ export async function run({ siteId, start, end, params }) {
     'important missing header and one concrete next step (usually a server/CDN configuration change, not content). ' +
     'Use ONLY the data given, never invent a header or page not present in the facts. Plain text, no markdown, no bullets.';
   const narrative = findings.length
-    ? await callLLM(system, `Facts: ${JSON.stringify(facts)}`, { maxTokens: 250 })
-      .catch((err) => { console.warn('[agents] security-headers narrative failed:', err.message); return null; })
+    ? await narrate(system, facts, { maxTokens: 250, label: 'security-headers' })
     : null;
 
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString() };

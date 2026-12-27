@@ -13,8 +13,9 @@ from app.db.models import Client, KeywordPrediction, PredictedIssue, PredictionL
 from app.db.session import get_session
 from app.predict.calibration import UNCALIBRATED, issue_disclosure
 from app.predict.issues import MIN_TRAIN_ROWS
+from app.predict import keywords as keyword_model
 from app.predict.outlook import MIN_WEEKS
-from app.predict.run import SITE_METRICS, TASK, _resolved_pairs, field_outlook, site_weekly
+from app.predict.run import SITE_METRICS, TASK, _resolved_pairs, field_outlook, resolved_keyword_pairs, site_weekly
 from app.predict.series import week_start
 from app.security.auth import require_admin_key
 
@@ -104,7 +105,7 @@ async def get_outlook(client: Client = Depends(get_active_client), session: Asyn
         if row:
             last_rows.append({"label": label, "predicted": _num(row.predicted), "actual": _num(row.actual), "errorPct": round(float(row.abs_pct_error), 1) if row.abs_pct_error is not None else None})
     issues_last = (await session.execute(
-        select(PredictedIssue).where(PredictedIssue.client_id == client.id, PredictedIssue.target_week == last_week)
+        select(PredictedIssue).where(PredictedIssue.client_id == client.id, PredictedIssue.target_week == last_week, PredictedIssue.kind == "page_decline")
     )).scalars().all()
     if issues_last and any(i.outcome for i in issues_last):
         resolved = [i for i in issues_last if i.outcome]
@@ -114,7 +115,7 @@ async def get_outlook(client: Client = Depends(get_active_client), session: Asyn
     target = week_start(as_of)
     resolved = await _resolved_pairs(session, client.id)
     issues = (await session.execute(
-        select(PredictedIssue).where(PredictedIssue.client_id == client.id, PredictedIssue.target_week == target)
+        select(PredictedIssue).where(PredictedIssue.client_id == client.id, PredictedIssue.target_week == target, PredictedIssue.kind == "page_decline")
         .order_by(PredictedIssue.expected_loss_clicks.desc())
     )).scalars().all()
     kws = (await session.execute(
@@ -122,13 +123,19 @@ async def get_outlook(client: Client = Depends(get_active_client), session: Asyn
         .order_by((KeywordPrediction.gain_clicks * KeywordPrediction.likelihood).desc())
     )).scalars().all()
 
+    verdict = (await session.execute(
+        select(PredictionModel.metrics).where(PredictionModel.task == keyword_model.KIND, PredictionModel.active.is_(True))
+        .order_by(PredictionModel.trained_at.desc()).limit(1)
+    )).scalars().first()
+    gate_open, gate_reason = keyword_model.task_gate(verdict, await resolved_keyword_pairs(session, client.id))
     return {
-        "status": "ok", "forecast": forecast, "lastWeek": last_rows or None,
+        "status": "ok", "keywordGate": {"open": gate_open, "reason": gate_reason}, "forecast": forecast, "lastWeek": last_rows or None,
         "issues": [_issue(i, resolved) for i in issues],
         "industry": await field_outlook(session, client, as_of),
-        # No keyword prediction has ever been checked against an outcome, so there is no measured probability to show: no percentage.
+        # The score is not a calibrated probability, so no percentage. actionable: may become a task (app/predict/keywords.py task_gate).
         "keywords": [{"keyword": k.keyword, "position": _num(k.position), "gainClicks": k.gain_clicks, "likelihoodPct": None,
-                      "confidenceBasis": UNCALIBRATED} for k in kws],
+                      "confidenceBasis": UNCALIBRATED,
+                      "actionable": gate_open and float(k.likelihood) >= keyword_model.FLAG_AT} for k in kws],
     }
 
 
@@ -171,7 +178,7 @@ async def get_predicted_issues(weeks: int = 3, client: Client = Depends(get_acti
     weeks = max(1, min(weeks, 8))
     since = week_start(date.today()) - pd.Timedelta(weeks=weeks - 1).to_pytimedelta()
     rows = (await session.execute(
-        select(PredictedIssue).where(PredictedIssue.client_id == client.id, PredictedIssue.target_week >= since)
+        select(PredictedIssue).where(PredictedIssue.client_id == client.id, PredictedIssue.target_week >= since, PredictedIssue.kind == "page_decline")
         .order_by(PredictedIssue.target_week.desc(), PredictedIssue.expected_loss_clicks.desc())
     )).scalars().all()
     resolved = await _resolved_pairs(session, client.id)

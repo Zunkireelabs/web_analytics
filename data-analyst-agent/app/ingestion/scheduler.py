@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -11,10 +11,15 @@ from app.analysis.run_pass import run_analysis_pass
 from app.config import settings
 from app.ingestion.deadline import DeadlineExceeded, run_with_deadline
 from app.ingestion.run_nightly import run_nightly
+from app.activity.log import run_in_progress
+from app.insights.recommendations import run_recommendation_engine
+from app.investigations.reasoning import run_investigation_reasoning
+from app.llm import worker_queue
 
 logger = logging.getLogger(__name__)
 
 _scheduler: AsyncIOScheduler | None = None
+_wording_done_on: date | None = None  # per process: after a restart it runs once more, which only continues the backlog
 
 
 def start_scheduler() -> None:
@@ -73,6 +78,12 @@ def start_scheduler() -> None:
         )
         logger.info("Nightly analysis scheduled: daily at %02d:00 UTC", settings.analysis_schedule_hour_utc)
 
+        # The night pass runs while the laptop is closed, so its AI wording (causes, summaries) never got written. Hourly at :15 through the worker's
+        # day (11:00 to 17:00 Nepal) until one run gets through.
+        _scheduler.add_job(
+            _write_pending_wording, CronTrigger(hour="5-11", minute=15), id="daytime-wording", max_instances=1, coalesce=True, misfire_grace_time=600,
+        )
+
     _scheduler.start()
     if settings.analysis_schedule_enabled:
         # One-off recovery shortly after start; not a change to any scheduled time.
@@ -116,6 +127,30 @@ async def _run_analysis_and_log() -> None:
         logger.error("Nightly analysis run did NOT complete: %s", exc)
     except Exception:  # noqa: BLE001 — same rule as ingestion above
         logger.exception("Nightly analysis run failed")
+
+
+async def _write_pending_wording() -> None:
+    """The night pass's AI wording, once a day while the worker is connected. The two stages retry only what is still unwritten, one call at a time
+    (one of the worker's lanes) and at most 20 of each per client. Never raises."""
+    global _wording_done_on
+    today = datetime.now(timezone.utc).date()
+    try:
+        if _wording_done_on == today or not worker_queue.worker_mode_on() or not await worker_queue.worker_online():
+            return
+        if await run_in_progress() is not None:
+            return  # a pass is writing the same rows; the next hour tries again
+        await run_with_deadline(_wording_stages(), 2 * 3600, "Daytime analyst wording")
+        if await worker_queue.worker_online():  # it went away half-way: the rest is tried again next hour
+            _wording_done_on = today
+    except DeadlineExceeded:
+        _wording_done_on = today  # two hours of a worker lane is enough for one day
+    except Exception:  # noqa: BLE001
+        logger.exception("daytime analyst wording failed")
+
+
+async def _wording_stages() -> None:
+    await run_recommendation_engine()
+    await run_investigation_reasoning()
 
 
 async def _recover_after_start() -> None:

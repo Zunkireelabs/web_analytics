@@ -15,10 +15,10 @@ import { recordCapabilityRepair } from '../../store/capability-repairs.js';
 // Same posture as autoHealFileMapping: opportunistic, an audit row for every outcome, never throws into the caller's pass.
 
 // Which adapter writes which action's content into a keyed record. Another action type has no store adapter yet, so it is not healed here.
-export const STORE_ACTIONS = Object.freeze(['faq', 'qa-content', 'meta-title', 'expand-content', 'refresh-content']);
+export const STORE_ACTIONS = Object.freeze(['faq', 'qa-content', 'meta-title', 'expand-content', 'refresh-content', 'internal-links']);
 // Which KIND of store takes each action. A Q&A is question headings in the post BODY (not the FAQ box), so it goes where body sections go, as do a
 // refreshed and an expanded section; the FAQ section has its own store.
-const STORE_KIND = Object.freeze({ faq: 'faq', 'qa-content': 'body', 'meta-title': 'meta-title', 'expand-content': 'body', 'refresh-content': 'body' });
+const STORE_KIND = Object.freeze({ faq: 'faq', 'qa-content': 'body', 'meta-title': 'meta-title', 'expand-content': 'body', 'refresh-content': 'body', 'internal-links': 'body' });
 const DYNAMIC_SEGMENT = /(^|\/)\[[^\]/]+\](\/|\.|$)/;
 
 export async function autoHealTemplateDataStore(site, pageUrl, actionType, {

@@ -418,12 +418,9 @@ async function runBaselineSequenceUnlocked(siteId, site) {
       return null;
     });
 
-  // A new client otherwise has no business profile until someone presses Refresh. Only when there is none, so a reviewed one is never touched.
-  await import('../lib/business-profile.js')
-    .then(async (bp) => {
-      if (await bp.getCurrentBusinessProfile(siteId)) return null;
-      return (await import('../lib/business-intelligence.js')).refreshBusinessProfile(siteId, { reason: 'onboarding' });
-    })
+  // A new client otherwise has no usable business profile until someone presses Refresh. Confirmed fields are never changed by a read.
+  await import('../lib/business-intelligence.js')
+    .then((m) => m.ensureBusinessProfile(siteId, { reason: 'onboarding' }))
     .catch((err) => console.error(`[clients] site ${siteId} business profile read failed:`, err.message));
   if (proposedCaps?.proposed) console.log(`[clients] site ${siteId}: proposed ${proposedCaps.proposed} capability(ies) for review.`);
 

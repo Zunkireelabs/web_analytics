@@ -9,6 +9,7 @@ import { tenantIndustries } from './lib/seo-tenant-context.js';
 import { loadBusinessContext, degradedContext } from '../lib/tenant-context.js';
 import { contentFocusLine } from '../lib/business-profile.js';
 import { callLLM } from '../llm.js';
+import { narrate } from './lib/run-summary.js';
 
 export const meta = {
   id: 'content-gap',
@@ -387,9 +388,7 @@ export async function run({ siteId, start, end, pageCache, params }) {
     'If you mention an AI-suggested entity, say plainly that it is a suggestion with its confidence level — ' +
     'never state it as fact. This agent only recommends, it never modifies any page — don\'t imply otherwise. ' +
     'Use ONLY the numbers/data given. Plain text, no markdown, no bullets.';
-  const user = `Facts: ${JSON.stringify(facts)}`;
-  const narrative = await callLLM(system, user, { maxTokens: 400 })
-    .catch((err) => { console.warn('[agents] content-gap narrative failed:', err.message); return null; });
+  const narrative = await narrate(system, facts, { maxTokens: 400, label: 'content-gap' });
 
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString() };
 }

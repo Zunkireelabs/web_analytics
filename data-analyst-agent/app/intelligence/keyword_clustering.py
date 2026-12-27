@@ -79,6 +79,23 @@ async def profile_site(keywords: list[dict]) -> dict | None:
     }
 
 
+MAX_BUSINESS_TOPICS = 8  # each topic is one AI call in external research
+
+
+def with_business_profile(inferred: dict | None, business: dict | None) -> dict | None:
+    """The profile the rest of the run works from. The client's own business profile (what it sells, where) replaces the industry and
+    topics guessed from search queries; without one the guess is used unchanged."""
+    if not business or not business.get("about"):
+        return inferred
+    base = inferred or {"industry": None, "main_topics": [], "site_type": None}
+    # Subjects first: an offer is often the client's own product name, which nobody searches for yet.
+    topics = list(dict.fromkeys([*(business.get("topics") or []), *(business.get("offers") or [])]))[:MAX_BUSINESS_TOPICS]
+    return {
+        **base, "industry": business.get("industry") or base["industry"] or "unknown", "main_topics": topics or base["main_topics"],
+        "about": business["about"], "markets": business.get("markets") or [],
+    }
+
+
 # ---------------------------------------------------------------------------
 # Step 2: cluster + name/type
 # ---------------------------------------------------------------------------
@@ -186,7 +203,7 @@ def build_cluster_rows(groups: list[list[dict]], naming: dict[int, dict]) -> lis
     return rows
 
 
-async def filter_noise_clusters(industry: str, site_type: str | None, cluster_rows: list[dict]) -> list[dict]:
+async def filter_noise_clusters(industry: str, site_type: str | None, cluster_rows: list[dict], about: str | None = None) -> list[dict]:
     """Flags already-built clusters clearly unrelated to the site's real
     industry/site_type via one LLM call over cluster names + real keywords.
     Fails open (returns cluster_rows unchanged) on any LLM/parse failure — a
@@ -207,7 +224,7 @@ async def filter_noise_clusters(industry: str, site_type: str | None, cluster_ro
         '["cluster_name", ...]}.'
     )
     import json
-    user = f"Clusters:\n{json.dumps(summaries)}"
+    user = (f"The company, in its own words:\n{about}\n\n" if about else "") + f"Clusters:\n{json.dumps(summaries)}"
     parsed = await call_json(system, user, max_tokens=800)
     if not parsed or not isinstance(parsed.get("noise_clusters"), list):
         return cluster_rows
@@ -245,6 +262,7 @@ async def find_gaps(profile: dict, cluster_rows: list[dict]) -> list[dict]:
         "industry": profile["industry"],
         "site_type": profile["site_type"],
         "main_topics": profile["main_topics"],
+        **({"company": profile["about"], "markets": profile["markets"]} if profile.get("about") else {}),
         "existing_clusters": [
             {"name": c["cluster_name"], "type": c["cluster_type"], "keyword_count": len(c["keywords_json"])}
             for c in cluster_rows
@@ -307,7 +325,7 @@ def _normalize_clusters(gaps: list[dict]) -> list[dict]:
 # touches keyword_clusters or the gap rows Step 3 already saved).
 # ---------------------------------------------------------------------------
 
-async def research_topic_keywords(site_type: str | None, industry: str, topic: str) -> list[dict]:
+async def research_topic_keywords(site_type: str | None, industry: str, topic: str, about: str | None = None, markets: list[str] | None = None) -> list[dict]:
     """Real keywords people search for one main_topic — external research,
     independent of Step 2's clustering of this site's own existing GSC
     data. Returns [] on any parse/shape failure, never raising, so one bad
@@ -323,13 +341,14 @@ async def research_topic_keywords(site_type: str | None, industry: str, topic: s
         "topic), keep only searches from buyers of the company's own kind of product (software, AI "
         "assistants, automation for that sector) and skip searches about the other industry's own "
         "practice (clinical procedures, medical devices, diagnosis, real-estate transactions). "
-        "(2) REACH: assume a global audience. Do not add a country or city to a keyword unless the "
+        + (f"(2) REACH: the company sells in {', '.join(markets)}. Only return searches a buyer there would make. Do not " if markets else "(2) REACH: assume a global audience. Do not ") +
+        " add a country or city to a keyword unless the "
         "topic itself is about that place; never default to the company's home country. Return only "
         'JSON, no other text: {"keywords": [{"keyword": "...", "search_intent": '
         '"informational"|"commercial"|"transactional", "estimated_difficulty": "low"|"medium"|"high"}, '
         f'...]}}, exactly {RESEARCH_KEYWORDS_PER_TOPIC} items.'
     )
-    user = f"Company site_type: {site_type or 'unknown'}\nIndustry: {industry}\nTopic: {topic}"
+    user = f"Company site_type: {site_type or 'unknown'}\nIndustry: {industry}\nTopic: {topic}" + (f"\nThe company, in its own words: {about}" if about else "")
     parsed = await call_json(system, user, max_tokens=1800)
     if not parsed or not isinstance(parsed.get("keywords"), list):
         logger.warning("keyword-clustering: external research got a bad/unparseable response for topic %r, skipping", topic)

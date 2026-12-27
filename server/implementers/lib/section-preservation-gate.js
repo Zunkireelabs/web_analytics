@@ -120,7 +120,9 @@ const plain = (s) => String(s).replace(/<[^>]*>/g, '').replace(/\[([^\]]*)\]\([^
 const titleOf = (text) => {
   const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
   const raw = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(text)?.[1] ?? (front && /^title:[ \t]*(.+)$/m.exec(front)?.[1]);
-  return raw ? plain(raw).replace(/^(["'])(.*)\1$/, '$2') : null;
+  // `seoTitle or title` prints the same words as `title` until a page sets its own seoTitle: the repair that adds it (site-file-repair.js withSeoTitle)
+  // was refused at push as "page title changed", so the blocked titles never cleared (Chayce, 2026-12-27).
+  return raw ? plain(raw).replace(/\(seoTitle or title\)/g, 'title').replace(/^(["'])(.*)\1$/, '$2') : null;
 };
 const hasCanonical = (text) => /rel=["']?canonical\b/i.test(text);
 const jsonLdCount = (text) => (text.match(/application\/ld\+json/gi) || []).length;

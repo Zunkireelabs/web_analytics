@@ -18,7 +18,8 @@ import { buildRecommendations } from '../../server/agents/lib/recommendations.js
 import { getAuthorityScoreSeries } from '../../server/store/authority.js';
 import { getMonthlyMentionRate, getWeeklyMentionRate } from '../../server/store/ai-recommendation.js';
 import { getOwnStructuralScoreSeries } from '../../server/store/competitor-profiles.js';
-import { getForecasts, getAnomalyAlerts, getSiteProfile, getKeywordClusters, getKeywordGaps } from '../../server/store/data-analyst.js';
+import { getAnalystSiteProfile } from '../../server/lib/analyst-site-profile.js';
+import { getForecasts, getAnomalyAlerts, getKeywordClusters, getKeywordGaps } from '../../server/store/data-analyst.js';
 import { listPageInventory } from '../../server/store/page-inventory.js';
 import { getTechnicalSeoSignalsForPages } from '../../server/store/technical-seo-checks.js';
 import { dateStr, jsonResult, withErrorHandling } from './shared.js';
@@ -222,9 +223,9 @@ export function registerReadOnlyTools(server, siteId) {
   }, withErrorHandling('get_anomaly_alerts', async ({ limit }) => jsonResult(await getAnomalyAlerts(siteId, limit))));
 
   server.registerTool('get_site_profile', {
-    description: "Claude's current understanding of this site — industry, main topics, site type — inferred from its own real top search queries. Empty until the clustering pipeline has run at least once for this site.",
+    description: "Claude's current understanding of this site — industry, main topics, site type — inferred from its own real top search queries. Empty until the clustering pipeline has run at least once for this site. `business` is the client's own reviewed business profile (what it sells, to whom, where, its wording rules) and outranks the inferred fields.",
     inputSchema: {},
-  }, withErrorHandling('get_site_profile', async () => jsonResult(await getSiteProfile(siteId))));
+  }, withErrorHandling('get_site_profile', async () => jsonResult(await getAnalystSiteProfile(siteId))));
 
   server.registerTool('get_keyword_clusters', {
     description: "Real topic clusters grouping this site's own semantically-similar search queries, from the latest clustering run, newest first. Optionally filtered to one cluster type.",

@@ -2,7 +2,7 @@ import { fetchMainPage, normalizeUrl } from '../free-audit/fetchPage.js';
 import { readPage, pickKeyLinks, KEY_PAGE } from '../onboarding/siteProfile.js';
 import { callLLMForJson } from '../llm.js';
 import {
-  FIELD_KEYS, BUSINESS_MODELS, LISTING_SOURCES, normalizeProfile, groundEvidence, mergeDetected, emptyProfile, profileState,
+  FIELD_KEYS, BUSINESS_MODELS, LISTING_SOURCES, normalizeProfile, groundEvidence, mergeDetected, emptyProfile, profileState, isUsable,
 } from './business-profile.js';
 
 // The Business Intelligence Engine: works out what a company SELLS, who BUYS it, what problem it solves and which market it serves,
@@ -217,12 +217,15 @@ export function enrichWithCapabilities(profile, capabilities = []) {
 }
 
 // One model call turns the evidence into a detected profile. Returns { profile, usage } or { insufficient, reason }.
-export async function detectProfile(evidence, { llm = callLLMForJson, tier = process.env.BUSINESS_PROFILE_MODEL_TIER || 'daily', siteId = null } = {}) {
+export async function detectProfile(evidence, { llm = callLLMForJson, tier = process.env.BUSINESS_PROFILE_MODEL_TIER || 'daily', siteId = null, current = null } = {}) {
   const digest = buildEvidenceDigest(evidence);
   if (digest.evidenceChars < MIN_EVIDENCE_CHARS) {
     return { insufficient: true, reason: evidence.problem || 'thin-evidence', digest };
   }
-  const user = `${digest.text}\n\nReturn the JSON profile now.`;
+  // What the owner confirmed is the starting point, so the other fields are worked out from it and not guessed around it. Kept out of the digest: quotes must come from the site.
+  const confirmed = Object.entries(current?.fields || {}).filter(([, f]) => f.status === 'confirmed').map(([k, f]) => `${k}: ${JSON.stringify(f.value)}`);
+  const facts = confirmed.length ? `\n\nCONFIRMED BY THE OWNER (true; repeat these values unchanged, base every other field on them and never contradict them):\n${confirmed.join('\n')}` : '';
+  const user = `${digest.text}${facts}\n\nReturn the JSON profile now.`;
   const raw = await llm(EXTRACTION_SYSTEM, user, { maxTokens: MAX_OUTPUT_TOKENS, tier, siteId, validate: validExtraction });
   const grounded = groundEvidence(extractionToProfile(raw), digest.text);
   const profile = enrichWithCapabilities(grounded, evidence.capabilities);
@@ -238,8 +241,8 @@ export async function refreshBusinessProfile(siteId, { reason = 'refresh', deps 
   if (!site) return { ok: false, reason: 'no-site' };
 
   const evidence = await collectEvidence(site, d);
-  const detected = await detectProfile(evidence, { llm: d.llm, siteId });
   const current = await d.getCurrent(siteId);
+  const detected = await detectProfile(evidence, { llm: d.llm, siteId, current: current?.profile });
 
   if (detected.insufficient) {
     // Nothing new is learned, but a project with no profile at all gets an honest 'insufficient' version so the dashboard can say why.
@@ -251,9 +254,17 @@ export async function refreshBusinessProfile(siteId, { reason = 'refresh', deps 
   }
 
   const dismissed = current?.changeSummary?.dismissed || [];
-  const { profile, pending, changed } = mergeDetected(current?.profile || emptyProfile(), detected.profile, { now, dismissed, previousPending: current?.pending || [] });
+  const { profile, pending, changed } = mergeDetected(current?.profile || emptyProfile(), detected.profile, { dismissed });
   const saved = await d.save(siteId, { profile, pending, changed, dismissed, usage: detected.usage, source: 'system', reason });
   return { ok: true, insufficient: false, state: profileState(profile), changed, pending, usage: detected.usage, saved };
+}
+
+// Reads the website only when the project has no profile an agent can rely on. "A version exists" is not enough: the six clients each held a
+// version with just an imported description, and that alone kept every one of them from ever being read (2026-12-27).
+export async function ensureBusinessProfile(siteId, { reason = 'onboarding', getCurrent = null, refresh = refreshBusinessProfile } = {}) {
+  const current = await (getCurrent || (await import('../store/business-profile.js')).getCurrentBusinessProfile)(siteId);
+  if (current && isUsable(current.profile)) return { ok: true, skipped: 'usable' };
+  return refresh(siteId, { reason });
 }
 
 async function resolveDeps(deps) {
@@ -283,10 +294,10 @@ async function resolveDeps(deps) {
 }
 
 // ── the weekly read of every project ─────────────────────────────────────────────────────────────────────────────────────
-// Projects left out of the weekly read (MOBILISE, 8874, for now). PROFILE_REFRESH_EXCLUDED_SITE_IDS (comma list) replaces the default; '' lifts it.
+// Projects left out of the weekly read: none (owner, 2026-12-27: MOBILISE is read too). PROFILE_REFRESH_EXCLUDED_SITE_IDS (comma list) leaves some out.
 export function profileRefreshExcluded(env = process.env) {
   const raw = env.PROFILE_REFRESH_EXCLUDED_SITE_IDS;
-  return new Set(String(raw === undefined ? '8874' : raw).split(',').map((s) => s.trim()).filter(Boolean).map(Number).filter(Number.isInteger));
+  return new Set(String(raw ?? '').split(',').map((s) => s.trim()).filter(Boolean).map(Number).filter(Number.isInteger));
 }
 
 // Reads every eligible project's website again and records what differs. Never changes a confirmed field (mergeDetected), never stops at one

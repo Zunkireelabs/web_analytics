@@ -33,7 +33,40 @@ export const meta = {
 
 // refresh-content drafts the same `sections` shape (one "Updated" section, see generators/refresh-content.js), so it is written the same way.
 // qa-content is question headings with short answers woven into the body (generators/qa-content.js), a slot of its own and not the FAQ box.
-export const SUPPORTED_ACTIONS = ['expand-content', 'refresh-content', 'qa-content'];
+export const SUPPORTED_ACTIONS = ['expand-content', 'refresh-content', 'qa-content', 'internal-links'];
+
+// A link is added by linking words the post already says: no new text and nothing new to look at, the renderer's own link style.
+function linkChange({ id, draft, site }) {
+  const { file, filePath, post, field } = id;
+  const blocks = structuredClone(post[field]);
+  const added = [];
+  for (const s of draft.content?.suggestions || []) {
+    const words = String(s?.anchorText || '').trim();
+    const href = String(s?.targetUrl || '');
+    if (!words || !/^(https?:\/\/|\/)/.test(href) || JSON.stringify(blocks).includes(JSON.stringify(href))) continue;
+    const re = new RegExp(`(?<![\\p{L}\\p{N}])${words.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'iu');
+    for (const block of blocks) {
+      if (block?._type !== 'block' || block.style !== 'normal') continue; // body text only, never a heading
+      const links = new Set((block.markDefs || []).filter((d) => d?._type === 'link').map((d) => d._key));
+      const i = (block.children || []).findIndex((c) => c?._type === 'span' && re.test(c.text) && !(c.marks || []).some((m) => links.has(m)));
+      if (i < 0) continue;
+      const span = block.children[i];
+      const m = re.exec(span.text);
+      const key = newAiKey();
+      const parts = [[span.text.slice(0, m.index), span.marks], [m[0], [...(span.marks || []), key]], [span.text.slice(m.index + m[0].length), span.marks]]
+        .filter(([text]) => text).map(([text, marks], n) => ({ ...span, _key: n ? newAiKey() : span._key, text, marks: marks || [] }));
+      block.children.splice(i, 1, ...parts);
+      block.markDefs = [...(block.markDefs || []), { _key: key, _type: 'link', href }];
+      added.push(`${m[0]} -> ${href}`);
+      break;
+    }
+  }
+  if (!added.length) return { ok: false, reason: 'no-insertion-marker', error: `${filePath} does not say any of the suggested link words in its body text, or already links those pages.` };
+  return {
+    ok: true, filePath, oldContent: file.content, newContent: canonicalJson({ ...post, [field]: blocks }),
+    changedRegions: [{ field, markerName: 'AI-managed', before: '(no link)', after: added.join(' | ') }], skippedExisting: [], renderMode: 'visible',
+  };
+}
 
 const sub = (s, key) => String(s).replaceAll('{key}', key);
 
@@ -69,12 +102,14 @@ export async function computeChange(site, draft, fetchFile = getFileContent, ref
   const config = resolveAdapter(site, page, draft.action_type);
   if (config?.id !== meta.id) return { ok: false, reason: 'no-file-mapping', error: `No ${meta.id} config resolves for "${page || '(no page)'}".` };
   const isQa = draft.action_type === 'qa-content';
-  const sections = isQa ? draft.content?.items : draft.content?.sections;
+  const isLinks = draft.action_type === 'internal-links';
+  const sections = isLinks ? draft.content?.suggestions : isQa ? draft.content?.items : draft.content?.sections;
   if (!Array.isArray(sections) || !sections.length) return { ok: false, reason: 'draft-not-ready', error: isQa ? 'The draft has no Q&A items to add.' : 'The draft has no sections to add.' };
 
   const id = await identifyTarget(site, page, config, fetchFile, ref);
   if (!id.ok) return id;
   const { file, filePath, post, field } = id;
+  if (isLinks) return id.mode === 'rich-html' ? { ok: false, reason: 'no-insertion-marker', error: `${filePath} is stored as raw HTML, so a link is not written into it.` } : linkChange({ id, draft, site });
   if (id.mode === 'rich-html') return richChange({ id, draft, config, sections, isQa, site, fetchFile, ref });
 
   const rendererFile = config.rendererFile || 'src/components/PortableTextRenderer.tsx';

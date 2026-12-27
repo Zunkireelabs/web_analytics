@@ -10,17 +10,16 @@ FROM="${WORKER_RUN_FROM:-10:30}"
 UNTIL="${WORKER_RUN_UNTIL:-17:00}"
 NODE="${NODE_BIN:-$(command -v node)}"
 
-now=$(date +%s)
-end=$(date -j -f "%Y-%m-%d %H:%M:%S" "$(date +%Y-%m-%d) $UNTIL:00" +%s)
-start=$(date -j -f "%Y-%m-%d %H:%M:%S" "$(date +%Y-%m-%d) $FROM:00" +%s)
-[ "$now" -ge "$start" ] || { echo "before $FROM today, not starting"; exit 0; }
-[ "$end" -gt "$now" ] || { echo "past $UNTIL today, not starting"; exit 0; }
+hm() { printf %s "$1" | tr -d :; }
+now() { date +%H%M; }
+[ "$(now)" -ge "$(hm "$FROM")" ] || { echo "before $FROM today, not starting"; exit 0; }
+[ "$(now)" -lt "$(hm "$UNTIL")" ] || { echo "past $UNTIL today, not starting"; exit 0; }
 
 "$NODE" "$DIR/worker.mjs" &
 WORKER=$!
 trap 'kill -TERM "$WORKER" 2>/dev/null || true' INT TERM
-# caffeinate keeps the laptop awake (lid open) while the worker runs; it ends with the worker.
-caffeinate -i -w "$WORKER" &
-while kill -0 "$WORKER" 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do sleep 20; done
+# caffeinate (macOS only) keeps the laptop awake (lid open) while the worker runs; it ends with the worker.
+if command -v caffeinate >/dev/null 2>&1; then caffeinate -i -w "$WORKER" & fi
+while kill -0 "$WORKER" 2>/dev/null && [ "$(now)" -ge "$(hm "$FROM")" ] && [ "$(now)" -lt "$(hm "$UNTIL")" ]; do sleep 20; done
 kill -TERM "$WORKER" 2>/dev/null || true
 wait "$WORKER" 2>/dev/null || true

@@ -5,7 +5,7 @@ import { fetchDomainSummary as fetchCommonCrawlSummary } from '../providers/back
 import { computeAuthorityScore, diffBreakdowns, SCORING_VERSION } from './lib/authority-score.js';
 import { resolveOwnDomain } from './lib/site-domain.js';
 import { priorityByRank, impactFromPriority, makeFinding } from './lib/findings.js';
-import { callLLM } from '../llm.js';
+import { narrate } from './lib/run-summary.js';
 
 export const meta = {
   id: 'authority',
@@ -143,8 +143,7 @@ async function runWithDataForSeo({ siteId, domain, start, end }) {
     'over real backlink data), write 2-4 sentences explaining the score and, if it changed, why — cite the real ' +
     'reasons given. If backlinks were lost this period, mention it plainly. Use ONLY the numbers/reasons given, ' +
     'never invent a cause not present in the facts. Plain text, no markdown, no bullets.';
-  const narrative = await callLLM(system, `Facts: ${JSON.stringify(facts)}`, { maxTokens: 350 })
-    .catch((err) => { console.warn('[agents] authority narrative failed:', err.message); return null; });
+  const narrative = await narrate(system, facts, { maxTokens: 350, label: 'authority' });
 
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString(), _snapshotId: saved?.id };
 }
@@ -215,8 +214,7 @@ async function runWithCommonCrawlFallback({ siteId, domain, start, end }) {
     'referring-domain count, not the full backlink-profile score, in your first sentence. Then, in 1-3 more ' +
     'sentences, explain the real number and any real change from the prior estimate. Use ONLY the numbers given, ' +
     'never invent a cause not present in the facts. Plain text, no markdown, no bullets.';
-  const narrative = await callLLM(system, `Facts: ${JSON.stringify(facts)}`, { maxTokens: 300 })
-    .catch((err) => { console.warn('[agents] authority narrative failed:', err.message); return null; });
+  const narrative = await narrate(system, facts, { maxTokens: 300, label: 'authority' });
 
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString(), _snapshotId: saved?.id };
 }

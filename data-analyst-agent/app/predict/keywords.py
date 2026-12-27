@@ -8,6 +8,10 @@ from __future__ import annotations
 import math
 
 import numpy as np
+import pandas as pd
+
+from app.predict.calibration import MIN_PER_BAND
+from app.predict.impressions import MIN_FLAGS, MIN_PRECISION, TEST_WEEKS, _wilson_low
 
 # Rough average click-through rate by Google position. Generic published-style averages, used only
 # to size an *estimate*; never presented as a measured value.
@@ -16,6 +20,9 @@ CTR_BY_POS = {1: 0.28, 2: 0.15, 3: 0.10, 4: 0.07, 5: 0.05, 6: 0.04, 7: 0.03, 8: 
 TARGET_POSITION = 7
 MIN_WEEKLY_IMPRESSIONS = 20
 MIN_WEEKS = 4
+KIND = "keyword_growth"
+FLAG_AT = 0.6             # likelihood at which a keyword may become a task; the backtest and the live record measure exactly this flag
+GAIN_PLACES = 1.0
 
 
 def expected_ctr(position: float) -> float:
@@ -50,3 +57,46 @@ def growth_candidate(clicks: np.ndarray, impressions: np.ndarray, position: np.n
     # Closer to page one, rising demand and an improving position all raise the chance.
     z = -1.0 + 0.9 * math.tanh(impr_trend * 2) + 0.35 * max(min(pos_trend, 4), -4) + 0.12 * (12 - pos)
     return {"position": round(pos, 1), "gainClicks": int(round(gain)), "likelihood": round(1 / (1 + math.exp(-z)), 2)}
+
+
+def grew(position: np.ndarray, impressions: np.ndarray, position_now: float, impressions_now: float) -> bool:
+    """Did the query grow in the target week? At least GAIN_PLACES closer to the top than its last two weeks, without losing demand."""
+    return bool(np.mean(position[-2:]) - position_now >= GAIN_PLACES and impressions_now >= 0.8 * np.mean(impressions[-2:]))
+
+
+def examples(frame: pd.DataFrame) -> list[tuple[str, float, bool, int]]:
+    """(week, likelihood, rose the week before, grew) for every past week in which ONE query qualified."""
+    c, i, p = frame["clicks"].values, frame["impressions"].values, frame["position"].values
+    out = []
+    for t in range(MIN_WEEKS, len(frame)):
+        cand = growth_candidate(c[:t], i[:t], p[:t])
+        if cand:
+            out.append((frame.index[t].date().isoformat(), cand["likelihood"], bool(p[t - 2] - p[t - 1] >= GAIN_PLACES),
+                        int(grew(p[:t], i[:t], p[t], i[t]))))
+    return out
+
+
+def backtest(data: list[tuple[str, float, bool, int]]) -> dict:
+    """The last TEST_WEEKS weeks: the score's flags must beat both "any candidate" and "it rose last week, it will rise again",
+    with room for chance. The score is hand-set, so nothing is trained and no past week sees its own answer."""
+    weeks = set(sorted({d[0] for d in data})[-TEST_WEEKS:])
+    test = [d for d in data if d[0] in weeks]
+    flags = [y for _, lk, _, y in test if lk >= FLAG_AT]
+    rose = [y for _, _, r, y in test if r]
+    base_rate = sum(d[3] for d in test) / len(test) if test else None
+    bar = max(base_rate or 0.0, sum(rose) / len(rose) if len(rose) >= MIN_FLAGS else 0.0)
+    precision = sum(flags) / len(flags) if flags else None
+    passed = len(flags) >= MIN_FLAGS and precision >= MIN_PRECISION and _wilson_low(sum(flags), len(flags)) > bar
+    return {"champion": "hand_score" if passed else None, "precision": None if precision is None else round(precision, 3),
+            "flags": len(flags), "base_rate": None if base_rate is None else round(base_rate, 3), "bar": round(bar, 3),
+            "rows": len(data), "test_weeks": len(weeks)}
+
+
+def task_gate(verdict: dict | None, resolved: list[tuple[float, bool]]) -> tuple[bool, str]:
+    """May this client's predicted keywords become tasks? resolved: the client's OWN scored (likelihood, grew) pairs."""
+    if not verdict or not verdict.get("champion"):
+        return False, "the backtest on past weeks has not beaten the simple guesses"
+    mine = [h for lk, h in resolved if lk >= FLAG_AT]
+    if len(mine) >= MIN_PER_BAND and sum(mine) / len(mine) <= verdict["base_rate"]:
+        return False, f"this site's own record is no better than chance ({sum(mine)} of {len(mine)} grew)"
+    return True, "beats the simple guesses on past weeks"

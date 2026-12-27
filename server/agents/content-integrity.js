@@ -5,6 +5,7 @@ import { VERDICT, makeVerification } from './lib/verdict.js';
 import { analyzePageUrl, effortForGenerator, inferSchemaType } from './lib/page-content.js';
 import { selectCandidatePages, markPagesChecked } from './lib/candidate-pages.js';
 import { callLLM } from '../llm.js';
+import { narrate } from './lib/run-summary.js';
 
 // Detects real, already-live markup breakage that no other agent checks for:
 // broken/empty <table> markup (including a genuine colspan/rowspan-aware
@@ -517,8 +518,7 @@ export async function run({ siteId, start, end, pageCache, params }) {
     'single most important real issue and one concrete next step. Use ONLY the data given, never invent a page or ' +
     'number not present in the facts. Plain text, no markdown, no bullets.';
   const narrative = findings.length
-    ? await callLLM(system, `Facts: ${JSON.stringify(facts)}`, { maxTokens: 250 })
-      .catch((err) => { console.warn('[agents] content-integrity narrative failed:', err.message); return null; })
+    ? await narrate(system, facts, { maxTokens: 250, label: 'content-integrity' })
     : null;
 
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString() };

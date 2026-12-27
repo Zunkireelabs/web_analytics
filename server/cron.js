@@ -626,6 +626,11 @@ export function startCron() {
     });
     // Keywords are judged a little every day, so the best ones are ready when their ship Sunday comes.
     const judgeKeywordsFirst = oncePerDay(workerSessionTimezone(), () => judgeOpenKeywordsForAllSites({ budgetMs: 10 * 60_000 }));
+    // The night's agent runs left their written summaries for the worker (agents/lib/run-summary.js).
+    const writeSummaries = oncePerDay(workerSessionTimezone(), async () => {
+      const r = await (await import('./agents/lib/run-summary.js')).writePendingSummaries();
+      console.log(`[run-summaries] ${r.written} of ${r.waiting} waiting summaries written${r.failed ? `, ${r.failed} failed` : ''}`);
+    });
     // SATURDAY GATHERING (owner, 2026-11-27): the day before keywords go on the site (Sunday), the Claude worker gathers keywords for every project (its own Search Console
     // queries, the paid volume check when due, and the phrases it researches from each project's pages). Once, on the first tick with the worker online that Saturday.
     const gatherKeywords = oncePerDay(workerSessionTimezone(), async () => {
@@ -636,7 +641,7 @@ export function startCron() {
       await runKeywordDemandCheckIfDueForAllSites();
     });
     cron.schedule(workerSessionCron(), () => locked('worker-session', async () => {
-      await workerSessionTick({ timezone: workerSessionTimezone(), isOnline: workerOnline, runPass: async ({ windowEndsAt }) => { await withStageCap('keyword-schedule', scheduleFirst); await withStageCap('nightly-recheck', recheckFirst); await withStageCap('failure-triage', learnFailuresFirst); await withStageCap('judge-keywords', judgeKeywordsFirst); return runAutoRemediationForAllSites({ windowEndsAt }); } });
+      await workerSessionTick({ timezone: workerSessionTimezone(), isOnline: workerOnline, runPass: async ({ windowEndsAt }) => { await withStageCap('keyword-schedule', scheduleFirst); await withStageCap('nightly-recheck', recheckFirst); await withStageCap('failure-triage', learnFailuresFirst); await withStageCap('judge-keywords', judgeKeywordsFirst); await withStageCap('run-summaries', writeSummaries); return runAutoRemediationForAllSites({ windowEndsAt }); } });
       try { if (await workerOnline()) await gatherKeywords(); } catch (err) { cronStepFailed('Saturday keyword gathering error', err); }
       // Discovery that waited for the worker (it needs the laptop open) is retried here, inside the window, for the projects it was blocked for.
       try { if (await workerOnline()) { const r = await (await import('./lib/keyword-discovery-retry.js')).retryBlockedKeywordDiscovery({ run: runKeywordDemandCheckIfDueForAllSites, listSites: listConnectedSites }); if (r.retried?.length) console.log(`[cron] keyword discovery retried for project(s) ${r.retried.join(', ')}`); } } catch (err) { cronStepFailed('keyword discovery retry error', err); }
@@ -1073,9 +1078,9 @@ export function startCron() {
   }
 
   // Reminder about approvals and pull requests left waiting for a person for days (blog posts, content, stage and main PRs — Mobilise's
-  // included). Weekdays 10:00 site time, an hour before the 11:00 shipping run, so the day's queue is cleared first. Read-only; the alert
+  // included). Every day 10:00 site time (all seven days are working days), an hour before the 11:00 shipping run, so the day's queue is cleared first. Read-only; the alert
   // gate limits it to one reminder per site every two days. APPROVAL_REMINDER_CRON_SCHEDULE moves it; 'off' removes it.
-  const approvalReminderSchedule = process.env.APPROVAL_REMINDER_CRON_SCHEDULE || '0 10 * * 1-5';
+  const approvalReminderSchedule = process.env.APPROVAL_REMINDER_CRON_SCHEDULE || '0 10 * * *';
   if (approvalReminderSchedule === 'off') {
     console.log('[cron] approval reminders: off');
   } else if (!cron.validate(approvalReminderSchedule)) {
@@ -1275,7 +1280,7 @@ export function startCron() {
   // Weekly read of each project's business profile (lib/business-intelligence.js). OFF unless BUSINESS_PROFILE_WEEKLY_ENABLED=true: it spends a model
   // call per project, so it is switched on deliberately. Confirmed fields are never touched; differing findings wait for a person's review.
   if (process.env.BUSINESS_PROFILE_WEEKLY_ENABLED === 'true') {
-    const profileWeekly = process.env.BUSINESS_PROFILE_WEEKLY_CRON_SCHEDULE || '0 5 * * 3'; // Wednesday 05:00
+    const profileWeekly = process.env.BUSINESS_PROFILE_WEEKLY_CRON_SCHEDULE || '0 11 * * 3'; // Wednesday 11:00, laptop time: the worker answers the model call and is closed at night
     if (!cron.validate(profileWeekly)) {
       console.error(`[cron] invalid BUSINESS_PROFILE_WEEKLY_CRON_SCHEDULE "${profileWeekly}" — weekly business-profile read NOT scheduled.`);
     } else {
@@ -1293,8 +1298,8 @@ export function startCron() {
         } catch (err) {
           cronStepFailed('weekly business-profile read error', err);
         }
-      }), { timezone: tz });
-      console.log(`[cron] weekly business-profile read scheduled "${profileWeekly}" (${tz})`);
+      }), { timezone: workerSessionTimezone() });
+      console.log(`[cron] weekly business-profile read scheduled "${profileWeekly}" (${workerSessionTimezone()})`);
     }
   }
 

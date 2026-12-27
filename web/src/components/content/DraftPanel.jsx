@@ -4,6 +4,7 @@ import { api } from '../../api.js';
 import Drawer from '../Drawer.jsx';
 import Badge from '../Badge.jsx';
 import Button from '../Button.jsx';
+import TaskDetails from '../TaskDetails.jsx';
 import DraftSketch from './DraftSketch.jsx';
 import DraftPreview from '../DraftPreview.jsx';
 import LivePreview from '../LivePreview.jsx';
@@ -85,6 +86,7 @@ export default function DraftPanel({ item, siteId, onClose, onChanged }) {
             {item.branch && <Fact label="Branch"><span className="font-mono text-xs break-all">{item.branch}</span></Fact>}
           </dl>
           {content && <div className="border-t border-border pt-4"><DraftPreview actionType={item.typeId || item.type} content={content} /></div>}
+          <div className="mt-4"><TaskDetails brief={item.taskBrief} /></div>
           </>
         )}
         {error && <div className="mt-4 rounded-control bg-[#fdecec] text-[#b42318] text-[13px] px-3 py-2.5">{error}</div>}

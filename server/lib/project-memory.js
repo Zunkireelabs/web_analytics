@@ -27,6 +27,8 @@ import { operatorDetail } from './errors.js';
 
 import { surgeStatus } from './surge-mode.js';
 import { growthStageFor } from './growth-stage.js';
+import { audiencesFor, ownerRulesFor, wordingRulesNoteFor } from './site-policy.js';
+import { isUsable } from './business-profile.js';
 
 export const MEMORY_SECTIONS = Object.freeze(['business', 'technical', 'design', 'search', 'history']);
 
@@ -95,6 +97,7 @@ const DEFAULT_DEPS = {
   profileCaptureGaps: async (p) => (await import('../design-agent/lib/design-profile.js')).profileCaptureGaps(p),
   getBaselineReport: async (...a) => (await import('../store/baseline-reports.js')).getBaselineReport(...a),
   listCompetitorProfiles: async (...a) => (await import('../store/competitor-profiles.js')).listCompetitorProfiles(...a),
+  getRangeTop: async (...a) => (await import('../store/read.js')).getRangeTopQueries(...a),
   getLatestGeoAuditScore: async (...a) => (await import('../store/drafts.js')).getLatestGeoAuditScore(...a),
   keywordGapSummary: async (...a) => (await import('../store/project-memory-log.js')).keywordGapSummary(...a),
   countDraftsByLifecycle: async (...a) => (await import('../store/drafts.js')).countDraftsByLifecycle(...a),
@@ -136,9 +139,20 @@ async function loadBusiness(siteId, site, d) {
       businessModel: f.businessModel?.value?.model ?? null,
       sells: (f.productsServices?.value || []).map((x) => x.name).slice(0, 8),
       customers: (f.targetCustomers?.value || []).map((x) => x.segment).slice(0, 6),
+      problems: (f.customerProblems?.value || []).slice(0, 6),
+      markets: f.geographicMarkets?.value || [],
+      topics: f.coreTopics?.value || [],
+      usable: isUsable(bp.profile),
       pendingChanges: Array.isArray(bp.pending) ? bp.pending.length : 0,
     };
   }
+  // What the client has ruled in or out for this project only. Added when there is something, like the profile above.
+  const rules = {
+    wording: wordingRulesNoteFor(site) || null,
+    owner: Object.entries(ownerRulesFor(site)).filter(([, on]) => on).map(([k]) => k),
+    audiences: audiencesFor(site).map((a) => ({ id: a.id, section: a.pathPrefix || '/', who: a.who, intent: a.intent ?? null })),
+  };
+  if (rules.wording || rules.owner.length || rules.audiences.length) data.rules = rules;
   const empty = !goals.length && !data.industries.length && !data.markets.length && !profile && !ctx.seoPolicy && !data.businessProfile;
   if (empty) return null;
   return {
@@ -187,15 +201,18 @@ async function loadDesign(siteId, site, d) {
   };
 }
 
-async function loadSearch(siteId, site, d) {
-  const [baseline, competitors, geoScore, keywordGaps] = await Promise.all([
+async function loadSearch(siteId, site, d, now) {
+  const day = (ago) => new Date(now.getTime() - ago * DAY_MS).toISOString().slice(0, 10);
+  const [baseline, competitors, geoScore, keywordGaps, topPages, topQueries] = await Promise.all([
     d.getBaselineReport(siteId),
     d.listCompetitorProfiles(siteId),
     d.getLatestGeoAuditScore(siteId),
     d.keywordGapSummary(siteId),
+    d.getRangeTop(siteId, day(90), day(0), 10, 'page'),
+    d.getRangeTop(siteId, day(90), day(0), 10, 'query'),
   ]);
   const keywordCounts = Object.fromEntries((keywordGaps || []).map((r) => [r.status, r.n]));
-  const hasAny = baseline || competitors?.length || geoScore != null || Object.keys(keywordCounts).length;
+  const hasAny = topPages?.length || topQueries?.length || baseline || competitors?.length || geoScore != null || Object.keys(keywordCounts).length;
   if (!hasAny) return null;
   return {
     data: {
@@ -204,9 +221,12 @@ async function loadSearch(siteId, site, d) {
       competitorDomains: (competitors || []).map((c) => c.domain).filter(Boolean),
       geoScore: geoScore ?? null,
       keywordBacklog: keywordCounts,
+      // The pages and searches that bring this project its visitors, last 90 days.
+      importantPages: (topPages || []).map((r) => ({ page: r.dim_value, clicks: Number(r.clicks), impressions: Number(r.impressions) })),
+      topQueries: (topQueries || []).map((r) => ({ query: r.dim_value, clicks: Number(r.clicks), impressions: Number(r.impressions) })),
     },
     asOf: latestOf(baseline?.generated_at, ...(competitors || []).map((c) => c.last_analyzed_at), ...(keywordGaps || []).map((r) => r.latest)),
-    sources: ['baseline_reports', 'competitor_profiles', 'drafts(geo-audit)', 'keyword_gaps'],
+    sources: ['baseline_reports', 'competitor_profiles', 'drafts(geo-audit)', 'keyword_gaps', 'gsc_breakdown'],
   };
 }
 
@@ -246,7 +266,7 @@ const LOADERS = { business: loadBusiness, technical: loadTechnical, design: load
 
 async function loadSection(section, siteId, site, d, now) {
   try {
-    const out = await LOADERS[section](siteId, site, d);
+    const out = await LOADERS[section](siteId, site, d, now);
     if (!out) return { status: 'empty', data: null, provenance: { sources: [], asOf: null, freshness: 'unknown', loadedAt: now.toISOString() } };
     return {
       status: 'ok',
@@ -257,6 +277,31 @@ async function loadSection(section, siteId, site, d, now) {
     // The reason is for the operator reading this; it is never used to infer anything about the project.
     return { status: 'error', data: null, reason: operatorDetail(err, 200), provenance: { sources: [], asOf: null, freshness: 'unknown', loadedAt: now.toISOString() } };
   }
+}
+
+// What the platform still does not know about a project's business, in plain words. Pure. A section that failed to load is reported as unread, never as missing.
+export function knowledgeGaps(memory) {
+  const { business, search } = memory?.sections || {};
+  const out = [];
+  if (business?.status === 'error') out.push('business knowledge could not be read');
+  else {
+    const p = business?.data?.businessProfile;
+    if (!p) out.push('no business profile');
+    else {
+      if (!p.usable) out.push('the business profile does not say enough to be relied on (own industry, and what it sells or who buys)');
+      for (const [k, label] of [['sells', 'products and services'], ['customers', 'target customers'], ['problems', 'customer problems'], ['markets', 'geographic markets'], ['topics', 'core topics']]) if (!p[k]?.length) out.push(`${label} unknown`);
+      if (!p.businessModel) out.push('business model unknown');
+      if (p.usable && p.state !== 'confirmed') out.push('industry, offer and customers are not all confirmed by a person');
+      if (p.pendingChanges) out.push(`${p.pendingChanges} finding(s) differ from a confirmed fact and wait for review`);
+    }
+    if (!business?.data?.goals?.length) out.push('no business objective set');
+  }
+  if (search?.status === 'error') out.push('search knowledge could not be read');
+  else {
+    if (!search?.data?.importantPages?.length) out.push('no important pages known (no search data)');
+    if (!search?.data?.competitorDomains?.length) out.push('no competitors known');
+  }
+  return out;
 }
 
 function projectNotInWorkspace() {

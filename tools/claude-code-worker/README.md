@@ -61,6 +61,25 @@ Stop with Ctrl+C: it finishes what it is writing (up to a minute), gives back an
 | `WORKER_RESULTS_DIR` | `~/.superrank-worker/results`: every finished answer is kept here as `<id>-<generator>-site<id>.txt` (not pruned) |
 | `WORKER_CLAUDE_CONFIG_DIR` | `~/.superrank-worker/claude` |
 | `CLAUDE_BIN` | `claude` |
+| `WORKER_AUTH_RECOVERY` | off; `on` waits for the sign-in instead of stopping (the launchd plist sets it) |
+| `WORKER_AUTH_CHECK_MS` | 120000: how often a signed-out worker checks again |
+
+## Always-on machine
+
+A closed laptop stops all fixing, and nothing in the code can change that. The worker needs a machine that stays on from 10:30 to 18:30 Nepal time. It is light (Claude does the work elsewhere): 2 CPU cores and 4 GB of memory is a sensible start. Keep it off the production server.
+
+**A Mac that stays on:** same steps as the laptop, plus System Settings > Energy > prevent automatic sleeping.
+
+**Linux** (not yet tried on a real machine):
+
+1. Install Node 20+ and Claude Code, create the user `superrank`, and clone this repository to `/opt/web_analytics` on `main`.
+2. Sign in as that user: `sudo -u superrank -i claude`, then `/login`.
+3. Put `LLM_WORKER_TOKEN=<token>` in `/etc/superrank-worker.env`, then `chmod 600` it.
+4. Copy `linux/superrank-worker.service` and `linux/superrank-worker.timer` to `/etc/systemd/system/`, then `systemctl daemon-reload && systemctl enable --now superrank-worker.timer`.
+5. If `node` or `claude` is not on the system path, add `Environment=PATH=...` to the service.
+6. When it has worked for a day, remove the laptop's launchd job, so only one machine uses the Claude account's allowance.
+
+The machine runs the code in its own clone: update it (`git pull`) after a merge that changes this folder.
 
 ## How each Claude Code call is made
 
@@ -72,7 +91,7 @@ One thing cannot be switched off: Claude Code still tells the model which accoun
 
 - **Laptop closed or asleep:** requests nobody answers expire; the server treats it as "AI provider unavailable" (never as a generator defect), nothing is closed or lost, and the work is retried on the next pass.
 - **Claude usage limit or busy service:** the request is given back to the queue and the worker rests 10 minutes. It does not retry in a loop.
-- **Not signed in:** the worker stops and prints the exact command to fix it.
+- **Not signed in:** with `WORKER_AUTH_RECOVERY=on` the worker gives its requests back, picks up nothing, and carries on by itself once someone signs in. Without it, the worker stops and prints the exact command to fix it.
 - **Wrong token / feature not enabled on the server:** the worker stops with the reason and a non-zero exit code.
 - **Network drop:** it retries with growing waits (2s up to 1 minute) and carries on.
 

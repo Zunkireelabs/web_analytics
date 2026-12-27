@@ -4,7 +4,7 @@ import { discoverSitemapEntriesChecked } from './lib/site-discovery.js';
 import { computeMissingUrls, buildMissingUrlsFinding, verifyMissingUrls, dominantHost } from './lib/sitemap-diff.js';
 import { getTechnicalSeoSignalsForPages } from '../store/technical-seo-checks.js';
 import { isConfirmedBlocked } from './lib/index-status.js';
-import { callLLM } from '../llm.js';
+import { narrate } from './lib/run-summary.js';
 import { getFileContent, defaultBranchName } from '../github/client.js';
 import { detectBuildGeneratedSitemap } from '../implementers/lib/sitemap-generator-detect.js';
 
@@ -122,8 +122,7 @@ export async function run({ siteId }) {
     'a real crawl could not reach), write 2-3 sentences explaining why keeping the sitemap current matters and ' +
     'one concrete next step. Use ONLY the numbers given, never invent a URL or count not present in the facts. ' +
     'Plain text, no markdown, no bullets.';
-  const narrative = await callLLM(system, `Facts: ${JSON.stringify(facts)}`, { maxTokens: 250 })
-    .catch((err) => { console.warn('[agents] sitemap narrative failed:', err.message); return finding.whyItMatters; });
+  const narrative = await narrate(system, facts, { maxTokens: 250, label: 'sitemap', fallback: finding.whyItMatters });
 
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString() };
 }

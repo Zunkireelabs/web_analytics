@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 // below issues a real query; only the exported pure function is tested.
 process.env.DATABASE_URL ||= 'postgres://test:test@localhost:5432/test';
 
-const { topGainerAboveThreshold } = await import('./country-intelligence.js');
+const { topGainerAboveThreshold, marketFit } = await import('./country-intelligence.js');
 
 // Real report: a "Generate Landing Page" recommendation fired off a single
 // market going from 0 to 1 sessions ("India grew from 0 to 1 sessions this
@@ -47,5 +47,28 @@ describe('topGainerAboveThreshold', () => {
   test('custom threshold overrides the default', () => {
     const gainers = [{ country: 'India', prior: 0, recent: 1, delta: 1 }];
     assert.equal(topGainerAboveThreshold(gainers, 1).country, 'India');
+  });
+});
+
+describe('marketFit: only places the client does business in become work', () => {
+  const ctx = (markets, description = '') => ({ description, profile: { fields: { geographicMarkets: { value: markets } } } });
+  test('a town the client never mentions is not a landing page; one it names is', () => {
+    const fit = marketFit(ctx(['Nepal', 'International'], 'An AI company in Lalitpur, Nepal.'));
+    assert.equal(fit.city('Sant Cugat del Valles'), false);
+    assert.equal(fit.city('Lalitpur'), true);
+    assert.equal(fit.country('Germany'), true); // it works internationally
+  });
+  test('a UK-only client gets no other country and no translation', () => {
+    const fit = marketFit(ctx(['United Kingdom'], 'Removals in Northampton.'));
+    assert.deepEqual([fit.country('United Kingdom'), fit.country('Israel'), fit.language('Hebrew'), fit.city('Northampton')], [true, false, false, true]);
+  });
+  test('a client whose own description says it is global is not held to its one listed market', () => {
+    assert.equal(marketFit(ctx(['India'], 'A global B2B marketing agency in Bangalore.')).country('Germany'), true);
+  });
+  test('only whole names match: Oman is not in "Romania"', () => {
+    assert.equal(marketFit(ctx(['Romania'])).country('Oman'), false);
+  });
+  test('unknown markets rule nothing out', () => {
+    for (const bc of [null, ctx([])]) assert.equal(marketFit(bc).city('Anywhere'), true);
   });
 });

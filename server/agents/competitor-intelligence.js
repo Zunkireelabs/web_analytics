@@ -5,7 +5,7 @@ import { runCompetitorDiscovery, normalizeCompetitorDomain, isKnownPlatformDomai
 import { buildBacklinkComparison } from './lib/competitor-backlinks.js';
 import { upsertCompetitorProfile, insertCompetitorStructuralSnapshot } from '../store/competitor-profiles.js';
 import { getCompetitorProvider, competitorProviderConfigured } from '../ingest/competitor-providers/index.js';
-import { callLLM } from '../llm.js';
+import { narrate } from './lib/run-summary.js';
 
 export const meta = {
   id: 'competitor-intelligence',
@@ -220,8 +220,7 @@ export async function run({ siteId, start, end, params }) {
     'Use ONLY the data given, ' +
     'never invent a competitor name or number not present in the facts. A lower search position is BETTER. ' +
     'Plain text, no markdown, no bullets.';
-  const narrative = await callLLM(system, `Facts: ${JSON.stringify(facts)}`, { maxTokens: 350 })
-    .catch((err) => { console.warn('[agents] competitor-intelligence narrative failed:', err.message); return null; });
+  const narrative = await narrate(system, facts, { maxTokens: 350, label: 'competitor-intelligence' });
 
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString() };
 }

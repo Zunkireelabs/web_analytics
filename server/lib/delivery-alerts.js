@@ -48,7 +48,7 @@ export function evaluateAlerts({ now = new Date(), timezone = 'Asia/Kathmandu', 
   for (const d of mergedUnverified) out.push({ key: `merged-unverified:${d.site_id}:${d.pr_number}`, severity: SEVERITY.WARNING, siteId: d.site_id, message: `${name(d.site_id)} PR #${d.pr_number} was merged by ${d.merged_by || 'a person'} but the change is not confirmed on the live page.` });
   const inWindow = minute >= SESSION_START_MINUTE && minute < SESSION_CUTOFF_MINUTE;
   const off = skippedTicks.filter((t) => t.why === 'worker-offline').reduce((m, t) => Math.max(m, (new Date(t.lastAt).getTime() - new Date(t.firstAt).getTime()) / 60_000), 0);
-  if (inWindow && off >= WORKER_OFFLINE_MIN) out.push({ key: 'worker-offline', severity: SEVERITY.HIGH, siteId: null, message: `The laptop worker has not been connected for ${Math.round(off)} minutes of the working window; no fixes are being written.` });
+  if (inWindow && off >= WORKER_OFFLINE_MIN) out.push({ key: 'worker-offline', severity: SEVERITY.HIGH, siteId: null, message: `The laptop worker has not been connected for ${Math.round(off)} minutes of the working window; no fixes are being written. Open the laptop, and check that Claude Code is signed in (run "claude", then /login).` });
   // Something a project needs is missing (blog target, blog template, front-matter default, discovery input) and has been for at least a day: said out loud,
   // with the repair that is proposed or the thing only a person can decide. Once a day per finding, like every alert here.
   for (const f of capabilityFindings) {

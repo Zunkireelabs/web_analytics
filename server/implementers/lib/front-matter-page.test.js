@@ -64,3 +64,11 @@ test('the reference follows the new page\'s purpose: place, service and hub page
   assert.equal(await pick({ topic: 'storage', referencePage: 'src/packing.njk' }), 'src/packing.njk', 'a draft is rebuilt from its own reference');
   assert.equal(await pick({ topic: 'x', referencePage: 'src/gone.njk' }), undefined);
 });
+
+test('strict: "no template" is only said when every page could be read; a failed read is not remembered', async () => {
+  const { findFrontMatterTarget } = await import('./front-matter-page.js');
+  const site = { id: 77002, website_domain: 'x.test', url_file_map: { pages: { '/a/': { file: 'src/a.njk' } } } };
+  const ask = (readFile) => findFrontMatterTarget(site, { readFile, fetchPage: async () => ({ ok: false }), strict: true });
+  await assert.rejects(ask(async () => { throw new Error('GitHub 502'); }), /could not be read/);
+  assert.equal(await ask(async () => ({ content: '<h1>markup page</h1>' })), null);
+});

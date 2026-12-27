@@ -12,7 +12,7 @@ mock.module(resolve('./fresh-runs.js'), {
   namedExports: { getLatestFindings: async () => runs, getLatestAgentRuns: async () => [] },
 });
 mock.module(resolve('../../store/drafts.js'), {
-  namedExports: { getDraftedFindingIds: async () => new Set(), getLiveDraftsByFindingId: async () => new Map() },
+  namedExports: { listBatchActionTypes: async () => [], setBatchPrBase: async () => {}, listBatchDraftsForGate: async () => [], getDraftedFindingIds: async () => new Set(), getLiveDraftsByFindingId: async () => new Map() },
 });
 mock.module(resolve('./command-center.js'), {
   namedExports: { categoryByAgentId: async () => new Map([['content-gap', { name: 'Content Gap Agent' }]]) },

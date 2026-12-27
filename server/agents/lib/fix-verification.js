@@ -1,5 +1,5 @@
 import {
-  getDueVerifications, recordVerificationOutcome, recordUnreachable, rescheduleVerification, VERIFICATION_METHOD,
+  getDueVerifications, recordVerificationOutcome, recordUnreachable, rescheduleVerification, VERIFICATION_METHOD, verificationMethodFor, CHECKER_VERSION,
 } from '../../store/fix-verifications.js';
 import {
   getDeploymentById, markDeploymentDetected, markDeploymentNotDetected, deploymentGraceElapsed,
@@ -17,6 +17,8 @@ import { FAILURE_CLASS } from '../../lib/failure-classification.js';
 import { recordFixOutcome } from '../../agent-memory.js';
 import { topLevelCategoryForGenerator } from '../../generators/lib/pattern-categories.js';
 import { getSiteById } from '../../store/read.js';
+import { siteOriginFor } from './site-domain.js';
+import { query } from '../../db.js';
 import { matchLinksPresent, matchSchemaState, matchMetaTags, normalizeForMatch } from './verification-matchers.js';
 import { resolveFile } from '../../implementers/lib/url-file-map.js';
 import { computeSiteFingerprint } from './site-fingerprint.js';
@@ -592,6 +594,37 @@ async function verifyOne(row, site) {
   return { id: row.id, outcome };
 }
 
+// 'still-present' and 'unverifiable' were final, so a checker that has since learned to read link cards or recorded file paths never corrected them. Put them back
+// once per checker version; the normal pass below does the checking. Blog posts are left to verification-replan.js, which checks their public URL.
+// shortcut: a change that fails again records a second failed attempt; skip that if rechecks ever run into the hundreds.
+export async function requeueStaleVerdicts({ db = { query }, getSite = getSiteById, limit = 50 } = {}) {
+  const { rows } = await db.query(
+    `SELECT v.id AS verification_id, v.outcome, v.method, v.page_url, v.expected, d.*
+       FROM fix_verifications v JOIN drafts d ON d.id = v.draft_id AND d.site_id = v.site_id
+      WHERE v.outcome IN ('still-present', 'unverifiable') AND v.generator_id <> 'blog-outline' AND d.status = 'implemented'
+        AND COALESCE((v.evidence->>'checker')::int, 1) < $1
+      ORDER BY v.id LIMIT $2`,
+    [CHECKER_VERSION, limit],
+  );
+  for (const r of rows) {
+    let { method, page_url: target, expected } = r;
+    if (r.outcome === 'unverifiable') {
+      const plan = verificationMethodFor(r, { siteOrigin: siteOriginFor(await getSite(r.site_id)) });
+      if (plan.method === VERIFICATION_METHOD.UNVERIFIABLE) {
+        await db.query(`UPDATE fix_verifications SET evidence = COALESCE(evidence, '{}'::jsonb) || jsonb_build_object('checker', $2::int) WHERE id = $1`, [r.verification_id, CHECKER_VERSION]);
+        continue;
+      }
+      ({ method, expected } = plan);
+      target = plan.target ?? target;
+    }
+    await db.query(
+      `UPDATE fix_verifications SET outcome = 'pending', method = $2, page_url = $3, expected = $4::jsonb, verify_after = now() WHERE id = $1`,
+      [r.verification_id, method, target, JSON.stringify(expected ?? null)],
+    );
+  }
+  return rows.length;
+}
+
 // Re-fetches the EXACT flagged page and re-runs the EXACT deterministic
 // check that originally flagged it (recommendationsFor for opportunity,
 // contentGapsFor for content-gap — see currentTagsFor) — real evidence, not
@@ -599,6 +632,7 @@ async function verifyOne(row, site) {
 // across all sites in one pass; due-ness is per-row (verify_after), so
 // there's no per-site "is it due" wrapper here (see server/job.js).
 export async function runDueVerifications() {
+  await requeueStaleVerdicts().catch((err) => console.warn('[fix-verification] could not requeue old verdicts:', err.message));
   const due = await getDueVerifications();
   const results = [];
   // One site row per site per pass, not per verification — a batch PR routinely

@@ -56,6 +56,19 @@ export function promptDayMax(env = process.env) {
   return Number.isInteger(n) && n >= 1 ? Math.min(n, 100) : 5;
 }
 
+// PROMPT ADDITIONS (owner, 2026-12-27): a prompt answered ON an existing page (prompt-route.js: an FAQ or a section) is outside the daily 60 and has
+// its own limit, PROMPT_ADD_DAY_MAX a project a day (default 100). A prompt that needs a new post is a blog and counts in the 60 like any other.
+const ADDITION_TYPES = ['faq', 'expand-content'];
+export const isPromptAdditionDraft = (actionType, findingId) => ADDITION_TYPES.includes(actionType) && String(findingId || '').startsWith(PROMPT_FINDING_PREFIX);
+export const isPromptAddition = (r) => isPromptAdditionDraft(r?.recommendation_type, r?.finding_ids?.[0]);
+/** The same test in SQL, on a drafts row. */
+export const PROMPT_ADDITION_SQL = `(action_type IN ('faq', 'expand-content') AND COALESCE(finding_id, '') LIKE '${PROMPT_FINDING_PREFIX}%')`;
+
+export function promptAddMax(env = process.env) {
+  const n = Number(env.PROMPT_ADD_DAY_MAX ?? 100);
+  return Number.isInteger(n) && n >= 0 ? Math.min(n, 100) : 100;
+}
+
 export function applyBlogDay(candidates, mode, promptMode = 'off') {
   if (!Array.isArray(candidates)) return candidates;
   if (mode === 'off' || !mode) return promptMode === 'off' ? candidates : candidates.filter((r) => !isPromptBlog(r) || promptMode === 'prompt');

@@ -84,6 +84,7 @@ function reset() {
   draftedFindingIds = new Set();
   pendingDraftFilePaths = new Set();
   spentToday = 0;
+  additionsToday = 0;
   fileEditsSpentToday = 0;
   recentDraftTypes = new Set();
   calls.generated = [];
@@ -123,6 +124,7 @@ function reset() {
   preflightImpl = async () => ({ decision: 'still_valid', reason: 'no-verifier-available', evidence: null });
 }
 let generateAttempts;
+let additionsToday;
 reset();
 
 function rec(id, { riskTier = 'safe', type = 'meta-title', detectingAgents = ['opportunity'], page = `/p${id}` } = {}) {
@@ -138,6 +140,8 @@ function rec(id, { riskTier = 'safe', type = 'meta-title', detectingAgents = ['o
 mock.module(resolve('../../store/protected-pages.js'), {
   namedExports: { getProtectedPageSet: async () => protectedSet },
 });
+let workerIsOnline = true; // store/llm-requests.js's workerOnline
+mock.module(resolve('../../store/llm-requests.js'), { namedExports: { workerOnline: async () => workerIsOnline, enqueueRequest: async () => 1, waitForRequest: async () => ({ ok: false, reason: 'expired' }) } });
 mock.module(resolve('../../store/recommendations.js'), {
   namedExports: {
     listOpenRecommendations: async () => recommendations,
@@ -164,6 +168,7 @@ mock.module(resolve('../../store/drafts.js'), {
     getPendingDraftFilePaths: async () => pendingDraftFilePaths,
     countDraftsBySourceToday: async () => spentToday,
     countDraftsBySourcesToday: async () => spentToday,
+    countPromptAdditionsToday: async () => additionsToday,
     hasRecentDraftOfType: async (siteId, actionType, days) => days > 0 && recentDraftTypes.has(actionType),
     countDraftsOfTypeToday: async () => 0, // added with the blog-day batch cap (ship-pacing.js imports it)
     countPromptDraftsToday: async () => 0, // prompt days (ship-pacing.js imports it)
@@ -702,6 +707,20 @@ describe('auto-remediation — daily budget', () => {
     assert.equal(calls.generated.length, 0);
   });
 
+  test('a prompt answered on an existing page is done even when the day\'s budget is used, up to its own limit', async () => {
+    site.auto_remediation_daily_limit = 2;
+    spentToday = 2;
+    const addition = (id) => ({ ...rec(id, { type: 'faq' }), finding_ids: [`ai-visibility:prompt:${id}`] });
+    recommendations = [rec(1), addition(2), addition(3)];
+    additionsToday = 99; // one place left of the 100
+
+    const result = await autoRemediateSafeRecommendations(1);
+
+    assert.equal(result.attempted, 1);
+    assert.equal(result.shipped, 1);
+    assert.equal(calls.generated.length, 1);
+  });
+
   test('file-edits spend alone can exhaust the day\'s budget with zero drafts shipped', async () => {
     site.auto_remediation_daily_limit = 2;
     spentToday = 0;
@@ -793,6 +812,33 @@ describe('auto-remediation — circuit breaker', () => {
 
     assert.equal(result.quarantined, 0, 'a worker blip says nothing about the generator');
     assert.equal(result.attempted, 4, 'all four were attempted, none skipped as quarantined');
+  });
+
+  // 2026-12-26: Claude was signed out and 12 runs walked through 160 items, failing each one.
+  test('a worker that has gone away stops the run: nothing is counted as failed and every item stays open with a reason', async () => {
+    process.env.LLM_WORKER_MODE = 'on'; process.env.DRAFT_AHEAD = '0'; workerIsOnline = false;
+    try {
+      recommendations = [rec(1, { type: 'bad' }), rec(2, { type: 'bad' }), rec(3, { type: 'bad' })];
+      failOn = (type) => type === 'bad';
+      failError = () => Object.assign(new Error('The Claude Code worker did not answer in time.'), { workerUnavailable: true });
+      const result = await autoRemediateSafeRecommendations(1);
+      assert.equal(result.stoppedReason, 'worker-offline');
+      assert.deepEqual([result.attempted, result.failed, result.shipped], [0, 0, 0]);
+      assert.equal(recordedOutcomes.length, 0, 'no outcome is recorded against the generator');
+      assert.equal(recordedItems.filter((r) => r.skipReason === 'not-reached').length, 3);
+    } finally { workerIsOnline = true; delete process.env.DRAFT_AHEAD; }
+  });
+
+  test('a worker that is still connected and missed one item does not stop the run', async () => {
+    process.env.LLM_WORKER_MODE = 'on'; process.env.DRAFT_AHEAD = '0';
+    try {
+      recommendations = [rec(1, { type: 'bad' }), rec(2), rec(3)];
+      failOn = (type) => type === 'bad';
+      failError = () => Object.assign(new Error('The Claude Code worker did not answer in time.'), { workerUnavailable: true });
+      const result = await autoRemediateSafeRecommendations(1);
+      assert.notEqual(result.stoppedReason, 'worker-offline');
+      assert.equal(result.attempted, 3);
+    } finally { delete process.env.DRAFT_AHEAD; }
   });
 
   test('a success resets nothing that matters here — quarantine is per-generator, not a global streak', async () => {
@@ -2126,6 +2172,15 @@ describe('autoRemediateSafeRecommendations — worker-led fixing', () => {
     recommendations.forEach((r) => { r.params.page = '/p1'; });
     await autoRemediateSafeRecommendations(1);
     assert.deepEqual(calls.generated, ['f2']);
+  });
+
+  test('a rewrite of a ranking page is done as an addition', async () => {
+    protectedSet = { pages: new Set(['/p1']), unknown: false };
+    recommendations = [rec(1, { type: 'refresh-content', riskTier: 'manual', page: '/p1' })];
+    recommendations[0].params.page = '/p1';
+    await autoRemediateSafeRecommendations(1);
+    assert.deepEqual(calls.generated, ['f1']);
+    assert.equal(recommendations[0].recommendation_type, 'expand-content');
   });
 
   test('the next drafts are written ahead, each once, and publishing keeps the queue order', async () => {

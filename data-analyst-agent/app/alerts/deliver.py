@@ -94,6 +94,8 @@ async def _active_alerts(session: AsyncSession, client_id: int) -> list[dict]:
         if rec is not None and rec.status == "resolved":
             continue
         e = insight.evidence
+        if e.get("kind") == "impression_decline":
+            continue  # work for the Action Center, not yet a client-facing warning
         if e.get("source") == "predict":
             # A page-decline prediction reaches a client only once that likelihood band is calibrated on THIS client's own resolved
             # outcomes (same rule as the Outlook/Fixes pages, app/predict/calibration.py); its -N% is the model's threshold, not a projection.

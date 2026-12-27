@@ -252,6 +252,16 @@ describe('refreshBlockedRecommendations — a gate answer that ends the row', ()
     assert.deepEqual(closed, [6]);
   });
 
+  test('qa-is-page-content moves to page content; a sign-in screen and a category list just close', async () => {
+    for (const [drop, moves] of [['qa-is-page-content', ['expand-content']], ['app-screen', []], ['category-list-qa', []]]) {
+      blockedRows = [faqRow]; inserted = []; closed.length = 0;
+      evaluateImpl = (type) => ({ drop: type === 'qa-content' ? drop : null, blockedReason: null });
+      assert.deepEqual(await refreshBlockedRecommendations(1), { checked: 1, updated: 1 });
+      assert.deepEqual(inserted.map((r) => r.recommendationType), moves);
+      assert.deepEqual(closed, [6]);
+    }
+  });
+
   test('page-already-shows-faq with no page content route either: the row stays visible', async () => {
     blockedRows = [faqRow]; inserted = [];
     evaluateImpl = () => ({ drop: 'page-already-shows-faq', blockedReason: null });

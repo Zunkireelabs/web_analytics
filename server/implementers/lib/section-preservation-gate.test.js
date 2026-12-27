@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  extractStructuralLandmarks, findRemovedSections, validateSectionPreservation,
+  extractStructuralLandmarks, findRemovedSections, findRemovedContent, validateSectionPreservation,
   REMOVAL_PERMITTED_ACTION_TYPES,
 } from './section-preservation-gate.js';
 
@@ -193,4 +193,10 @@ describe('validateSectionPreservation — the gate as pushDraftBranch calls it',
     assert.equal(result.ok, false);
     assert.equal(result.path, 'broken.njk');
   });
+});
+
+test('a layout given an optional seoTitle that falls back to title is not a changed page title; another title is', () => {
+  const layout = (t) => `<head><title>{{ ${t} | safe }}</title></head>`;
+  assert.deepEqual(findRemovedContent(layout('title'), layout('(seoTitle or title)'), { path: 'base.njk' }), []);
+  assert.equal(findRemovedContent(layout('title'), layout('seoTitle'), { path: 'base.njk' }).length, 1);
 });

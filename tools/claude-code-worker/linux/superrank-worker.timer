@@ -1,0 +1,9 @@
+[Unit]
+Description=Start the SuperRank worker at 10:30 Nepal time, and after a reboot during the day
+
+[Timer]
+OnCalendar=*-*-* 10:30:00 Asia/Kathmandu
+OnBootSec=2min
+
+[Install]
+WantedBy=timers.target

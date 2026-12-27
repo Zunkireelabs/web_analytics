@@ -132,6 +132,9 @@ async def test_predictions_are_written_scored_and_honest_end_to_end():
     assert card["unit"] == "percent"
     outlook = {(r["metric_key"], r["horizon_weeks"]): r for r in card["weekly_outlook"]}
     assert outlook[("gsc_clicks", 1)]["resolved"] == 1 and outlook[("gsc_clicks", 1)]["enough_to_judge"] is False   # 1 point is "too early"
+    async with SessionLocal() as s:
+        old = (await s.execute(select(KeywordPrediction).where(KeywordPrediction.client_id == CID, KeywordPrediction.target_week == date(2026, 11, 23)))).scalars().all()
+    assert card["keyword_growth_predictions"]["n"] == sum(k.outcome is not None for k in old)
     page = card["page_decline_warnings"]
     assert page["n"] >= 1 and all(b["trusted"] is False for b in page["bands"])        # far too few outcomes to trust any band
 

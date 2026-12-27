@@ -84,7 +84,7 @@ const REPORT_ONLY_KINDS = new Set([
   'device-ctr-deficit', 'competitor-outranking', 'competitor-backlink-gap',
   'font-size-inconsistency', 'keyword-cluster-gap', 'templated-duplicate-family',
   'url-variant-duplicate', 'sitemap-index-conflict', 'redirect-chain', 'query-param-duplicate',
-  'soft-404', 'seo-drift', 'sxo-mismatch',
+  'soft-404', 'seo-drift', 'sxo-mismatch', 'legal-page-design-drift',
 ]);
 
 // Marks a blocked_reason as coming from action-center-reconciler.js's
@@ -599,9 +599,9 @@ export async function refreshBlockedRecommendations(siteId, { onlyDetectingAgent
     const gate = await gates.evaluate(rec.recommendation_type, rec.params || {}).catch(() => null);
     if (!gate) continue; // could not verify this run — leave the row untouched
     // The page now redirects elsewhere: a fix here could never be seen, and the new address gets its own findings. Left open it stayed blocked for ever.
-    if (gate.drop === 'page-moved') { await closeRecommendation(rec.id); updated++; continue; }
+    if (['page-moved', 'app-screen', 'category-list-qa'].includes(gate.drop)) { await closeRecommendation(rec.id); updated++; continue; }
     // The page already shows an FAQ, so a second one is never written. The need is real (the page is slipping), so it is done as new page content instead.
-    if (gate.drop === 'page-already-shows-faq') { if (await moveToPageContent(siteId, gates, rec)) updated++; continue; }
+    if (gate.drop === 'page-already-shows-faq' || gate.drop === 'qa-is-page-content') { if (await moveToPageContent(siteId, gates, rec)) updated++; continue; }
     // Any other gate.drop (page proven gone) is deliberately not acted on here: closing
     // a recommendation is a lifecycle decision this refresh isn't scoped to
     // make — markRecommendationsUnfixable/closeStaleRecommendations already

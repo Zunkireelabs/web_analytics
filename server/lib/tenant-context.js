@@ -264,10 +264,13 @@ export async function loadBusinessContext(siteId, { agent = 'all', refresh = fal
   const siblingNote = await siblingNoteFor(ctx.site);
   // What the project's own people wrote about their brand (Project settings, Brand & topics). Soft: any failure is "no documents".
   const documentsText = await import('../store/brand.js').then((m) => m.brandDocumentsPrompt(siteId)).catch(() => '');
+  const { audienceNoteFor, wordingRulesNoteFor, keepTopicsFor } = await import('./site-policy.js');
   return {
     siblingNote,
     documentsText,
-    audienceNote: (await import('./site-policy.js')).audienceNoteFor(ctx.site),
+    audienceNote: audienceNoteFor(ctx.site),
+    wordingNote: wordingRulesNoteFor(ctx.site),
+    keepTopics: keepTopicsFor(ctx.site),
     status: resolved.status,
     siteId,
     agent,
@@ -308,7 +311,7 @@ async function siblingNoteFor(site) {
 // and once one exists it replaces the bare industry label with the five separated concepts.
 export function businessContextPrompt(bc) {
   // A site with two audiences (sitePolicy.audiences) tells every agent both, on every path below.
-  return businessContextBase(bc) + (bc?.audienceNote ? `${bc.audienceNote} ` : '');
+  return businessContextBase(bc) + (bc?.audienceNote ? `${bc.audienceNote} ` : '') + (bc?.wordingNote ? ` ${bc.wordingNote} ` : '');
 }
 function businessContextBase(bc) {
   // The company's own documents apply whether or not a profile is usable: a person wrote them for this project.

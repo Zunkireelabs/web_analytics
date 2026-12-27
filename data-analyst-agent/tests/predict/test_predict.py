@@ -186,3 +186,16 @@ def test_page_level_split_scores_only_pages_the_models_never_trained_on(monkeypa
     issues.train_and_select(rows, labels, order, pages)
     assert seen["train"] and seen["test"]
     assert not seen["train"] & seen["test"]
+
+
+def test_a_learned_model_that_loses_to_the_average_rate_is_not_used(monkeypatch):
+    """Beating a poor hand-set baseline is not skill: labels here are pure noise, so nothing can beat the average."""
+    from app.predict import issues
+    rng = np.random.RandomState(3)
+    rows = [{k: float(rng.rand()) for k in issues.FEATURES} for _ in range(400)]
+    labels = [int(x) for x in rng.rand(400) < 0.5]
+    monkeypatch.setattr(issues, "baseline_likelihood", lambda f: 0.99)
+    r = issues.train_and_select(rows, labels, list(range(400)))
+    learned = [v["logloss"] for k, v in r["metrics"].items() if k in ("gradient_boosting", "neural_network")]
+    assert min(learned) < r["metrics"]["baseline"]["logloss"]
+    assert r["champion"] == "baseline"

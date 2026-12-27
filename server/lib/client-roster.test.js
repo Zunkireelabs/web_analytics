@@ -8,7 +8,8 @@ test('the shipped roster is valid and lists only known keys', () => {
   const by = Object.fromEntries(r.clients.map((c) => [c.siteId, c]));
   assert.equal(by[8862].sitePolicy.ownerRules.keepLoadMore, true);   // Admizz keeps Load more
   assert.equal(by[8874].sitePolicy.ownerRules.stagingOnly, true);    // MOBILISE merges to staging only
-  for (const id of [1, 8864, 8871]) assert.equal(by[id].sitePolicy, undefined); // nobody else gets a rule by accident
+  assert.deepEqual(by[1].sitePolicy, { keepTopics: ['companies in Nepal', 'company in Nepal'] }); // Zunkiree keeps its "top companies" subjects (owner, 2026-12-27)
+  for (const id of [8864, 8871]) assert.equal(by[id].sitePolicy, undefined); // nobody else gets a rule by accident
   assert.deepEqual(Object.keys(by[8872].sitePolicy), ['audiences']); // Zennly: audiences only, no owner rule or gate override
   assert.deepEqual(by[8872].sitePolicy.audiences.map((a) => a.id), ['marketplace', 'business']);
 });

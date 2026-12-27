@@ -356,7 +356,7 @@ export async function run({ siteId, params = {}, deps = {} }) {
     throw err;
   }
 
-  const pages = await listPageInventory(siteId, { limit: 500 }).catch(() => []);
+  const pages = await listPageInventory(siteId, { limit: 5000 }).catch(() => []);
   const pagePaths = pages.map((p) => String(p.page).toLowerCase());
 
   const validated = validateTopics(llm.topics, items);

@@ -21,6 +21,7 @@ from app.db.models import (
     Client, ExecutiveBriefing, Insight, Investigation, MetricObservation, Opportunity, RecommendationRanking,
 )
 from app.db.session import SessionLocal
+from app.intelligence.client_profile import with_client_profile
 from app.analysis.scope import active_clients
 
 CADENCE_WINDOW_DAYS = {"morning": 1, "weekly": 7, "monthly": 30}
@@ -151,7 +152,7 @@ async def _generate(client_id: int, cadence: str) -> None:
             response = await call_llm(
                 messages=[{"role": "user", "content": json.dumps(payload, default=str)}],
                 tools=[NARRATIVE_TOOL], tool_choice={"type": "tool", "name": "submit_narrative"},
-                system=NARRATIVE_SYSTEM_PROMPT,
+                system=await with_client_profile(NARRATIVE_SYSTEM_PROMPT, client_id),
             )
             for block in response.content:
                 if block.type == "tool_use" and block.name == "submit_narrative":

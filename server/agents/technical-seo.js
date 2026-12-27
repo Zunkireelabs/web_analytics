@@ -13,7 +13,7 @@ import { listSitemaps } from '../ingest/gsc-technical.js';
 import { discoverFromSitemaps, parseRobotsDisallowRules, originForSite } from './lib/site-discovery.js';
 import { hostnameOf } from './lib/site-domain.js';
 import { configured as pagespeedConfigured } from '../ingest/pagespeed.js';
-import { callLLM } from '../llm.js';
+import { narrate } from './lib/run-summary.js';
 import { getGscBreakdownRange } from '../store/read.js';
 import { detectSpamUrlPatterns, detectForeignScriptQueries } from './lib/index-bloat.js';
 import { detectRedirectLoop, detectHeadingOrderSkips, deadEndPages, detectDuplicateMetaDescriptions } from './lib/audit-gap-checks.js';
@@ -829,8 +829,7 @@ export async function run({ siteId, start, end, pageCache, params, dryRun = fals
     'sitemap health, write 3-4 sentences naming the single most damaging real issue this run and one concrete next ' +
     'step. Use ONLY the data given, never invent a number or page not present in the facts. Plain text, no ' +
     'markdown, no bullets.';
-  const narrative = await callLLM(system, `Facts: ${JSON.stringify(facts)}`, { maxTokens: 350 })
-    .catch((err) => { console.warn('[agents] technical-seo narrative failed:', err.message); return null; });
+  const narrative = await narrate(system, facts, { maxTokens: 350, label: 'technical-seo' });
 
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString() };
 }

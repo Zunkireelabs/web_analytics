@@ -131,28 +131,32 @@ const cache = new Map(); // site id -> { at, found, live: Map(file -> boolean) }
  * The landing-page target for a site whose pages are drawn from front matter, found from its own pages: { mode, referencePage, dir, extension, urlPattern }.
  * A configured referencePage wins. null when the site has no such page (a markup page, a data-file site, a Next.js app): nothing changes for it.
  */
-export async function findFrontMatterTarget(site, { readFile, fetchPage, ref = 'main', now = Date.now(), topic = '', place = null, referencePage = null } = {}) {
+export async function findFrontMatterTarget(site, { readFile, fetchPage, ref = 'main', now = Date.now(), topic = '', place = null, referencePage = null, strict = false } = {}) {
   const cfg = site?.url_file_map?.newContentTargets?.['landing-page'] || {};
   if (isFrontMatterFeed(cfg)) return cfg;
   if (cfg.mode === 'clone-sibling' || cfg.filename) return null;
   let entry = cache.get(site.id);
   if (!entry || now - entry.at >= 24 * 3600e3) {
-    entry = { at: now, found: await candidatePages(site, { readFile, ref }), live: new Map() };
+    const unread = [];
+    entry = { at: now, found: await candidatePages(site, { readFile, ref, unread }), live: new Map() };
+    if (strict && unread.length) throw new Error(`${unread.length} page file(s) could not be read`);
     cache.set(site.id, entry);
   }
   const origin = String(site.website_domain || '').replace(/^(?!https?:\/\/)/, 'https://').replace(/\/+$/, '');
   // A draft names the page it was written from: it is rebuilt from that page or not at all.
   const ordered = referencePage ? entry.found.filter((c) => c.file === referencePage) : rankForPurpose(entry.found, { topic, place });
-  let pick = null;
+  let pick = null; let unreachable = false;
   for (const c of ordered.slice(0, 3)) {
     if (!entry.live.has(c.file)) {
       const live = await fetchPage(`${origin}${c.url.startsWith('/') ? '' : '/'}${c.url.replace(/^https?:\/\/[^/]+/, '')}`).catch(() => null);
       // An unreachable page is not remembered as unsuitable: it is asked again next time.
-      if (!live?.ok) continue;
+      if (!live?.ok) { unreachable = true; continue; }
       entry.live.set(c.file, frontMatterCoverage(c.content, live.html) >= MIN_COVERAGE);
     }
     if (entry.live.get(c.file)) { pick = c; break; }
   }
+  // strict: "no template" must be a fact, never a page that happened not to answer.
+  if (strict && !pick && unreachable) throw new Error('a possible template page could not be opened');
   const permalink = pick && readFront(pick.content).permalink;
   return pick && typeof permalink === 'string' ? {
     mode: 'clone-sibling', referencePage: pick.file, dir: pick.file.split('/').slice(0, -1).join('/'), extension: pick.file.slice(pick.file.lastIndexOf('.')),
@@ -160,14 +164,14 @@ export async function findFrontMatterTarget(site, { readFile, fetchPage, ref = '
   } : null;
 }
 
-async function candidatePages(site, { readFile, ref }) {
+async function candidatePages(site, { readFile, ref, unread = [] }) {
   const pages = Object.entries(site?.url_file_map?.pages || {})
     .filter(([url, e]) => /\.(njk|md|html)$/i.test(e?.file || '') && !/\[|(^|\/)(blog|_includes|_data)\//i.test(e.file) && url.split('/').filter(Boolean).length >= 1)
     .slice(0, 200);
   const found = [];
   for (const [url, e] of pages) {
     if (found.length >= MAX_CANDIDATES) break;
-    const file = await readFile(site, e.file, ref).catch(() => null);
+    const file = await readFile(site, e.file, ref).catch(() => { unread.push(e.file); return null; });
     if (!file?.content || !bodyIsEmpty(file.content)) continue;
     const fields = referenceFields(file.content);
     const structured = fields && Object.values(fields).filter((v) => v && typeof v === 'object').length;

@@ -165,6 +165,25 @@ describe('bulk keyword ideas are gated without a model', () => {
   });
 });
 
+describe('a profile that does not say what the company sells cannot rule a topic out', () => {
+  const descriptionOnly = normalizeProfile({ fields: { description: { value: 'SuperRank is an AI SEO agent.', status: 'confirmed' } } });
+  test('bulk ideas: only noise is dropped', () => {
+    const { kept, dropped } = gateIdeasByRelevance([{ keyword: 'ai overview seo rank tracking' }, { keyword: 'login' }], ctx(descriptionOnly, 'partial'));
+    assert.deepEqual(kept.map((i) => i.keyword), ['ai overview seo rank tracking']);
+    assert.equal(dropped.length, 1);
+  });
+  test('without a model the topic is held, not rejected', async () => {
+    const [v] = await validateTopics(['AI overview rank tracking'], ctx(descriptionOnly, 'partial'), { judge: async () => { throw new Error('offline'); } });
+    assert.equal(v.verdict, 'unknown');
+  });
+  test('what a marketplace lists is part of its offer', () => {
+    const market = normalizeProfile({ fields: { ...zennly.fields, marketplace: F({ supply: 'Spas', demand: 'Customers', categories: ['Massage'] }) } });
+    const ideas = [{ keyword: 'massage near me' }, { keyword: 'protein powder for gym' }];
+    assert.deepEqual(gateIdeasByRelevance(ideas, ctx(market)).kept.map((i) => i.keyword), ['massage near me']);
+    assert.deepEqual(gateIdeasByRelevance(ideas, ctx(zennly)).kept, []);
+  });
+});
+
 describe('a site with several reader groups', () => {
   test('the judge is told about every group and the verdict says so; a single-reader site is unchanged', async () => {
     const seen = [];
@@ -175,4 +194,16 @@ describe('a site with several reader groups', () => {
     assert.equal(two.readers, true); assert.equal('readers' in one, false);
     assert.equal(readersPrompt(''), ''); assert.match(readersPrompt('NOTE'), /NOTE[\s\S]*not the software buyer/);
   });
+});
+
+test('subjects the owner keeps are accepted for that project only, and noise is still refused', async () => {
+  const { validateTopics: validate, ownerKeeps } = await import('./topic-relevance.js');
+  const no = async (_p, topics) => ({ results: topics.map((_, index) => ({ index, relatesToProduct: false, addressesCustomerProblem: false, matchesAudience: false, supportsGoals: false })) });
+  const { emptyProfile } = await import('../../lib/business-profile.js');
+  const profile = emptyProfile(); profile.fields.description = { ...profile.fields.description, value: 'An AI company in Nepal.', status: 'confirmed' };
+  const ctx = { status: 'canonical', profile, keepTopics: ['companies in Nepal', 'company in Nepal'] };
+  const topics = ['What are the best software companies in Nepal?', 'top it company in nepal', 'gym equipment in Nepal', 'www.companies-nepal.com companies in Nepal'];
+  assert.deepEqual((await validate(topics, ctx, { judge: no })).map((v) => [v.verdict, v.source]), [['accept', 'owner'], ['accept', 'owner'], ['reject', 'judge'], ['reject', 'noise']]);
+  assert.deepEqual((await validate(topics.slice(0, 1), { ...ctx, keepTopics: [] }, { judge: no })).map((v) => v.verdict), ['reject']);
+  assert.equal(ownerKeeps('companies in Nepal', { keepTopics: ['Nepal'] }), false); // one word is never enough
 });

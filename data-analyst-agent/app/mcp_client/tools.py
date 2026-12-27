@@ -118,8 +118,9 @@ async def get_gsc_breakdown(mcp: McpClient, start: str, end: str, dim: str, limi
 
 
 async def get_site_profile(mcp: McpClient) -> dict | None:
-    """{industry, main_topics, site_type, profiled_at} or null if this site
-    has never been profiled yet."""
+    """{industry, main_topics, site_type, profiled_at, business?} or null if this
+    site has never been profiled yet. `business` is the client's own profile
+    ({industry, offers, topics, markets, about}); absent until it is usable."""
     return await _call(mcp, "get_site_profile")
 
 

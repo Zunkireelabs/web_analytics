@@ -6,6 +6,7 @@ import LivePreview from './LivePreview.jsx';
 import DraftFieldsEditor from './content/DraftFieldsEditor.jsx';
 import Button from './Button.jsx';
 import Badge from './Badge.jsx';
+import TaskDetails from './TaskDetails.jsx';
 import {
   GitBranch,
   Check,
@@ -646,6 +647,7 @@ export default function DraftModal({ draft, siteId, onClose, onSaved, onDeleted 
                 <DraftPreview actionType={draft.action_type} content={draft.content}
                   onSelectTitle={draft.action_type === 'meta-title' && draft.status !== 'implemented' ? selectTitle : undefined} />
                 {draft.action_type === 'blog-outline' && <LivePreview draftId={draft.id} siteId={siteId} onSaved={onSaved} />}
+                <TaskDetails brief={draft.input?.taskBrief} />
                 {['draft', 'edited', 'submitted_for_approval', 'revision_requested'].includes(draft.status) && (
                   <details className="rounded-control border border-border bg-white">
                     <summary className="px-4 py-3 text-sm font-medium text-fg cursor-pointer">Edit the wording (type it, or tell the writer what to change)</summary>

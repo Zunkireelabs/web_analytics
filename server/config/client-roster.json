@@ -3,7 +3,13 @@
   "clients": [
     {
       "siteId": 1,
-      "name": "Zunkiree"
+      "name": "Zunkiree",
+      "sitePolicy": {
+        "keepTopics": [
+          "companies in Nepal",
+          "company in Nepal"
+        ]
+      }
     },
     {
       "siteId": 8862,

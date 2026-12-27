@@ -148,6 +148,8 @@ async def _evaluate_client(session: AsyncSession, client_id: int) -> None:
 
 async def _evaluate_one(session: AsyncSession, client_id: int, inv: Investigation) -> None:
     outlook = inv.forecast_outlook or {}
+    if outlook.get("source") == "predict":
+        return  # weekly page predictions are scored in predicted_issues (app/predict/run.py); one day's value against a week's is not
     predicted_date_raw, last_actual, pct_projected = outlook.get("predicted_date"), outlook.get("last_actual"), outlook.get("pct_projected_change")
     if predicted_date_raw is None or last_actual is None or pct_projected is None:
         return  # this investigation's own captured evidence is incomplete — never guess the missing piece

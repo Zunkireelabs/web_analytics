@@ -171,16 +171,22 @@ export async function generate({ siteId, params }) {
   return { content, summary: `${clean.length} internal link suggestion(s)` + (dropped ? ` (${dropped} dropped — not a real candidate URL)` : '') };
 }
 
-// Only the "this page links nowhere" premise (the technical-seo dead-end finding) can be re-checked from the page alone. The other
-// premises behind this generator (a below-average link count, "link to the page that should own this keyword") need a human-level
-// judgement, so they are left exactly as before. The live page is read following redirects: a page that has moved is not judged here
+// Two things can be re-checked before a draft is written: whether the page still links nowhere (the technical-seo dead-end finding), and whether
+// it already links to every page it could be given, whatever the premise (74 items in the six days to 2026-12-27 were drafted only to find that out). The live page is read following redirects: a page that has moved is not judged here
 // (verifyRecommendation reports that as page-moved before this runs).
-export async function verifyCurrentState(rec) {
+export async function verifyCurrentState(rec, { site } = {}) {
   const page = rec.params?.page || rec.page;
   const deadEndPremise = (rec.finding_ids || []).some((f) => String(f).startsWith('technical-seo:no-outgoing-links:')) && !rec.params?.mustLinkTo;
-  if (!page || !deadEndPremise) return { decision: 'still_valid', reason: 'premise-not-rechecked', evidence: null };
+  if (!page || !(deadEndPremise || site)) return { decision: 'still_valid', reason: 'premise-not-rechecked', evidence: null };
   const fetched = await analyzePageUrl(page);
   if (!fetched.ok) return { decision: 'still_valid', reason: 'unreachable', evidence: { page, error: fetched.error } };
+  if (site) {
+    const { start, end } = defaultRange();
+    const targets = rec.params?.mustLinkTo ? [rec.params.mustLinkTo] : linkCandidates(site, page, await getSearchPerformanceRange(site.id, start, end, 'page', CANDIDATE_LIMIT));
+    const linked = alreadyLinkedPaths(fetched.analysis.internalLinks);
+    if (targets.length && targets.every((url) => linked.has(pathKey(url)))) return { decision: 'already_resolved', reason: 'already-linked', evidence: { page, targets: targets.length } };
+  }
+  if (!deadEndPremise) return { decision: 'still_valid', reason: 'premise-not-rechecked', evidence: null };
   const self = String(page).replace(/\/+$/, '').toLowerCase();
   const out = new Set((fetched.analysis.internalLinks || []).map((l) => (typeof l === 'string' ? l : l?.href || '')).filter((h) => h && !h.startsWith('#') && h.replace(/\/+$/, '').toLowerCase() !== self));
   if (out.size > 0) return { decision: 'already_resolved', reason: 'page-has-outgoing-internal-links', evidence: { page, outgoingInternalLinks: out.size, wasRedirected: !!fetched.analysis.wasRedirected } };

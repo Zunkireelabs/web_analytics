@@ -2,7 +2,6 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildComplianceDesignDriftFindings, linkMatchesCheck, PAGE_CHECKS, trackerCheckApplies } from './trust-compliance.js';
 
-const TRACKER_FACTS = { siteName: 'Acme', domain: 'acme.example', cookiesObserved: [], trackersDetected: [] };
 const RESOLVED_PAGES = [
   { check: { key: 'privacy-policy', label: 'Privacy Policy' }, href: 'https://acme.example/privacy/' },
   { check: { key: 'terms-of-service', label: 'Terms of Service' }, href: 'https://acme.example/terms/' },
@@ -10,33 +9,33 @@ const RESOLVED_PAGES = [
 
 describe('buildComplianceDesignDriftFindings', () => {
   test('an already-verified wrapper means no drift findings at all — never invents a defect', () => {
-    const findings = buildComplianceDesignDriftFindings(RESOLVED_PAGES, { ok: true }, TRACKER_FACTS, 'https://acme.example/');
+    const findings = buildComplianceDesignDriftFindings(RESOLVED_PAGES, { ok: true }, 'https://acme.example/');
     assert.deepEqual(findings, []);
   });
 
   test('no resolved pages means no findings, even with an unverified wrapper', () => {
-    const findings = buildComplianceDesignDriftFindings([], { ok: false, reason: 'missing' }, TRACKER_FACTS, 'https://acme.example/');
+    const findings = buildComplianceDesignDriftFindings([], { ok: false, reason: 'missing' }, 'https://acme.example/');
     assert.deepEqual(findings, []);
   });
 
   test('an unverified wrapper flags every resolved compliance page, one finding each', () => {
-    const findings = buildComplianceDesignDriftFindings(RESOLVED_PAGES, { ok: false, reason: 'missing' }, TRACKER_FACTS, 'https://acme.example/');
+    const findings = buildComplianceDesignDriftFindings(RESOLVED_PAGES, { ok: false, reason: 'missing' }, 'https://acme.example/');
     assert.equal(findings.length, 2);
     assert.equal(findings[0].id, 'trust-compliance:privacy-policy:design-drift');
-    assert.equal(findings[0].recommendedAction.generatorId, 'privacy-policy');
-    assert.equal(findings[0].recommendedAction.params.page, 'https://acme.example/privacy/');
-    assert.equal(findings[0].recommendedAction.params.siteName, 'Acme');
+    assert.equal(findings[0].recommendedAction, null);
+    assert.equal(findings[0].reportOnly.kind, 'legal-page-design-drift');
+    assert.equal(findings[0].reportOnly.page, 'https://acme.example/privacy/');
     assert.match(findings[0].whyItMatters, /not derived yet/);
   });
 
   test('an unreviewed-but-existing wrapper (reason "unreviewed"/"stale") still gets flagged, with a different reason phrased', () => {
-    const findings = buildComplianceDesignDriftFindings(RESOLVED_PAGES, { ok: false, reason: 'stale' }, TRACKER_FACTS, 'https://acme.example/');
+    const findings = buildComplianceDesignDriftFindings(RESOLVED_PAGES, { ok: false, reason: 'stale' }, 'https://acme.example/');
     assert.match(findings[0].whyItMatters, /not yet verified against the live site/);
   });
 
-  test('regenerating routes through the existing safe-tier compliance generator, not a new one', () => {
-    const findings = buildComplianceDesignDriftFindings(RESOLVED_PAGES, { ok: false, reason: 'missing' }, TRACKER_FACTS, 'https://acme.example/');
-    assert.deepEqual(findings.map((f) => f.recommendedAction.generatorId), ['privacy-policy', 'terms-of-service']);
+  test('never queued for regeneration, which the draft gate would block', () => {
+    const findings = buildComplianceDesignDriftFindings(RESOLVED_PAGES, { ok: false, reason: 'missing' }, 'https://acme.example/');
+    assert.deepEqual(findings.map((f) => f.recommendedAction), [null, null]);
   });
 });
 
@@ -85,6 +84,10 @@ describe('trackerCheckApplies — GA4 is required, Facebook Pixel is optional', 
   test('GA4 always applies, whatever the Pixel settings say', () => {
     assert.equal(trackerCheckApplies('ga4', {}), true);
     assert.equal(trackerCheckApplies('ga4', { facebook_pixel_not_applicable: true }), true);
+  });
+  test('visits arriving in GA4 prove it is installed, so it is never offered again; none arriving still raises it', () => {
+    assert.equal(trackerCheckApplies('analytics', {}, { ga4Receiving: true }), false);
+    assert.equal(trackerCheckApplies('analytics', {}), true);
   });
   test('a project with no Pixel ID is never told to install a Pixel', () => {
     assert.equal(trackerCheckApplies('facebook-pixel', { facebook_pixel_id: null }), false);

@@ -26,6 +26,7 @@ TREND_SHIFT_THRESHOLD_PCT = {"wow": 15.0, "mom": 20.0}
 FORECAST_RISK_DECLINE_PCT = 10.0
 CORRELATION_WINDOW_DAYS = 1
 MAX_CORRELATED_ANOMALIES = 5
+ANOMALY_CURRENT_DAYS = 7
 
 
 async def run_insight_engine() -> None:
@@ -140,11 +141,29 @@ async def _latest_anomalies(session: AsyncSession, client_id: int) -> list[Anoma
     rows = (await session.execute(select(Anomaly).where(Anomaly.client_id == client_id))).scalars().all()
     if not rows:
         return []
-    by_metric: dict[str, date] = {}
+    observed = (
+        await session.execute(
+            select(MetricObservation.metric_key, MetricObservation.dimension_type, func.max(MetricObservation.period_start))
+            .where(MetricObservation.client_id == client_id)
+            .group_by(MetricObservation.metric_key, MetricObservation.dimension_type)
+        )
+    ).all()
+    return current_anomalies(rows, {(metric, dim): day for metric, dim, day in observed})
+
+
+def current_anomalies(rows, newest_observed: dict[tuple, date]):
+    """The newest anomalies of each (metric, dimension type) that are still current. Without the age bound, the last anomaly a
+    metric ever had stayed "latest" for months, was re-stamped every night, and so passed the Node side's freshness filter."""
+    newest: dict[tuple, date] = {}
     for r in rows:
-        if r.metric_key not in by_metric or r.period_start > by_metric[r.metric_key]:
-            by_metric[r.metric_key] = r.period_start
-    return [r for r in rows if r.period_start == by_metric[r.metric_key]]
+        key = (r.metric_key, r.dimension_type)
+        if key not in newest or r.period_start > newest[key]:
+            newest[key] = r.period_start
+    return [
+        r for r in rows
+        if r.period_start == newest[(r.metric_key, r.dimension_type)]
+        and (newest_observed.get((r.metric_key, r.dimension_type), r.period_start) - r.period_start).days <= ANOMALY_CURRENT_DAYS
+    ]
 
 
 async def _trend_shift_insights(session: AsyncSession, client_id: int) -> None:
@@ -194,10 +213,9 @@ async def _content_decay_insights(session: AsyncSession, client_id: int) -> None
     for the same page — this is an additional classification alongside them.
 
     Qualifies only if:
-    - The 3 most recent WoW snapshots for (metric, page) are real,
-      consecutive calendar weeks (exactly 7 days apart, no gap — a gap would
-      mean the page dropped out of gsc_page_dimension's top-50 admission
-      streak, i.e. missing data, not confirmed decline).
+    - WoW snapshots exist for (metric, page) at the newest period end and
+      exactly 7 and 14 days before it (the table also holds a row per night in
+      between; a missing week means missing data, not confirmed decline).
     - EVERY one of those 3 weeks independently clears TREND_SHIFT_THRESHOLD_
       PCT['wow'] on its own (the same bar a single trend_shift already uses)
       — "sustained" means 3-in-a-row, not a new arbitrary number.
@@ -216,9 +234,12 @@ async def _content_decay_insights(session: AsyncSession, client_id: int) -> None
             )
         ).scalars().all()
 
-        by_page: dict[str, list[MetricPeriodStats]] = {}
+        if not rows:
+            continue
+        newest = max(r.period_end for r in rows)
+        by_page: dict[str, dict[date, MetricPeriodStats]] = {}
         for r in rows:
-            by_page.setdefault(r.dimension_value, []).append(r)
+            by_page.setdefault(r.dimension_value, {})[r.period_end] = r
 
         # Batch-fetch every page's MoM rows for this metric once, same as the
         # WoW query above, instead of a per-page round-trip inside the loop
@@ -241,18 +262,15 @@ async def _content_decay_insights(session: AsyncSession, client_id: int) -> None
         threshold_mom = TREND_SHIFT_THRESHOLD_PCT["mom"]
 
         for page, page_rows in by_page.items():
-            page_rows.sort(key=lambda r: r.period_end, reverse=True)
-            if len(page_rows) < 3:
+            recent3 = [page_rows.get(newest - timedelta(weeks=i)) for i in range(3)]
+            if None in recent3:
                 continue
-            recent3 = page_rows[:3]
-            if any((recent3[i].period_end - recent3[i + 1].period_end).days != 7 for i in range(2)):
-                continue  # a gap means missing weeks, not a confirmed 3-week decline
             wow_pct_changes = [float(r.pct_change) for r in recent3 if r.pct_change is not None]
             if len(wow_pct_changes) < 3 or any(pc > -threshold_wow for pc in wow_pct_changes):
                 continue
 
             mom_row = latest_mom_by_page.get(page)
-            if mom_row is None or mom_row.pct_change is None or float(mom_row.pct_change) > -threshold_mom:
+            if mom_row is None or mom_row.period_end != newest or mom_row.pct_change is None or float(mom_row.pct_change) > -threshold_mom:
                 continue  # no MoM corroboration yet — insufficient history, not a false negative
 
             await _replace_insight(

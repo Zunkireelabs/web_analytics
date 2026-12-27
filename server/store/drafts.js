@@ -3,6 +3,8 @@ import { isVerifiableDraft, createPendingVerification, getWatchlistItemByFinding
 import { sanitizeForCustomer } from '../lib/errors.js';
 import { classifyAbandonReason, RETRY_POLICY, DESIGN_DEFERRAL_FRAGMENTS } from '../lib/attempt-classification.js';
 import { takeSlot, giveBackSlot, isAutonomousSource } from './autonomous-slots.js';
+import { AUTONOMOUS_DRAFT_SOURCES } from '../lib/autonomous-quota.js';
+import { isPromptAdditionDraft, PROMPT_ADDITION_SQL } from '../lib/blog-day.js';
 
 // CRUD for the drafts table, plus its approval lifecycle:
 // draft/edited -> submitted_for_approval -> approved -> implemented. There's
@@ -29,7 +31,7 @@ export async function createDraft(siteId, { actionType, source, findingOrigin, i
   // AUTONOMOUS work takes a slot from the site's atomic daily ceiling BEFORE the row exists (store/autonomous-slots.js).
   // A human clicking Generate (source 'manual' / action-center) is not autonomous and never takes one. If the slot cannot
   // be taken this throws AutonomousCeilingError, which callers treat as "the day is full", never as a failed item.
-  const takesSlot = isAutonomousSource(source);
+  const takesSlot = isAutonomousSource(source) && !isPromptAdditionDraft(actionType, findingId);
   if (takesSlot) await takeSlot(siteId);
   try {
     const { rows } = await query(
@@ -865,7 +867,7 @@ export async function keepDraftForReview(siteId, id, reason) {
   );
   const kept = rows[0];
   // An abandoned or already-held draft gave its slot back before.
-  if (kept && kept.prev_status !== 'abandoned' && !kept.prev_held && isAutonomousSource(kept.source)) await giveBackSlot(siteId, { takenAt: kept.created_at }).catch(() => {});
+  if (kept && kept.prev_status !== 'abandoned' && !kept.prev_held && isAutonomousSource(kept.source) && !isPromptAdditionDraft(kept.action_type, kept.finding_id)) await giveBackSlot(siteId, { takenAt: kept.created_at }).catch(() => {});
   return kept || null;
 }
 
@@ -877,7 +879,7 @@ export async function markDraftAbandoned(siteId, id, reason, abandonedBy) {
      RETURNING *`,
     [siteId, id, reason, abandonedBy || null]
   );
-  if (rows[0] && isAutonomousSource(rows[0].source) && !rows[0].input?.heldForReview) await giveBackSlot(siteId, { takenAt: rows[0].created_at }).catch(() => {});
+  if (rows[0] && isAutonomousSource(rows[0].source) && !rows[0].input?.heldForReview && !isPromptAdditionDraft(rows[0].action_type, rows[0].finding_id)) await giveBackSlot(siteId, { takenAt: rows[0].created_at }).catch(() => {});
   return rows[0] || null;
 }
 
@@ -954,9 +956,34 @@ export async function countDraftsBySourceToday(siteId, source, timezone = 'UTC')
 export async function countDraftsBySourcesToday(siteId, sources, timezone = 'UTC') {
   const { rows } = await query(
     `SELECT COUNT(*)::int AS n FROM drafts
-      WHERE site_id = $1 AND source = ANY($2) AND status <> 'abandoned' AND input->>'heldForReview' IS NULL
+      WHERE site_id = $1 AND source = ANY($2) AND status <> 'abandoned' AND input->>'heldForReview' IS NULL AND NOT ${PROMPT_ADDITION_SQL}
         AND (created_at AT TIME ZONE $3)::date = (now() AT TIME ZONE $3)::date`,
     [siteId, Array.isArray(sources) ? sources : [sources], timezone]
+  );
+  return rows[0]?.n ?? 0;
+}
+
+// THE number of fixes a project got through today (its own timezone): a draft whose change reached GitHub or waits for a person in the CMS,
+// plus direct file edits, which have no draft. A refused, thrown-away or unpushed draft is not a fix.
+export async function countDeliveredToday(siteId, timezone = 'UTC') {
+  const { rows } = await query(
+    `SELECT (SELECT COUNT(*) FROM drafts
+              WHERE site_id = $1 AND source = ANY($2) AND status IN ('branch_pushed', 'merged_to_stage', 'pr_opened', 'implemented', 'awaiting_publish') AND NOT ${PROMPT_ADDITION_SQL}
+                AND (created_at AT TIME ZONE $3)::date = (now() AT TIME ZONE $3)::date)
+          + (SELECT COUNT(*) FROM shipping_queue
+              WHERE site_id = $1 AND kind = 'file-edits' AND state = 'shipped' AND (shipped_at AT TIME ZONE $3)::date = (now() AT TIME ZONE $3)::date) AS n`,
+    [siteId, AUTONOMOUS_DRAFT_SOURCES, timezone]
+  );
+  return Number(rows[0]?.n ?? 0);
+}
+
+/** Prompt additions written today: their own daily limit, outside the 60 (lib/blog-day.js). A thrown-away one does not count. */
+export async function countPromptAdditionsToday(siteId, timezone = 'UTC') {
+  const { rows } = await query(
+    `SELECT COUNT(*)::int AS n FROM drafts
+      WHERE site_id = $1 AND source = ANY($2) AND status <> 'abandoned' AND ${PROMPT_ADDITION_SQL}
+        AND (created_at AT TIME ZONE $3)::date = (now() AT TIME ZONE $3)::date`,
+    [siteId, AUTONOMOUS_DRAFT_SOURCES, timezone]
   );
   return rows[0]?.n ?? 0;
 }
@@ -996,7 +1023,7 @@ export async function countDraftsBySourceTodayAllSites(source) {
   const sources = Array.isArray(source) ? source : [source];
   const { rows } = await query(
     `SELECT COUNT(*)::int AS n FROM drafts
-      WHERE source = ANY($1) AND status <> 'abandoned' AND input->>'heldForReview' IS NULL AND (created_at AT TIME ZONE 'UTC')::date = (now() AT TIME ZONE 'UTC')::date`,
+      WHERE source = ANY($1) AND status <> 'abandoned' AND input->>'heldForReview' IS NULL AND NOT ${PROMPT_ADDITION_SQL} AND (created_at AT TIME ZONE 'UTC')::date = (now() AT TIME ZONE 'UTC')::date`,
     [sources]
   );
   return rows[0]?.n ?? 0;

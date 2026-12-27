@@ -5,6 +5,7 @@
 //     gateModes: { designProtection: 'off'|'log'|'enforce', designGate: 'off'|'log'|'enforce', audience: 'off'|'log'|'enforce' },   // overrides the env switch for THIS site only
 //     schedule:  { blogGapDays: 1..30 },                                                              // the ship calendar itself stays one calendar for all clients (owner, 2026-11-27)
 //     ownerRules:{ keepLoadMore: true, stagingOnly: true }                                           // rules the platform enforces, not people
+//     keepTopics:["companies in Nepal"]                                                              // subjects the owner keeps although their readers are not buyers
 //   }
 //
 // Writing it is a url_file_map write (see db.js patchUrlFileMap); this module only reads.
@@ -32,6 +33,10 @@ export const ownerRulesFor = (site) => {
   const r = sitePolicyOf(site).ownerRules || {};
   return { keepLoadMore: r.keepLoadMore === true, stagingOnly: r.stagingOnly === true };
 };
+
+// Subjects the owner wants written about even though their readers are not buyers (Zunkiree's "top companies in Nepal", owner 2026-12-27). A topic holding every
+// main word of one of these phrases is not refused as irrelevant; every other check (duplicates, wording, facts) still applies.
+export const keepTopicsFor = (site) => { const k = sitePolicyOf(site).keepTopics; return Array.isArray(k) ? k.filter((x) => typeof x === 'string' && x.trim()) : []; };
 
 // Audiences: one project, one repo, one GSC property, but different readers by section of the site (Zennly: zennly.io is the marketplace for customers who
 // book, zennly.io/business is for businesses). sitePolicy.audiences = [{ id, label, pathPrefix?, who, goal, voice? }]; at most one entry has no pathPrefix (the default section).
@@ -64,6 +69,19 @@ export function audienceNoteFor(site) {
   return `This one site serves ${list.length} different audiences, by section:\n${lines.join('\n')}\n` +
     'Decide which audience a topic, page or recommendation is for, from the section it belongs to or its subject, and write only for that audience: its words, its goal, its next step. ' +
     'Never write business-owner material for the customer audience, or customer material for the business audience, and never mix the two in one piece.';
+}
+
+// The client's own wording rules (url_file_map.siteRoot), as prompt text. The guards in generators/lib/visible-claim-guard.js still enforce them on the finished
+// words; this tells an agent BEFORE it proposes something the client has ruled out. '' for a site with no rules.
+export function wordingRulesNoteFor(site) {
+  const root = site?.url_file_map?.siteRoot || {};
+  const list = (k) => (Array.isArray(root[k]) ? root[k] : []).filter((x) => typeof x === 'string' && x.trim()).map((x) => `"${x.trim()}"`);
+  const everywhere = list('bannedWords');
+  const claims = [...new Set([...list('neverSayPhrases'), ...list('visibleClaimBans'), ...list('titleClaimBans')])];
+  return [
+    everywhere.length ? `Client wording rule, everywhere: never use ${everywhere.join(', ')}.` : '',
+    claims.length ? `Client wording rule for its general pages and their titles (its articles have their own rules): do not describe the company with ${claims.join(', ')}.` : '',
+  ].filter(Boolean).join(' ');
 }
 
 // A blogTarget must say where the file goes (dir) and where it goes live (urlPattern with {slug}, site-root-relative), inside its own audience's section and
@@ -112,6 +130,7 @@ export function policyProblems(policy) {
       if (a.filter((x) => x && !prefixOf(x.pathPrefix)).length > 1) out.push('audiences: only one may be the default (no pathPrefix)');
     }
   }
-  for (const k of Object.keys(policy)) if (!['gateModes', 'schedule', 'ownerRules', 'audiences'].includes(k)) out.push(`unknown key "${k}"`);
+  if (policy.keepTopics !== undefined && !(Array.isArray(policy.keepTopics) && policy.keepTopics.length && policy.keepTopics.every((x) => typeof x === 'string' && x.trim().split(/\s+/).length >= 2))) out.push('keepTopics must be a list of phrases of two or more words');
+  for (const k of Object.keys(policy)) if (!['gateModes', 'schedule', 'ownerRules', 'audiences', 'keepTopics'].includes(k)) out.push(`unknown key "${k}"`);
   return out;
 }

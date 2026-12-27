@@ -27,7 +27,7 @@ export function shape(d, now = Date.now()) {
     id: d.id, title: draftTitle(d), type: d.action_type, typeLabel: contentTypeLabel(d.action_type), page: draftPage(d), status: d.status,
     waitedDays: waitedDays(d, now), createdAt: d.created_at, approvedAt: d.approved_at || null, wentLiveAt: d.implemented_at || null,
     pr: d.pr_number ? { number: d.pr_number, url: d.pr_url || null, state: d.pr_state || null } : null, branch: d.branch_name || null,
-    content: d.content || null, typeId: d.action_type,
+    content: d.content || null, typeId: d.action_type, taskBrief: d.input?.taskBrief || null,
   };
 }
 
