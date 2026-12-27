@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { callLLM } from '../../llm.js';
+// Loaded on use: every agent imports this file, and llm.js's SDK chain fails to load under Node 20's test module mocks.
+const callLLM = async (...args) => (await import('../../llm.js')).callLLM(...args);
 import { workerMode, workerFallback } from '../../lib/claude-worker-provider.js';
 import { workerOnline } from '../../store/llm-requests.js';
 
