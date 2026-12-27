@@ -171,7 +171,7 @@ export async function shootBlock({ pageUrl, marker, html, intoArticle = false, o
 
 export const LOOK_SYSTEM = 'You check one new block on a real web page before it goes live. Screenshot 1 is desktop, screenshot 2 is a phone; each shows the page\'s own content above the block, the block, and what follows. '
   + 'Report ONLY defects in the NEW block that an ordinary visitor would clearly see as broken or as not belonging to this website: text or boxes overlapping, cut off or hard to read, elements crammed together or with a '
-  + 'big empty hole, misaligned with the content around it, uneven cards, a look plainly foreign to the rest of the page. Do NOT report matters of taste, wording, small differences, floating headers, chat buttons, '
+  + 'big empty hole, misaligned with the content around it, uneven cards, headings or questions much larger than the same kind of text elsewhere on the page, an accordion already open or showing the browser\'s plain arrow where the page\'s own does not,  a look plainly foreign to the rest of the page. Do NOT report matters of taste, wording, small differences, floating headers, chat buttons, '
   + 'cookie bars, or anything in the page\'s own content. These are normal, never a defect: a table on a phone that is cut at the '
   + 'right edge (it scrolls sideways), and the column or empty side the page\'s own layout gives the block. A block that simply looks ordinary is fine. Most blocks are fine. '
   + 'Reply with ONLY JSON: {"problems": [{"el": <element number or null>, "what": "<what is wrong, where, and about how much>"}]}, with an empty list when nothing is clearly broken.';

@@ -22,8 +22,8 @@ describe('resolveInsertion — expand-content placement option', () => {
     assert.ok(r.content.indexOf('SEOAI:EXPAND:START') > r.content.indexOf('Eligibility'));
   });
 
-  test('an existing marker is never moved', async () => {
-    const withMarker = `${page}\n<!-- SEOAI:EXPAND:START --><!-- SEOAI:EXPAND:END -->\n`;
+  test('a marker that already holds content is never moved', async () => {
+    const withMarker = `${page}\n<!-- SEOAI:EXPAND:START --><p>Published.</p><!-- SEOAI:EXPAND:END -->\n`;
     const r = await resolveInsertion(site, withMarker, 'p.md', map, { placement: { field: 'expandedContent', beforeRoles: ['faq', 'cta'] } });
     assert.equal(r.content, withMarker);
   });

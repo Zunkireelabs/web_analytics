@@ -1272,6 +1272,38 @@ describe('JSX marker convention (.jsx/.tsx bootstrap-created markers)', () => {
 // model as MARKDOWN instead (which its own prompt invites), rendered as a
 // bare class-less <table>. On a Tailwind site that is a visibly foreign
 // block sitting beside a correctly-styled one on the same page.
+test('several added sections become one section with one heading and cards; an article and a page nothing was measured on keep the old form', () => {
+  const sections = [{ heading: 'One', body: 'Intro text.' }, { heading: 'Two', body: 'A.\n\nB.' }, { heading: 'Three', body: 'C.' }];
+  const pageLook = { desktop: { p: { fontSize: 16 }, h2: { fontSize: 44 } }, mobile: null };
+  const html = (o, sec = sections) => buildMergeValues('expand-content', { sections: sec }, 'visible', {}, null, { page: '/product/x', pageLook, ...o }).values.expandedContent;
+  const count = (h, tag) => (h.match(new RegExp(`<${tag}[ >]`, 'g')) || []).length;
+  assert.deepEqual([count(html(), 'h2'), count(html(), 'h3'), count(html(), 'p')], [1, 2, 4]);
+  assert.equal(count(html({ page: 'https://x.com/blog/x' }), 'h2'), 3);
+  assert.equal(count(html({ pageLook: null }), 'h2'), 3);
+  // a table, a list or a single section is built from the page's look too, one under the other instead of as cards
+  const rich = html({}, [{ heading: 'L', body: 'Intro:\n- a\n- b\n\n1. one\n2. two' }, { heading: 'T', body: 'x', table: [{ a: '1', b: '2' }] }]);
+  assert.deepEqual([count(rich, 'h2'), count(rich, 'h3'), count(rich, 'table'), count(rich, 'p')], [1, 1, 1, 4]);
+  assert.doesNotMatch(rich, /<(p|ul|li)>|\{\{/);
+  assert.match(html({}, [sections[0]]), /^<section style=/);
+  const own = { expandContent: { wrapper: '<section class="own">{{ROWS}}</section>', row: '<h2>{{HEADING}}</h2>{{BODY}}' } };
+  assert.match(buildMergeValues('expand-content', { sections: [sections[0]] }, 'visible', own, null, { page: '/product/x', pageLook }).values.expandedContent, /class="own"/);
+});
+
+test('added sections show the fact panel on every card or on none', () => {
+  const pts = [{ label: 'Forums', value: 'Ongoing' }, { label: 'News', value: '6 weeks' }, { label: 'Own site', value: '1 day' }];
+  const pageLook = { desktop: { p: { fontSize: 16 }, h2: { fontSize: 44 }, accent: [213, 78, 0], tint: 'rgb(250, 250, 249)' }, mobile: null };
+  const html = (points) => buildMergeValues('expand-content', { sections: [{ heading: 'One', body: 'Intro.' }, { heading: 'Two', body: 'A.', points: pts }, { heading: 'Three', body: 'B.', points }] }, 'visible', {}, null, { page: '/product/x', pageLook }).values.expandedContent;
+  assert.equal((html(pts).match(/<li /g) || []).length, 6);
+  assert.match(html(pts), /background:rgb\(250, 250, 249\)/);
+  assert.equal((html(undefined).match(/<li /g) || []).length, 0);
+  assert.doesNotMatch(html(pts), /\{\{/);
+});
+
+test('renderExpandedHtml: a blank line starts a new paragraph, a single line break does not', () => {
+  const html = renderExpandedHtml([{ heading: 'H', body: 'First one.\n\nSecond one,\nstill the second.' }], undefined, { bodyClass: 'b' });
+  assert.match(html, /<p class="b">First one\.<\/p>\n<p class="b">Second one,\nstill the second\.<\/p>/);
+});
+
 describe('renderExpandedHtml — a markdown table gets the site\'s own table styling', () => {
   const STYLE = {
     wrapper: 'overflow-x-auto', table: 'w-full acme-table', thead: 'acme-head',

@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { refineMarkerPlacement, placementOffset, classifyBlock } from './expand-placement.js';
+import { refineMarkerPlacement, placementOffset, classifyBlock, placeInImportedBody, layoutPrintsBodyBelowFooter } from './expand-placement.js';
 
 const M = 'EXPAND';
 const marker = '<!-- SEOAI:EXPAND:START --><!-- SEOAI:EXPAND:END -->';
@@ -59,8 +59,8 @@ describe('markup pages — HTML / templates', () => {
     assert.match(after(r.content), /^<div class="faq-block">/);
   });
 
-  test('the marker is never moved when the marker already existed on the page', () => {
-    const body = `${page}\n${marker}\n`;
+  test('a marker that already holds published content is never moved', () => {
+    const body = `${page}\n${marker.replace(/(START\s*-->)/, '$1<p>Published</p>')}\n`;
     const r = refineMarkerPlacement(body, 'page.njk', M, ROLES, { markerWasPresent: true });
     assert.deepEqual([r.moved, r.reason, r.content], [false, 'marker-already-on-page', body]);
   });
@@ -122,5 +122,42 @@ describe('placementOffset — safety', () => {
   test('an FAQ at the very start of the file is not a trailing run to hop above', () => {
     const text = '<section class="faq"><h2>FAQ</h2></section>';
     assert.equal(placementOffset(text, text.length, { roles: ROLES }), null);
+  });
+});
+
+describe('a main page: above the FAQ even when other sections follow it (owner, 2026-12-27)', () => {
+  const sec = (h) => `<section><h2>${h}</h2><p>t</p></section>`;
+  const main = (body, file = 'page.njk', m = marker) => refineMarkerPlacement(`${body}\n${m}\n`, file, M, ROLES, { aboveFaq: true });
+  test('FAQ, then testimonials, then a closing banner', () => {
+    const body = [sec('Intro'), sec('FAQ'), sec('What clients say'), sec('Get started')].join('\n');
+    assert.match(after(main(body).content), /^<section><h2>FAQ/);
+    assert.match(after(place(body).content), /^<section><h2>Get started/, 'an article keeps its own rule');
+  });
+  test('a FAQ page (it opens with its questions) is not given content on top', () => {
+    assert.equal(main([sec('FAQ'), sec('More')].join('\n')).moved, false);
+  });
+  test('goes outside the condition, the label and our own FAQ region around the FAQ', () => {
+    for (const [open, close, file, m] of [
+      ['{% if faqs %}', '{% endif %}', 'p.njk', marker],
+      ['<!-- FAQ -->\n{% if faqs.length %}', '{% endif %}', 'p.njk', marker],
+      ['<!-- SEOAI:FAQ:START -->', '<!-- SEOAI:FAQ:END -->', 'p.njk', marker],
+      ['{faqs.length > 0 && (', ')}', 'p.tsx', jsxMarker],
+    ]) {
+      const out = main(`${sec('Intro')}\n${open}\n${sec('FAQ')}\n${close}\n${sec('Stories')}`, file, m).content;
+      assert.ok(after(out, m).startsWith(open.split('\n')[0]), out);
+    }
+  });
+  test('one branch of an expression has no place beside it: left alone', () => {
+    assert.equal(main(`${sec('Intro')}\n{% if a %}x{% else %}\n${sec('FAQ')}{% endif %}\n${sec('Stories')}`).moved, false);
+  });
+  test('a body kept in its own file gets the marker above its FAQ; one with no FAQ or call to action gets none', () => {
+    assert.match(after(placeInImportedBody([sec('Intro'), sec('FAQ'), sec('Stories')].join('\n'), M)), /^<section><h2>FAQ/);
+    assert.equal(placeInImportedBody([sec('Intro'), sec('Stories')].join('\n'), M), null);
+    const has = `${sec('Intro')}${marker}`;
+    assert.equal(placeInImportedBody(has, M), has);
+  });
+  test('a layout that prints the body under its footer is recognised, one that prints it under the FAQ but above the footer is not', () => {
+    assert.equal(layoutPrintsBodyBelowFooter(`${sec('FAQ')}{% include "_footer-v2.njk" %}{{ content | safe }}`), true);
+    assert.equal(layoutPrintsBodyBelowFooter(`<!-- <footer> -->${sec('FAQ')}{{ content | safe }}{% include "_footer-v2.njk" %}`), false);
   });
 });

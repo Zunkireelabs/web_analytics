@@ -1,7 +1,7 @@
 import { enrichSuggestionsWithMeta } from './lib/target-meta.js';
 import { liveRelatedGuidesTemplate } from './lib/related-guides-derive.js';
 import { standardPlacementFor } from './lib/section-order.js';
-import { documentQaPlacement, DOCUMENT_QA_TEMPLATE } from './lib/expand-placement.js';
+import { documentQaPlacement, DOCUMENT_QA_TEMPLATE, placeInImportedBody, layoutPrintsBodyBelowFooter } from './lib/expand-placement.js';
 import { resolveFile, resolveActionFile, resolveLineKeys, resolveSiteRootFile, resolveMarkers, resolveLinkDataSources, isPageMapped, MARKER_FIELD_BY_ACTION_TYPE } from './lib/url-file-map.js';
 import { isTemplatedSitemap } from './lib/sitemap-guard.js';
 import { detectBuildGeneratedSitemap, generatedSitemapMessage } from './lib/sitemap-generator-detect.js';
@@ -19,12 +19,12 @@ import { searchRepoLocalForStrings } from './lib/repo-local-search.js';
 import { planRedirect } from './lib/redirect-writer.js';
 import { planSecurityHeaders } from './lib/host-headers-writer.js';
 import { HEADER_BY_KEY } from '../generators/security-headers.js';
-import { buildMergeValues, newSectionsOnly, spliceMarkers, getMarkerContent, ANALYTICS_PROVIDER_FIELDS, findMarkerCorruption, findUnbalancedBlockHtml } from './lib/marker-merge.js';
+import { buildMergeValues, newSectionsOnly, isInlineContentPage, spliceMarkers, getMarkerContent, ANALYTICS_PROVIDER_FIELDS, findMarkerCorruption, findUnbalancedBlockHtml } from './lib/marker-merge.js';
 import { resolveInsertion, buildUnresolvedInsertionFailure } from './lib/insertion-engine.js';
 import { addRelated, relatedEntries } from './lib/related-front-matter.js';
 import { validatePageDesignIntegrity } from './lib/page-design-integrity-gate.js';
 import { pageDesignIntegrityMode } from '../design-agent/lib/live-design-validation.js';
-import { layoutSlotsContent, layoutTitleKeysFor } from './lib/layout-slot.js';
+import { layoutSlotsContent, layoutSourceFor, layoutTitleKeysFor, importedBodyPath } from './lib/layout-slot.js';
 import { isJsxFile } from './lib/structural-detect.js';
 import { loadExpandStructurePrior } from '../design-agent/lib/expand-structure-loader.js';
 import { classifyPageType } from '../design-agent/live-analysis/schema.js';
@@ -48,6 +48,7 @@ import { gateModeFor } from '../lib/site-policy.js';
 import { checkResponsivePreview, describeResponsiveRegressions } from '../generators/lib/responsive-preview-gate.js';
 import { checkStyleFidelity, styleFidelityMode, describeStyleIssues, repairStyleIssues } from '../generators/lib/style-fidelity-gate.js';
 import { resolveStylePageUrl } from '../generators/lib/stage-page-url.js';
+import { measurePageLook } from '../generators/lib/page-look.js';
 import { discoverPaginationRoutes, matchPaginationRoute } from './lib/pagination-routes.js';
 import { checkSharedTemplateWrite } from './lib/action-scope.js';
 import { detectConflictMarkers } from './lib/conflict-marker-check.js';
@@ -1360,7 +1361,7 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   const isSitewideInstall = draft.action_type === 'analytics-install';
   // resolveActionFile is resolveFile unless the project's mapping names another file for THIS action type (a per-page head include for
   // open-graph/canonical), so a project with no such setting resolves exactly as it always did.
-  const filePath = isSitewideInstall ? resolveSiteRootFile(site, 'layoutTemplate') : resolveActionFile(site, page, draft.action_type);
+  let filePath = isSitewideInstall ? resolveSiteRootFile(site, 'layoutTemplate') : resolveActionFile(site, page, draft.action_type);
   if (!filePath) {
     return isSitewideInstall
       ? { ok: false, reason: 'no-file-mapping', error: 'site.url_file_map.siteRoot.layoutTemplate is not configured — set it via `npm run connect-repo` before this can be applied.' }
@@ -1414,9 +1415,20 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   }
 
   const branch = beforeRef;
-  const file = await getFileContent(site, filePath, branch);
+  let file = await getFileContent(site, filePath, branch);
   if (!file) {
     return { ok: false, reason: 'file-not-found', error: `${filePath} does not exist on branch "${branch}" — confirm the path in url_file_map is correct.` };
+  }
+  // Added sections on a main page: above its FAQ and in its own look. An article (blog post, legal page) keeps its own rules.
+  const addsSections = ['expand-content', 'refresh-content'].includes(draft.action_type);
+  const isArticle = ['blog-article', 'legal'].includes(classifyPageType(page, { propertyType: site?.property_type }));
+  // A page that prints its whole body from another file (SuperRank's product pages) has its FAQ in THAT file, so the sections are written there. Content already published here stays here.
+  let importedBody = null;
+  if (addsSections && !isArticle && markerMap.expandedContent && standardPlacementFor(site, draft.action_type, 'expandedContent') && !getMarkerContent(file.content, markerMap.expandedContent)?.trim()) {
+    const bodyPath = importedBodyPath(file.content, filePath);
+    const body = bodyPath ? await getFileContent(site, bodyPath, branch) : null;
+    importedBody = body ? placeInImportedBody(body.content, markerMap.expandedContent, { signals: learnSectionSignals(site.url_file_map?.siteRoot?.designProfile) }) : null;
+    if (importedBody) { file = body; filePath = bodyPath; }
   }
   const conflict = detectConflictMarkers(file.content);
   if (conflict) return conflict;
@@ -1583,17 +1595,22 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
       componentKey, actionType: draft.action_type,
     };
   };
+  // Read before any hold below: a site that shows no such section still has a look, and the sections are built from it (page-look.js). null = the page could not be read or is
+  // itself a run of headings; only then does a missing captured design hold the draft.
+  const pageLook = mode === 'visible' && !markdownNative && page && addsSections && !isInlineContentPage(page) && draft.content?.sections?.length
+    ? await measurePageLook((await resolveStylePageUrl(site, page).catch(() => ({ url: null }))).url || new URL(page, `${siteOriginFor(site)}/`).href) : null;
   if (siblingFaqTemplate && mode === 'visible') {
     componentTemplatesForMerge = { ...site.url_file_map?.siteRoot?.componentTemplates, faq: siblingFaqTemplate, qaContent: siblingFaqTemplate };
   }
-  if (!markdownNative && !siblingFaqTemplate && lacksDesignBaseline(site, { componentKey, mode, gateMode: gateModeFor(site, 'designGate', designGateMode()) })) {
+  if (!markdownNative && !siblingFaqTemplate && !pageLook && lacksDesignBaseline(site, { componentKey, mode, gateMode: gateModeFor(site, 'designGate', designGateMode()) })) {
     // Same self-heal as before (the profile repair) plus a capture of this specific component.
     await (await import('../design-agent/lib/design-block-repair.js')).requeueProfileForRepeatedBlocks(site).catch(() => {});
     return holdForComponentCapture({ resolution: 'no-captured-template' });
   }
   if (!markdownNative && !siblingFaqTemplate && mode === 'visible' && componentKey && (siteLevelTemplate || hasPageCaptures || siteHasUsableDesignProfile(site))) {
     const resolved = await resolvePageComponentTemplate(site, draft.action_type, page);
-    if (!resolved.ok) {
+    if (!resolved.ok && pageLook) componentTemplatesForMerge = { ...componentTemplatesForMerge, [componentKey]: undefined }; // the captured one does not fit this page: built from the page instead
+    else if (!resolved.ok) {
       return {
         ok: false, reason: 'template-stale',
         error: `This page's live site no longer defines the CSS classes this template expects, and an automatic `
@@ -1613,7 +1630,7 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
     }
     // Resolution can succeed with NO template (e.g. no page URL: the empty site tier). buildMergeValues would then
     // project one from the design profile or use its built-in default — never the site's own component.
-    if (gateModeFor(site, 'designGate', designGateMode()) === 'enforce' && !componentTemplatesForMerge?.[componentKey]?.wrapper) {
+    if (!pageLook && gateModeFor(site, 'designGate', designGateMode()) === 'enforce' && !componentTemplatesForMerge?.[componentKey]?.wrapper) {
       return holdForComponentCapture({ resolution: resolved.reason || resolved.source || 'no-template' });
     }
   }
@@ -1638,7 +1655,9 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   // checkDesignIntegrityGate's own comment: verifyProfileRoles catches the
   // real incident class — a confirmed role-mismatch — automatically, and a
   // failure here quarantines only THIS draft, never the whole site).
-  if (!markdownNative && !siblingFaqTemplate && mode === 'visible' && siteHasUsableDesignProfile(site)) {
+  // Sections built from the page itself use nothing of the profile this judges.
+  const builtFromPage = pageLook && (draft.content.sections.length > 1 || !componentTemplatesForMerge?.expandContent?.wrapper);
+  if (!markdownNative && !siblingFaqTemplate && !builtFromPage && mode === 'visible' && siteHasUsableDesignProfile(site)) {
     const gate = await checkDesignIntegrityGate(site, { actionType: draft.action_type, findingId: draft.finding_id });
     if (!gate.ok) {
       return {
@@ -1690,7 +1709,7 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
     } catch { storedComponents = null; designTokens = null; }
   }
   const buildWith = (components) => buildMergeValues(draft.action_type, contentForBuild, mode, componentTemplatesForMerge, site.url_file_map?.siteRoot?.designProfile, {
-    suppressSchema, page, fileContent: file.content, pageHtml, storedComponents: components, designTokens, siteId: site.id, cardsOnly: true,
+    suppressSchema, page, fileContent: file.content, pageHtml, storedComponents: components, designTokens, pageLook, siteId: site.id, cardsOnly: true,
     // A link target must resolve in this site's url_file_map; a site with no
     // page map at all is not judged on it (nothing to resolve against).
     resolveLinkTarget: hasLinkMap ? (url) => isPageMapped(site, url, 'internal-links') : null,
@@ -1887,11 +1906,11 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
     : null;
   // The standard page order (lib/section-order.js) is the site's own opt-in and does not depend on a learned reference. When the site has
   // not opted in, the learned-reference rule above is used exactly as before.
-  const placement = standardPlacementFor(site, draft.action_type, componentField)
+  const placement = standardPlacementFor(site, draft.action_type, componentField, { article: isArticle })
     || (expandPrior && componentField ? { field: componentField, beforeRoles: expandPrior.placement.before } : null);
   let placedContent = markdownNative
     ? placeMarkdownMarker(file.content, markerMap[MARKER_FIELD_BY_ACTION_TYPE[draft.action_type]], markdownNative.rendered).content
-    : documentQa?.content ?? file.content;
+    : importedBody ?? documentQa?.content ?? file.content;
   let lineKeysForInsert = resolveLineKeys(site, page, draft.action_type);
   // A title fix on a front-matter page goes to the site's SEO-title field, never the visible headline (markdown-native.js). Any front-matter page, not only .md:
   // Chayce's .njk pages had their `title:` (headline AND <title>, base.njk) overwritten unchecked (SRANK-49). The layout says which key <title> prints.
@@ -1916,6 +1935,11 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   if (markdownNative && (draft.action_type === 'expand-content' || draft.action_type === 'refresh-content')) {
     const below = expandedContentBelowClosingSection(ensuredContent, markerMap[MARKER_FIELD_BY_ACTION_TYPE[draft.action_type]]);
     if (below) return { ok: false, reason: 'expanded-content-below-faq', error: below };
+  }
+
+  // The layout prints the page's body under its footer (Zennly's feature pages): held, never published below the end of the page.
+  if (addsSections && !isArticle && placement && !markdownNative && layoutSlots && layoutPrintsBodyBelowFooter(await layoutSourceFor(site, file.content, filePath, { ref: branch }))) {
+    return { ok: false, reason: 'layout-body-below-footer', error: `The layout of ${filePath} prints the page body below its footer, so added sections have no place on this page.` };
   }
 
   // Never splice into a page whose markers are already broken (two START, one END, ...): the splice would nest or repeat blocks and break the page's design (Chayce downsizing page, 2026-12-18). Held for a person to repair.

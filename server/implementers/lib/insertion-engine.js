@@ -126,7 +126,7 @@ export async function resolveInsertion(site, fileContent, filePath, markerMap, o
     const markerWasPresent = hasMarker(fileContent, markerMap[placement.field]);
     const moved = placement.mode === 'related-guides'
       ? refineRelatedGuidesPlacement(content, filePath, markerMap[placement.field], { markerWasPresent, signals: options.signals || null })
-      : refineMarkerPlacement(content, filePath, markerMap[placement.field], placement.beforeRoles, { markerWasPresent, signals: options.signals || null });
+      : refineMarkerPlacement(content, filePath, markerMap[placement.field], placement.beforeRoles, { markerWasPresent, signals: options.signals || null, aboveFaq: placement.aboveFaq === true });
     content = moved.content;
   }
 

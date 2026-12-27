@@ -35,9 +35,11 @@ describe('on by default, held back only with sectionOrder "off" (MOBILISE is hel
     assert.equal(standardPlacementFor(null, 'expand-content', 'expandedContent'), null);
   });
   test('the instruction per fix type', () => {
-    assert.deepEqual(standardPlacementFor(on, 'expand-content', 'expandedContent'), { field: 'expandedContent', mode: 'before-trailing', beforeRoles: ['faq', 'cta'] });
+    assert.deepEqual(standardPlacementFor(on, 'expand-content', 'expandedContent'), { field: 'expandedContent', mode: 'before-trailing', beforeRoles: ['faq', 'cta'], aboveFaq: true });
+    assert.equal(standardPlacementFor(on, 'expand-content', 'expandedContent', { article: true }).aboveFaq, undefined, 'a blog post keeps its own rule');
     assert.deepEqual(standardPlacementFor(on, 'internal-links', 'links'), { field: 'links', mode: 'related-guides' });
-    assert.equal(standardPlacementFor(on, 'faq', 'faq'), null, 'no ordering rule for other fix types');
+    assert.deepEqual(standardPlacementFor(on, 'qa-content', 'qaContent').beforeRoles, ['cta']);
+    assert.equal(standardPlacementFor(on, 'meta-title', 'title'), null, 'no ordering rule for other fix types');
     assert.equal(standardPlacementFor(on, 'expand-content', undefined), null);
   });
 });
@@ -47,10 +49,17 @@ describe('expanded content: above the FAQ, or above the CTA when there is no FAQ
   test('content + FAQ + CTA: goes above the FAQ', () => assert.deepEqual(order(place(page(content, faq, cta)).content), ['content', 'EXPAND', 'faq', 'v2-final']));
   test('content + CTA (no FAQ): goes just above the CTA', () => assert.deepEqual(order(place(page(content, cta)).content), ['content', 'EXPAND', 'v2-final']));
   test('content only: left exactly where the engine put it', () => { const r = place(content); assert.equal(r.moved, false); });
-  test('a marker already on the page is never moved', () => {
-    const r = refineMarkerPlacement(`${content}\n${faq}\n${mk(EXP)}\n`, 'page.njk', EXP, ['faq', 'cta'], { markerWasPresent: true });
+  test('an EMPTY marker set up at the bottom is moved above the FAQ; one with published content is never moved', () => {
+    const at = (m) => refineMarkerPlacement(`${page(content, faq, cta)}\n${m}\n`, 'page.njk', EXP, ['faq', 'cta'], { markerWasPresent: true });
+    assert.deepEqual(order(at(mk(EXP)).content), ['content', 'EXPAND', 'faq', 'v2-final']);
+    const r = at(mk(EXP).replace('--><!--', '--><p>Published</p><!--'));
     assert.equal(r.moved, false); assert.equal(r.reason, 'marker-already-on-page');
   });
+});
+
+test('a new Q&A goes above the call to action, not under it', () => {
+  const r = refineMarkerPlacement(`${page(content, cta)}\n${mk(EXP)}\n`, 'page.njk', EXP, standardPlacementFor({ url_file_map: {} }, 'qa-content', 'qaContent').beforeRoles, { markerWasPresent: true });
+  assert.deepEqual(order(r.content), ['content', 'EXPAND', 'v2-final']);
 });
 
 describe('related guides: after the FAQ, before the CTA', () => {
