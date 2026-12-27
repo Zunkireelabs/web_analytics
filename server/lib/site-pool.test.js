@@ -48,3 +48,15 @@ test('one project failing does not stop the others', async () => {
   assert.deepEqual(errors, [[2, 'boom']]);
   assert.deepEqual(done.sort(), [1, 3, 4]);
 });
+
+test('a project that answers "again" goes to the end of the line, and halt ends the line', async () => {
+  const order = []; const left = { a: 2 }; let notStarted;
+  await runSitesConcurrently({
+    sites: [{ id: 'a' }, { id: 'b' }, { id: 'c' }], concurrency: 1,
+    halt: () => (order.length >= 5 ? 'window' : null),
+    processSite: async (s) => { order.push(s.id); return s.id === 'a' && left.a-- > 0 ? 'again' : (s.id === 'c' ? 'again' : null); },
+    onHalt: async (_r, rest) => { notStarted = rest.map((s) => s.id); },
+  });
+  assert.deepEqual(order, ['a', 'b', 'c', 'a', 'c']);
+  assert.deepEqual(notStarted, ['a', 'c']);
+});

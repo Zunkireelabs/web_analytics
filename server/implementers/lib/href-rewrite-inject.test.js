@@ -181,6 +181,11 @@ describe('stripLink', () => {
     assert.match(result.newContent, /tiktok/);
   });
 
+  test('a <Link href="..."> attribute is not a list element: refused, never left as an empty href=', () => {
+    const file = '<Link\n  href="/collections/pre-event-glow"\n  className="group"\n>\n  <div>Card</div>\n</Link>\n';
+    assert.equal(stripLink(file, 'https://zennly.io/collections/pre-event-glow').ok, false);
+  });
+
   // Real shape found on zunkireelabs-web's src/_data/authors.js: a named
   // key (not literally "href") inside a nested object, where the key
   // identifies the link TYPE (twitter/linkedin/github) rather than being

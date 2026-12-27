@@ -2,9 +2,10 @@
 // call-to-action) and its head file, so it looks like the site's other hubs. The first approved landing page creates it; each later one adds its card. Pure string work: the caller
 // reads the files and writes the results. Configured as newContentTargets["landing-page"].hub:
 //   { path: "src/solutions/index.njk", referencePage: "src/locations/index.njk", title, description, eyebrow, headline, subheadline, linkLabel? }
-// The reference hub must sit at the same folder depth as the new hub (both are one level under the site root), so no address needs re-basing.
+// The reference hub must sit at the same folder depth as the new hub (both are one level under the site root), so ../ addresses hold; a file beside the reference (its style.css) is re-based.
 
 import { fmValue, setFmValue } from './converted-blog-page.js';
+import { rebaseRelative } from './converted-landing-page.js';
 
 const FRONT = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/;
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -71,7 +72,7 @@ export function buildHub({ reference, hub, page, origin, today = new Date().toIS
   const headIncludePath = fmValue(nf, 'headInclude');
   const newUrl = `${origin}${url}`;
   const swap = (h, attr, name, value) => h.replace(new RegExp(`(<meta\\s+${attr}="${name}"\\s+content=")[^"]*(")`, 'g'), (_m, a, b) => `${a}${esc(value)}${b}`);
-  let head = reference.head.split(`${origin}${refUrl}`).join(newUrl);
+  let head = rebaseRelative(reference.head, refUrl, url).split(`${origin}${refUrl}`).join(newUrl);
   head = swap(swap(head, 'property', 'og:title', title), 'name', 'twitter:title', title);
   head = swap(swap(head, 'property', 'og:description', description), 'name', 'twitter:description', description);
   head = head.replace(/(<meta\s+name="description"\s+content=")[^"]*(")/, (_m, a, b) => `${a}${esc(description)}${b}`)

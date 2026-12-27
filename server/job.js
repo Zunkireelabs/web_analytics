@@ -1995,6 +1995,9 @@ export async function runAutoRemediationForAllSites({ windowEndsAt = null, drain
       }
       await alertIfShipStalled(site, result.shipped || 0);
       results.push({ siteId: site.id, ...result });
+      // Its hour ended with items left: back in line now. It used to wait for every other project to finish first (2026-12-25: Zunkiree idle from 12:27 to 14:20).
+      // Only inside a window, which is what ends the line; and only if it did something, so a stuck project cannot spin.
+      return windowEndsAt && result.stoppedReason === 'site-time-limit' && result.attempted > 0 ? 'again' : null;
     } catch (err) {
       console.error(`[job] auto-remediation failed for site ${site.id} "${site.name}":`, err.message);
       await recordSkippedShipRun(site, SKIP_REASON.RUN_ERROR, err.message, { drainOnly });

@@ -2128,6 +2128,31 @@ describe('autoRemediateSafeRecommendations — worker-led fixing', () => {
     assert.deepEqual(calls.generated, ['f2']);
   });
 
+  test('the next drafts are written ahead, each once, and publishing keeps the queue order', async () => {
+    recommendations = [1, 2, 3, 4, 5].map((i) => rec(i));
+    const result = await autoRemediateSafeRecommendations(1);
+    assert.equal(result.shipped, 5);
+    assert.equal(calls.generated.length, 5, 'no item is written twice');
+    assert.deepEqual(calls.approved, calls.generated.map((f) => `d-${f}`));
+  });
+
+  test('a refused draft written ahead is counted once, at its own turn, and the rest still ship', async () => {
+    refuseOn = (g) => g === 'schema';
+    recommendations = [rec(1), rec(2, { type: 'schema' }), rec(3)];
+    const result = await autoRemediateSafeRecommendations(1);
+    assert.equal(result.shipped, 2);
+    assert.equal(result.refused, 1);
+  });
+
+  test('a draft written ahead whose turn never comes is set aside, not left claiming its finding', async () => {
+    rateLimitOn = (g) => g === 'schema';
+    recommendations = [{ ...rec(1, { type: 'schema' }), priority: 'high' }, rec(2), rec(3)];
+    const result = await autoRemediateSafeRecommendations(1);
+    assert.equal(result.stoppedReason, 'github-rate-limited');
+    assert.equal(calls.abandoned.length, calls.generated.length);
+    assert.ok(calls.generated.length > 0, 'drafts had been written ahead');
+  });
+
   test('with the worker off nothing changes: blocked, manual and capped items stay out', async () => {
     delete process.env.LLM_WORKER_MODE;
     failedAttempts = new Map([['f4', 9]]);

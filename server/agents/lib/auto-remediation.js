@@ -55,6 +55,7 @@ import { isProtectedChange, splitProtectedQueueItems, splitProtectedFileEdits, p
 import { sanitizeForCustomer } from '../../lib/errors.js';
 import { verifyRecommendation, VERIFICATION_DECISION } from '../../generators/lib/verification-layer.js';
 import { needsTypeReview } from '../../generators/lib/content-type.js';
+import { alternateBlogsAndFixes, draftAheadCount, makeDraftAhead } from './draft-ahead.js';
 
 const SOURCE = 'auto-remediation';
 
@@ -812,12 +813,29 @@ export async function autoRemediateSafeRecommendations(siteId, {
   // rather than needing its own nested retry logic.
   // ON A BLOG DAY THE BLOGS RUN FIRST. The day's queue holds the blogs plus any high-priority fixes; ordered by score alone, a run of failing fixes (28 Nov: Zunkiree's
   // internal-links and FAQ drafts) used up the run's failure budget and its time, and the blogs behind them were "not reached". Stable: blogs keep their order, so do the fixes.
-  const workQueue = (blogDayMode() === 'blog' || promptDayMode() === 'prompt')
-    ? [...queue].sort((a, b) => Number(b.rec?.recommendation_type === 'blog-outline') - Number(a.rec?.recommendation_type === 'blog-outline'))
-    : [...queue];
+  // A PROMPT DAY alternates instead (owner, 2026-12-27: prompts and fixes both go out): it may hold up to 100 blogs, and with all of them first no fix was ever reached.
+  let workQueue = [...queue];
+  if (promptDayMode() === 'prompt') workQueue = alternateBlogsAndFixes(queue);
+  else if (blogDayMode() === 'blog') workQueue.sort((a, b) => Number(b.rec?.recommendation_type === 'blog-outline') - Number(a.rec?.recommendation_type === 'blog-outline'));
   // ACCOUNTABILITY: every item the selection chose must end the loop either attempted or with a recorded reason a person can act on.
   // `settled` holds the ids that did (attempted, or skipped/closed/blocked with the reason stored); the sweep after the loop records the rest.
   const settled = new Set();
+
+  const inWorkerContext = (rec, fn) => (workerMode() ? withWorkerContext(itemContext(site, rec, attempts.get(rec.finding_ids[0]), metricRows, { ranking: protectedPages.pages.has(normalizePageKey(rec.params?.page || rec.page)) }), fn) : fn());
+  const shipOptions = (rec) => ({ generatorId: rec.recommendation_type, params: rec.params, findingId: rec.finding_ids[0], source: SOURCE, findingOrigin: rec.detecting_agents?.[0] || null, waitForDesignAgent: true, batchBranch: branchName, site });
+  // The next items' drafts are written while the current one is published (draft-ahead.js). Only with the worker, whose lanes would otherwise sit idle.
+  const draftAhead = makeDraftAhead({
+    ahead: workerMode() ? draftAheadCount() : 0,
+    targetOf: (rec) => { const page = rec.params?.page || rec.page; return page ? (resolveFile(site, page) || normalizePageKey(page)) : null; },
+    // The same two checks the item gets at its own turn, so nothing is written for an item the loop is going to skip.
+    write: async (rec) => {
+      if ((await verifyRecommendation(rec, { site, resolveSource: pageSourceResolver || undefined })).decision !== VERIFICATION_DECISION.STILL_VALID) return null;
+      if (preconditionsEnforced && !(await checkPreconditions({ site, siteId, actionType: rec.recommendation_type, generatorId: rec.recommendation_type, params: rec.params || {}, pageUrl: rec.params?.page || rec.page || null }).catch(() => ({ ok: true }))).ok) return null;
+      // A full day or a busy moment is not the item's answer: it is simply written at its turn.
+      return inWorkerContext(rec, () => writeDraft(siteId, shipOptions(rec))).catch((err) => { if (isCeilingError(err) || isInfrastructureFailure(err)) return null; throw err; });
+    },
+  });
+  const AHEAD_MIN_LEFT_MS = 10 * 60_000; // no draft is started that may not get its turn before the time limit
 
   for (let cursor = 0; cursor < workQueue.length; cursor++) {
     const rec = workQueue[cursor].rec;
@@ -987,24 +1005,20 @@ export async function autoRemediateSafeRecommendations(siteId, {
       // second pass's real outcome overwrote the first's — caught by this
       // session's own test suite expecting exactly one generateDraft call
       // per shipped recommendation and observing two.
-      const forItem = workerMode() ? (fn) => withWorkerContext(itemContext(site, rec, attempts.get(rec.finding_ids[0]), metricRows, { ranking: protectedPages.pages.has(normalizePageKey(rec.params?.page || rec.page)) }), fn) : (fn) => fn();
-      const approved = await forItem(() => shipDraftForRecommendation(siteId, {
-        generatorId: rec.recommendation_type, params: rec.params,
-        findingId: rec.finding_ids[0], source: SOURCE, findingOrigin: rec.detecting_agents?.[0] || null,
-        // Unattended cron pass, not a user's click — worth waiting out a
-        // same-site design-profile derivation so today's run can ship a real
-        // PR instead of only unblocking tomorrow's. See design-drift.js's
-        // DESIGN_AGENT_WAIT_MS.
-        waitForDesignAgent: true,
+      const prepared = draftAhead.take(rec);
+      draftAhead.start(workQueue, cursor, (next, waiting) => !settled.has(next.id) && !quarantinedGenerators.has(next.recommendation_type)
+        && (!deadlineAt || deadlineAt - Date.now() > AHEAD_MIN_LEFT_MS) && !getLastKnownRateLimit(site).low
+        && (urgentIds.has(next.id) || attempted - highAttempted - lost + waiting < remaining));
+      // shipOptions' waitForDesignAgent: an unattended cron pass, not a user's click, so worth waiting out a same-site design-profile derivation
+      // so today's run can ship a real PR instead of only unblocking tomorrow's (design-drift.js's DESIGN_AGENT_WAIT_MS). Its batchBranch lets
+      // draftShipState tell a live commit on THIS run's branch from a ghost on a prior day's (see lib/draft-ship-state.js).
+      const approved = await inWorkerContext(rec, () => shipDraftForRecommendation(siteId, {
+        ...shipOptions(rec), prepared,
         deferPr: true,
-        // Lets draftShipState tell a live commit on THIS run's branch from a
-        // ghost on a prior day's (see lib/draft-ship-state.js).
-        batchBranch: branchName,
         // Owner, 2026-12-23: only a review-first site (MOBILISE) waits for approval. Every other site's fix goes straight into its PR,
         // ranking pages included; a person still merges that PR.
         reviewFirst,
         holdUnknownPageType: false, keepRefused: true,
-        site,
       }));
 
       // A review-first site's draft is waiting for its client: it used one slot of today's budget (so the daily limit still means
@@ -1209,6 +1223,9 @@ export async function autoRemediateSafeRecommendations(siteId, {
       console.warn(`[auto-remediation] ${clientLabel} ${isRefusal ? 'declined to draft' : 'could not auto-fix'} recommendation ${rec.id} (${rec.recommendation_type}), leaving it open:`, err.message, ...(!isRefusal && err instanceof TypeError ? [`\n${String(err.stack || '').split('\n').slice(1, 5).join('\n')}`] : []));
     }
   }
+
+  // Written ahead but never reached: a waiting draft would claim its finding, so it is set aside and written again at its turn.
+  for (const d of await draftAhead.leftovers()) await markDraftAbandoned(siteId, d.id, 'draft-reset', null).catch(() => {});
 
   // THE SWEEP: items the selection chose that the loop never settled (it stopped first: time limit, rate limit, ceiling, circuit breaker, or the budget ran out
   // before their turn). Each gets a recorded reason, so no selected item is ever silently dropped.
@@ -1565,12 +1582,12 @@ export async function shipDraftForRecommendation(siteId, options) {
       // The refused draft has to go first: generateDraft would hand the same one straight back.
       if (made.draft) await markDraftAbandoned(siteId, made.draft.id, `Refused, rewritten with its correction: ${sanitizeForCustomer(err.message, err.reason || 'refused')}`.slice(0, 500), null).catch(() => {});
       console.log(`[auto-remediation] site ${siteId} ${opts.generatorId}: ${err.reason || 'refused'} — rewriting with the correction (${rewrites + 1}/${REWRITE_ROUNDS})`);
-      opts = { ...opts, params: { ...(opts.params || {}), designRepairOf: made.draft?.id, designRepairs: rewrites + 1, designCorrections: repairCorrection(err.message) } };
+      opts = { ...opts, prepared: null, params: { ...(opts.params || {}), designRepairOf: made.draft?.id, designRepairs: rewrites + 1, designCorrections: repairCorrection(err.message) } };
     }
   }
 }
 
-async function draftAndShip(siteId, { generatorId, params, findingId, source, findingOrigin = null, memoryRefId = null, waitForDesignAgent = false, deferPr = false, batchBranch = null, reviewFirst = false, holdUnknownPageType = false, site = null }, made) {
+async function writeDraft(siteId, { generatorId, params, findingId, source, findingOrigin = null, memoryRefId = null, waitForDesignAgent = false, batchBranch = null, site = null }) {
   // A page another open pull request already changes is refused at push time (open-pr-collision-gate.js), so it is asked BEFORE the text is written, not after.
   const pageFile = site && params?.page ? resolveFile(site, params.page) : null;
   if (pageFile) {
@@ -1578,7 +1595,12 @@ async function draftAndShip(siteId, { generatorId, params, findingId, source, fi
     if (!free.ok) throw Object.assign(new Error(free.error), { refusal: true, temporary: true, userFacing: true, status: 409, reason: free.reason });
   }
 
-  const draft = await generateDraft(siteId, { generatorId, params, source, findingOrigin, findingId, memoryRefId, waitForDesignAgent });
+  return generateDraft(siteId, { generatorId, params, source, findingOrigin, findingId, memoryRefId, waitForDesignAgent });
+}
+
+async function draftAndShip(siteId, { generatorId, prepared = null, params, findingId, source, findingOrigin = null, memoryRefId = null, waitForDesignAgent = false, deferPr = false, batchBranch = null, reviewFirst = false, holdUnknownPageType = false, site = null }, made) {
+  // Written ahead of its turn (draft-ahead.js), or written now.
+  const draft = (await prepared) || await writeDraft(siteId, { generatorId, params, findingId, source, findingOrigin, memoryRefId, waitForDesignAgent, batchBranch, site });
   made.draft = draft;
 
   // An internal-links draft with nothing to add because the page already links to every candidate is an ANSWER, not a draft to ship. It used to go on to
