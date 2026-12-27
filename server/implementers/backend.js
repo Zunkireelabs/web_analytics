@@ -1,5 +1,6 @@
 import { enrichSuggestionsWithMeta } from './lib/target-meta.js';
 import { liveRelatedGuidesTemplate } from './lib/related-guides-derive.js';
+import { relatedTemplatesFor } from './lib/card-styles.js';
 import { standardPlacementFor } from './lib/section-order.js';
 import { documentQaPlacement, DOCUMENT_QA_TEMPLATE, placeInImportedBody, layoutPrintsBodyBelowFooter } from './lib/expand-placement.js';
 import { resolveFile, resolveActionFile, resolveLineKeys, resolveSiteRootFile, resolveMarkers, resolveLinkDataSources, isPageMapped, MARKER_FIELD_BY_ACTION_TYPE } from './lib/url-file-map.js';
@@ -1686,6 +1687,12 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
   if (draft.action_type === 'internal-links' && !markdownNative && !componentTemplatesForMerge?.relatedGuidesCard && !componentTemplatesForMerge?.relatedGuidesStandard) {
     const live = await liveRelatedGuidesTemplate(site, page);
     if (live) componentTemplatesForMerge = { ...componentTemplatesForMerge, ...live };
+  }
+  if (draft.action_type === 'internal-links' && !markdownNative && page && componentTemplatesForMerge?.relatedGuidesCard) {
+    const url = (await resolveStylePageUrl(site, page).catch(() => ({ url: null }))).url || page;
+    const fit = await relatedTemplatesFor(new URL(url, `${siteOriginFor(site)}/`).href, componentTemplatesForMerge);
+    if (!fit.ok) return fit;
+    componentTemplatesForMerge = fit.templates;
   }
   if (draft.action_type === 'internal-links' && (componentTemplatesForMerge?.relatedGuidesCard || componentTemplatesForMerge?.relatedGuidesStandard) && Array.isArray(draft.content?.suggestions)) {
     // A card whose article could not be read has no picture, summary or real title (Admizz PR #170: one bare card), so it is left out; with none left the draft waits.
