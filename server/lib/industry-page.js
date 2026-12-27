@@ -41,6 +41,17 @@ export function upcomingDates(keyDates, now = new Date(), limit = 3) {
     .map((d) => ({ month: monthName(d.month), title: d.title, advice: d.advice }));
 }
 
+/**
+ * Pure. What GA4 says about conversions (its key events). convertDone needs a month of measuring: the first recorded
+ * conversion is 30+ days old and there is still at least one in the last 30 days.
+ */
+export function conversionSummary({ days = 0, visits = 0, conversions = 0, trackedDays = 0 } = {}) {
+  if (!days) return { done: false, measure: null, note: 'Visitor data is not connected yet, so we cannot measure whether visitors convert.' };
+  if (!conversions) return { done: false, measure: null, note: 'No conversions recorded in the last 30 days. Mark your demo or contact form event as a key event in Google Analytics.' };
+  const rate = conversions <= visits ? ` (${((conversions / visits) * 100).toFixed(1)}%)` : '';
+  return { done: trackedDays >= 30, measure: `${conversions} conversion${conversions === 1 ? '' : 's'} from ${visits} visit${visits === 1 ? '' : 's'} in the last 30 days${rate}`, note: null };
+}
+
 /** Pure. Four stages in order; the current one is the first not done. Convert is never "done" without visitor data. */
 export function stageProgress(stages, { foundDone, trustedDone, convertDone }) {
   const done = [foundDone, trustedDone, convertDone === true, false];
@@ -96,7 +107,7 @@ export async function buildIndustryPage(siteId, { deps = {}, now = new Date() } 
   const set = await getIndustrySet(ind.industry, { query });
   const out = { available: true, industry: ind.industry, label: set?.label || ind.industry, subIndustry: ind.subIndustry, confidence: ind.confidence, source: ind.source, agreeing: ind.agreeing };
 
-  const [pagesQ, qRows, periodQ, recsQ, aiQ, trustQ, clusterQ, radarQ, histQ, postQ] = await Promise.all([
+  const [pagesQ, qRows, periodQ, recsQ, aiQ, trustQ, clusterQ, radarQ, histQ, convQ] = await Promise.all([
     query('SELECT count(*)::int AS n FROM page_inventory WHERE site_id = $1', [siteId]),
     query(`SELECT query, SUM(impressions)::int AS impressions, (SUM(position * impressions) / NULLIF(SUM(impressions), 0))::float AS position
              FROM gsc_query_page WHERE site_id = $1 AND date >= CURRENT_DATE - 90 GROUP BY query HAVING SUM(impressions) > 0`, [siteId]),
@@ -112,10 +123,16 @@ export async function buildIndustryPage(siteId, { deps = {}, now = new Date() } 
            SELECT count(*) FILTER (WHERE r.mentioned)::int AS named, count(*)::int AS total, (SELECT d FROM last) AS as_of
              FROM ai_prompt_runs r WHERE r.site_id = $1 AND r.run_date > (SELECT d FROM last) - 14`, [siteId]),
     query(`SELECT count(*)::int AS ran FROM agent_runs WHERE site_id = $1 AND agent_id = 'trust-compliance' AND status = 'ok'`, [siteId]),
-    query('SELECT cluster_name, keywords_json, avg_impressions, avg_position FROM keyword_clusters WHERE site_id = $1', [siteId]),
+    // keyword_clusters is append-only per run: only the newest row of each topic counts.
+    query(`SELECT DISTINCT ON (lower(cluster_name)) cluster_name, keywords_json, avg_impressions, avg_position
+             FROM keyword_clusters WHERE site_id = $1 ORDER BY lower(cluster_name), created_at DESC`, [siteId]),
     query(`SELECT facts FROM agent_runs WHERE site_id = $1 AND agent_id = 'trend-radar' AND status = 'ok' ORDER BY created_at DESC LIMIT 1`, [siteId]),
     query(`SELECT query, date, impressions FROM gsc_query_page WHERE site_id = $1 AND date >= CURRENT_DATE - 90`, [siteId]).catch(() => ({ rows: [] })),
-    query('SELECT count(*)::int AS n FROM posthog_daily WHERE site_id = $1', [siteId]).catch(() => ({ rows: [{ n: 0 }] })),
+    query(`SELECT count(*) FILTER (WHERE date >= CURRENT_DATE - 30)::int AS days,
+                  COALESCE(SUM(sessions) FILTER (WHERE date >= CURRENT_DATE - 30), 0)::int AS visits,
+                  COALESCE(SUM(conversions) FILTER (WHERE date >= CURRENT_DATE - 30), 0)::int AS conversions,
+                  (CURRENT_DATE - MIN(date) FILTER (WHERE conversions > 0))::int AS "trackedDays"
+             FROM ga4_daily WHERE site_id = $1`, [siteId]),
   ]);
 
   const pagesRead = pagesQ.rows[0]?.n || 0;
@@ -140,9 +157,10 @@ export async function buildIndustryPage(siteId, { deps = {}, now = new Date() } 
   const trustRan = (trustQ.rows[0]?.ran || 0) > 0;
   const trustOpen = recsQ.rows.some((r) => (r.detecting_agents || []).includes('trust-compliance') && r.priority !== 'low');
   const trustedDone = foundDone && trustRan && !trustOpen;
-  const hasVisitorData = (postQ.rows[0]?.n || 0) > 0;
-  out.stages = stageProgress(set?.stages || [], { foundDone, trustedDone, convertDone: false });
-  out.stageNote = out.stages.find((s) => s.state === 'now')?.key === 'convert' && !hasVisitorData ? 'Visitor data is not connected yet, so we cannot measure whether visitors convert.' : null;
+  const conv = conversionSummary(convQ.rows[0]);
+  out.stages = stageProgress(set?.stages || [], { foundDone, trustedDone, convertDone: conv.done });
+  if (conv.measure) out.stages = out.stages.map((s) => (s.key === 'convert' ? { ...s, measure: conv.measure } : s));
+  out.stageNote = out.stages.find((s) => s.state === 'now')?.key === 'convert' ? conv.note : null;
 
   // what is moving: only with two comparable periods of history
   if (period.history_days >= MIN_HISTORY_DAYS) {

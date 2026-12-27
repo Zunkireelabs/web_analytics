@@ -113,7 +113,7 @@ export default function Industry() {
               {d.stages.map((s, i) => (
                 <div className={`ind-sp ${s.state}`} key={s.key}>
                   <span className="dot">{s.state === 'done' ? '✓' : i + 1}</span>
-                  <b>{s.title}</b><p>{s.description}</p>
+                  <b>{s.title}</b><p>{s.description}{s.measure && <><br /><strong>{s.measure}</strong></>}</p>
                   <span className={`ind-pill ${s.state}`}>{s.state === 'done' ? 'Done' : s.state === 'now' ? 'You are here' : 'Next'}</span>
                 </div>
               ))}
