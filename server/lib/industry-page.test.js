@@ -31,6 +31,16 @@ test('stage: first not-done stage is current; convert is never done without visi
   assert.deepEqual(stageProgress(st, { foundDone: false, trustedDone: false, convertDone: false }).map((s) => s.state), ['now', 'next', 'next', 'next']);
 });
 
+const { conversionSummary } = await import('./industry-page.js');
+test('conversions: no data, nothing recorded, too new, and a month of measuring', () => {
+  assert.match(conversionSummary({ days: 0 }).note, /not connected/);
+  assert.match(conversionSummary({ days: 30, visits: 840 }).note, /key event/);
+  const early = conversionSummary({ days: 30, visits: 840, conversions: 12, trackedDays: 10 });
+  assert.equal(early.done, false);
+  assert.equal(early.measure, '12 conversions from 840 visits in the last 30 days (1.4%)');
+  assert.equal(conversionSummary({ days: 30, visits: 840, conversions: 12, trackedDays: 45 }).done, true);
+});
+
 const { plainMove } = await import('./industry-page.js');
 const rec = (issue, reason, a) => ({ issue, reason, detecting_agents: [a] });
 test('moves read as plain actions', () => {
