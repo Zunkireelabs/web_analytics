@@ -132,7 +132,7 @@ async def get_outlook(client: Client = Depends(get_active_client), session: Asyn
         "status": "ok", "keywordGate": {"open": gate_open, "reason": gate_reason}, "forecast": forecast, "lastWeek": last_rows or None,
         "issues": [_issue(i, resolved) for i in issues],
         "industry": await field_outlook(session, client, as_of),
-        # The score is not a calibrated probability, so no percentage. actionable: may become a task (app/predict/keywords.py task_gate).
+        # The score is not a calibrated probability, so no percentage. actionable: passed task_gate (reported only; tasks do not require it).
         "keywords": [{"keyword": k.keyword, "position": _num(k.position), "gainClicks": k.gain_clicks, "likelihoodPct": None,
                       "confidenceBasis": UNCALIBRATED,
                       "actionable": gate_open and float(k.likelihood) >= keyword_model.FLAG_AT} for k in kws],

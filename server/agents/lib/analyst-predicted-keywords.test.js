@@ -45,11 +45,3 @@ test('a keyword a page already shows for is added to that page, even on a landin
   assert.equal(added[0].riskTier, 'safe');
   assert.deepEqual(added[0].params, { page: 'https://x.com/blog/office-moving', query: 'office movers' });
 });
-
-test('a keyword the Analyst has not cleared (gate shut, or an older Analyst) never becomes a task', async () => {
-  const { created } = await queuePredictedKeywords({ id: 1 }, {
-    outlook: async () => ({ status: 'ok', keywords: [{ keyword: 'a', actionable: false }, { keyword: 'b' }] }),
-    judge: async () => { throw new Error('nothing to judge'); },
-  });
-  assert.equal(created, 0);
-});
