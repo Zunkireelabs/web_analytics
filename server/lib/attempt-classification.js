@@ -130,6 +130,7 @@ const TRANSIENT_REASON_CODES = new Set([
   // on it (faq-render-mode.js's checkSchemaOnlyFaqMatchesVisible). The page was
   // unreachable, not the item's fault; try again later.
   'faq-schema-unverifiable',
+  'target-page-unreadable', // backend.js: the related articles could not be read for their cards
 ]);
 
 // The live page this item's design is compared against could not be read right

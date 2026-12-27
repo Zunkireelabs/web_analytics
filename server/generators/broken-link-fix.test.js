@@ -10,6 +10,10 @@ mock.module(resolve('../implementers/lib/github-ops.js'), {
   namedExports: { baseBranch: () => 'main' },
 });
 
+const fetched = [];
+mock.module(resolve('../agents/lib/page-content.js'), {
+  namedExports: { analyzePageUrl: async (url) => { fetched.push(url); return url.endsWith('/uk-guide-nepal') ? { ok: true, analysis: { wasRedirected: false } } : { ok: false, error: '404' }; } },
+});
 const { generate, meta, verifyCurrentState } = await import('./broken-link-fix.js');
 
 describe('broken-link-fix generator', () => {
@@ -26,6 +30,15 @@ describe('broken-link-fix generator', () => {
       params: { page: 'https://example.com/a', href: '/dead', sourcePages: ['https://example.com/a', 'https://example.com/b'] },
     });
     assert.deepEqual(content.sourcePages, ['https://example.com/a', 'https://example.com/b']);
+  });
+
+  test('a link that is only wrong in its capital letters is corrected, and only when the lower-case page is real', async () => {
+    const page = 'https://example.com/a';
+    assert.equal((await generate({ params: { page, href: 'https://example.com/uk-guide-Nepal' } })).content.replacement, '/uk-guide-nepal');
+    assert.equal('replacement' in (await generate({ params: { page, href: 'https://example.com/Gone' } })).content, false);
+    fetched.length = 0;
+    assert.equal('replacement' in (await generate({ params: { page, href: 'https://other.example/UK-Guide-Nepal' } })).content, false);
+    assert.deepEqual(fetched, [], 'another site is never asked');
   });
 
   test('requires page', async () => {

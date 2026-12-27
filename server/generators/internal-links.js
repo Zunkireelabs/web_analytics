@@ -17,12 +17,38 @@ export const meta = {
 };
 
 const CANDIDATE_LIMIT = 30;
+const MIN_CARDS = 3; // the links are drawn as a row of cards: one alone looks unfinished
 const DEFAULT_WINDOW_DAYS = 90;
 
 function defaultRange() {
   const end = new Date().toISOString().slice(0, 10);
   const start = new Date(Date.now() - DEFAULT_WINDOW_DAYS * 86400000).toISOString().slice(0, 10);
   return { start, end };
+}
+
+/** Real candidate targets only, never the source page itself. */
+function linkCandidates(site, page, otherPagesRaw) {
+  const candidates = [...filterByScope(filterOwnDomainPages(otherPagesRaw, ownDomains(site)), site)
+    .map((p) => p.dim_value), ...crossSiteLinkTargets(site)]
+    .filter((url, i, all) => url !== page && all.indexOf(url) === i && targetFits(page, url));
+  // Publishing refuses a link the site's page map cannot resolve (an unmapped /de/ home page), so it is never offered. Configured cross-site links are kept.
+  const map = site?.url_file_map;
+  if (!map || !(Object.keys(map.pages || {}).length || (map.patterns || []).length)) return candidates;
+  const external = new Set(crossSiteLinkTargets(site));
+  return candidates.filter((url) => external.has(url) || isPageMapped(site, url, 'internal-links'));
+}
+
+/** Fills the row of cards with other related pages. Best effort: the links already chosen ship without it. */
+async function moreRelatedPages({ siteId, page, bodyText, pages, need }) {
+  if (!pages.length) return [];
+  try {
+    const system = 'You are an SEO editor. Given a page\'s real body text and a list of the site\'s other REAL page URLs, choose the pages a reader of this page would want next. ' +
+      'Choose ONLY from the list, and only pages about a closely related subject: fewer, or none, rather than an unrelated one. Best first. Respond with ONLY a JSON array of URLs.';
+    const picked = await callLLMForJson(system, `Source page text: ${untrustedPageText(bodyText.slice(0, 1500))}\n\nPages:\n${pages.join('\n')}`, { task: 'content', maxTokens: 300, generatorId: meta.id, siteId, pageUrl: page });
+    const urls = [...new Set(Array.isArray(picked) ? picked : [])].filter((url) => pages.includes(url)).slice(0, need);
+    const read = await Promise.all(urls.map(async (url) => ({ url, r: await analyzePageUrl(url).catch(() => null) })));
+    return read.filter(({ r }) => r?.ok && r.analysis.title).map(({ url, r }) => ({ anchorText: r.analysis.title, targetUrl: url, targetTitle: r.analysis.title, rationale: 'Related reading for this page.' }));
+  } catch { return []; }
 }
 
 // params: { page: string, start?: string, end?: string, mustLinkTo?: string }
@@ -58,16 +84,7 @@ export async function generate({ siteId, params }) {
     }
     candidates = [mustLinkTo];
   } else {
-    // Real candidate targets only — excludes the source page itself.
-    candidates = [...filterByScope(filterOwnDomainPages(otherPagesRaw, domain), site)
-      .map((p) => p.dim_value), ...crossSiteLinkTargets(site)]
-      .filter((url, i, all) => url !== page && all.indexOf(url) === i && targetFits(page, url));
-    // Publishing refuses a link the site's page map cannot resolve (an unmapped /de/ home page), so it is never offered. Configured cross-site links are kept.
-    const map = site?.url_file_map;
-    if (map && (Object.keys(map.pages || {}).length || (map.patterns || []).length)) {
-      const external = new Set(crossSiteLinkTargets(site));
-      candidates = candidates.filter((url) => external.has(url) || isPageMapped(site, url, 'internal-links'));
-    }
+    candidates = linkCandidates(site, page, otherPagesRaw);
   }
   // Targets the page ALREADY links to are never candidates: asking for them wastes a model call and ends as a draft that ships nothing ("already links to every suggested target").
   const linkedPaths = alreadyLinkedPaths(fetched.analysis?.internalLinks);
@@ -143,6 +160,11 @@ export async function generate({ siteId, params }) {
 
   if (!clean.length && !dropped) {
     return { content: { page, suggestions: [], note: 'None of the candidate pages is related closely enough to link to, so there is nothing to add.' }, summary: 'No related page to link to.' };
+  }
+
+  if (clean.length < MIN_CARDS) {
+    clean = [...clean, ...await moreRelatedPages({ siteId, page, bodyText: fetched.analysis.bodyText, need: MIN_CARDS - clean.length,
+      pages: linkCandidates(site, page, otherPagesRaw).filter((url) => !linkedPaths.has(pathKey(url)) && !real.some((s) => s.targetUrl === url)) })];
   }
 
   const content = { page, suggestions: clean, droppedHallucinated: dropped };

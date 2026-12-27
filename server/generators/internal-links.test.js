@@ -62,6 +62,15 @@ beforeEach(() => {
   ];
 });
 
+test('one good link is filled up to a row of three with real related pages, and invented or repeated ones are ignored', async () => {
+  rankingPages = ['boots', 'trails', 'socks', 'maps'].map((s) => ({ dim_value: `https://example.com/${s}` }));
+  pageFetch.analysis.title = 'Socks for hiking';
+  llmQueue = [[{ anchorText: 'hiking boots', targetUrl: 'https://example.com/boots', rationale: 'r' }],
+    ['https://example.com/boots', 'https://example.com/invented', 'https://example.com/socks', 'https://example.com/maps', 'https://example.com/trails']];
+  const { content } = await generate({ siteId: 1, params: { page: SOURCE } });
+  assert.deepEqual(content.suggestions.map((s) => s.targetUrl), ['boots', 'socks', 'maps'].map((s) => `https://example.com/${s}`));
+});
+
 describe('internal-links generator — contract', () => {
   test('meta.id matches the generatorId agents wire into recommendedAction', () => {
     assert.equal(meta.id, 'internal-links');

@@ -51,14 +51,15 @@ export function cardImage(site, image, targetUrl) {
   return palettes ? `data:image/svg+xml,${encodeURIComponent(gradientCoverSvg(targetUrl, { palettes }).trim())}` : null;
 }
 
-/** Adds `meta` to each suggestion that has a resolvable target. Never throws: a failed lookup leaves that suggestion without meta. */
-export async function enrichSuggestionsWithMeta(site, suggestions, { fetchHtml = guardedFetchHtml, origin = null } = {}) {
+/** Adds `meta` to each suggestion that has a resolvable target. Never throws: a lookup that fails twice leaves that suggestion without meta. */
+export async function enrichSuggestionsWithMeta(site, suggestions, { fetchHtml = guardedFetchHtml, origin = null, retryMs = 1500 } = {}) {
   const base = origin || (site?.website_domain ? (/^https?:\/\//i.test(site.website_domain) ? site.website_domain : `https://${site.website_domain}`) : null);
   return Promise.all((suggestions || []).map(async (s) => {
     if (!s?.targetUrl) return s;
     try {
       const abs = new URL(s.targetUrl, base || undefined).href;
-      const meta = parseTargetMeta(await fetchHtml(abs), abs);
+      const html = await fetchHtml(abs).catch(() => new Promise((r) => { setTimeout(r, retryMs); }).then(() => fetchHtml(abs)));
+      const meta = parseTargetMeta(html, abs);
       return { ...s, meta: { ...meta, image: cardImage(site, meta.image, abs) } };
     } catch { return s; }
   }));

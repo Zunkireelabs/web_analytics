@@ -1628,7 +1628,7 @@ const hasText = (v) => typeof v === 'string' && v.trim().length > 0;
 
 /** Pure. Internal-links through the template's verified cards (title, description, image, link) or related-links (title, link). null = none stored. */
 export function storedRelatedLinks(suggestions, stored, heading = 'Related guides') {
-  const items = suggestions.map((sg) => ({ url: sg.targetUrl, title: sg.meta?.title || sg.anchorText, text: sg.meta?.description || null, image: sg.meta?.image || null }));
+  const items = suggestions.map((sg) => ({ url: sg.targetUrl, title: sg.meta?.title || sg.targetTitle || sg.anchorText, text: sg.meta?.description || null, image: sg.meta?.image || null }));
   const tried = [];
   if (stored?.cards?.wrapper) {
     const r = renderComponent('cards', stored.cards, { heading, items });
@@ -1645,7 +1645,7 @@ export function storedRelatedLinks(suggestions, stored, heading = 'Related guide
 
 /** Pure. Internal-links through the platform's STANDARD cards (or plain related links when no item has a description), styled from this client's tokens. null when the tokens carry no look. */
 export function standardRelatedLinks(suggestions, tokens, heading = 'Related guides') {
-  const items = suggestions.map((sg) => ({ url: sg.targetUrl, title: sg.meta?.title || sg.anchorText, text: sg.meta?.description || null }));
+  const items = suggestions.map((sg) => ({ url: sg.targetUrl, title: sg.meta?.title || sg.targetTitle || sg.anchorText, text: sg.meta?.description || null }));
   const kind = items.every((i) => hasText(i.text)) ? 'cards' : 'related-links';
   const c = resolveComponent(kind, null, tokens);
   if (!c) return null;
@@ -1850,7 +1850,7 @@ function buildMergeValuesUnchecked(actionType, content, mode = 'visible', compon
     // platform standard card (componentTemplates.relatedGuidesStandard); otherwise exactly the plain list this has always produced.
     // One card per target page, however many anchor phrases the draft holds for it.
     const suggestions = [...new Map(content.suggestions.map((sg) => [sg.targetUrl, sg])).values()];
-    const items = suggestions.map((sg) => ({ url: sg.targetUrl, title: sg.meta?.title || sg.anchorText, description: sg.meta?.description || null, image: sg.meta?.image || null }));
+    const items = suggestions.map((sg) => ({ url: sg.targetUrl, title: sg.meta?.title || sg.targetTitle || sg.anchorText, description: sg.meta?.description || null, image: sg.meta?.image || null }));
     const ownCard = componentTemplates.relatedGuidesCard?.card && componentTemplates.relatedGuidesCard?.section ? renderRelatedGuides(componentTemplates.relatedGuidesCard, items) : null;
     if (ownCard?.ok) return { ok: true, builtFromSite: true, values: { links: withoutRepeatedHeading(ownCard.html, componentTemplates.relatedGuidesCard.heading, pageHtml) }, notes: [] };
     // The template's browser-verified native component (cards, else related links) comes before the platform standard card or the plain list.

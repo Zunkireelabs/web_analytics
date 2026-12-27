@@ -49,7 +49,7 @@ export async function resolveConvertedLandingPage(site, content, cfg, { filePath
     const hubFile = await readFile(site, cfg.hub.path, ref);
     if (hubFile) {
       const added = addHubCard(hubFile.content, card, cfg.hub.linkLabel);
-      if (added.ok) extraFiles.push({ path: cfg.hub.path, content: added.content, merge: (current) => { const r = addHubCard(current, card, cfg.hub.linkLabel); return r.ok ? r.content : null; } });
+      if (added.ok) extraFiles.push({ path: cfg.hub.path, content: added.content, adds: [{ kind: 'hub', card, linkLabel: cfg.hub.linkLabel }], merge: (current) => { const r = addHubCard(current, card, cfg.hub.linkLabel); return r.ok ? r.content : null; } });
       else notes.push(`The new page was not added to ${cfg.hub.path} (${added.reason}); add its card by hand.`);
     } else {
       const refHub = await readFile(site, cfg.hub.referencePage, ref);
@@ -60,7 +60,7 @@ export async function resolveConvertedLandingPage(site, content, cfg, { filePath
         const hub = buildHub({ reference: { page: refHub.content, head: refHubHead.content }, hub: cfg.hub, page: card, origin, today });
         if (!hub.ok) notes.push(`The listing page ${cfg.hub.path} was not created (${hub.error}); create it by hand.`);
         else {
-          extraFiles.push({ path: cfg.hub.path, content: hub.page, merge: (current) => { const r = addHubCard(current, card, cfg.hub.linkLabel); return r.ok ? r.content : null; } },
+          extraFiles.push({ path: cfg.hub.path, content: hub.page, adds: [{ kind: 'hub', card, linkLabel: cfg.hub.linkLabel }], merge: (current) => { const r = addHubCard(current, card, cfg.hub.linkLabel); return r.ok ? r.content : null; } },
             { path: `${headDir}/${hub.headIncludePath}`, content: hub.head });
           notes.push(`Created the listing page ${cfg.hub.path}, copied from ${cfg.hub.referencePage}.`);
         }
@@ -68,22 +68,22 @@ export async function resolveConvertedLandingPage(site, content, cfg, { filePath
     }
   }
   // Sitemap (the site keeps one by hand) and the navigation link: each is changed on top of the base branch here and re-merged on the batch branch when the file is applied.
-  const shared = async (path, label, change) => {
+  const shared = async (path, label, change, adds) => {
     const file = await readFile(site, path, ref);
     if (!file) { notes.push(`${label} ${path} was not found, so it was not updated.`); return; }
     const r = change(file.content);
     if (!r.ok) { notes.push(`${label} ${path} was not updated (${r.reason}); update it by hand.`); return; }
-    if (!r.already) extraFiles.push({ path, content: r.content, merge: (cur) => { const x = change(cur); return x.ok ? x.content : null; } });
+    if (!r.already) extraFiles.push({ path, content: r.content, adds, merge: (cur) => { const x = change(cur); return x.ok ? x.content : null; } });
   };
   if (cfg.sitemap) {
     const loc = (p) => `${origin}${p}`;
+    const urls = [...(cfg.hub ? [{ loc: loc(`/${cfg.hub.path.replace(/^src\//, '').replace(/index\.njk$/, '')}`), today, priority: '0.8' }] : []), { loc: loc(built.url), today }];
     await shared(cfg.sitemap, 'The sitemap', (xml) => {
       let r = { ok: true, content: xml, already: true };
-      if (cfg.hub) { const h = addSitemapUrl(r.content, { loc: loc(`/${cfg.hub.path.replace(/^src\//, '').replace(/index\.njk$/, '')}`), today, priority: '0.8' }); if (!h.ok) return h; r = { ok: true, content: h.content, already: r.already && h.already }; }
-      const pg = addSitemapUrl(r.content, { loc: loc(built.url), today }); if (!pg.ok) return pg;
-      return { ok: true, content: pg.content, already: r.already && pg.already };
-    });
+      for (const url of urls) { const u = addSitemapUrl(r.content, url); if (!u.ok) return u; r = { ok: true, content: u.content, already: r.already && u.already }; }
+      return r;
+    }, urls.map((url) => ({ kind: 'sitemap', url })));
   }
-  if (cfg.nav) await shared(cfg.nav.file, 'The footer', (nav) => addNavLink(nav, cfg.nav));
+  if (cfg.nav) await shared(cfg.nav.file, 'The footer', (nav) => addNavLink(nav, cfg.nav), [{ kind: 'nav', nav: cfg.nav }]);
   return { ok: true, filePath, body: built.page, contentFormat: 'html-page', extraFiles, notes };
 }

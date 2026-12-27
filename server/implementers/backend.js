@@ -1052,7 +1052,9 @@ export function partitionSourcePagesByOwnDomain(site, sourcePages) {
 }
 
 export async function computeBrokenLinkFixMerge(site, draft, beforeRef) {
-  const href = draft.content.href;
+  const { href, replacement } = draft.content;
+  // A link that is only wrong in its capital letters is corrected; any other dead link is removed.
+  const fixLink = (text) => { const r = replacement ? rewriteHref(text, href, replacement) : null; return r?.ok ? { ...r, after: replacement } : { ...stripLink(text, href), after: null }; };
   // Back-compat: a draft persisted before this change has no sourcePages
   // key at all — fall back to the single `page` field, same effective
   // behavior as today for those drafts.
@@ -1089,13 +1091,13 @@ export async function computeBrokenLinkFixMerge(site, draft, beforeRef) {
         if (conflict) {
           attempted.push({ page, filePath, matchedVia: 'source-page', reason: conflict.reason, error: conflict.error });
         } else {
-          const stripped = stripLink(file.content, href);
+          const stripped = fixLink(file.content);
           if (!stripped.ok) {
             attempted.push({ page, filePath, matchedVia: 'source-page', reason: stripped.reason, error: stripped.error });
           } else {
             files.push({
               filePath, oldContent: file.content, newContent: stripped.newContent,
-              changedRegions: [{ field: 'href', before: href, after: null }],
+              changedRegions: [{ field: 'href', before: href, after: stripped.after }],
               matchedVia: 'source-page', matchedFrom: page,
             });
           }
@@ -1244,11 +1246,11 @@ export async function computeBrokenLinkFixMerge(site, draft, beforeRef) {
     if (!file) { attempted.push({ filePath, matchedVia: 'repo-local-search', reason: 'file-not-found' }); continue; }
     const conflict = detectConflictMarkers(file.content);
     if (conflict) { attempted.push({ filePath, matchedVia: 'repo-local-search', reason: conflict.reason, error: conflict.error }); continue; }
-    const stripped = stripLink(file.content, href);
+    const stripped = fixLink(file.content);
     if (!stripped.ok) { attempted.push({ filePath, matchedVia: 'repo-local-search', reason: stripped.reason, error: stripped.error }); continue; }
     files.push({
       filePath, oldContent: file.content, newContent: stripped.newContent,
-      changedRegions: [{ field: 'href', before: href, after: null }],
+      changedRegions: [{ field: 'href', before: href, after: stripped.after }],
       matchedVia: 'repo-local-search',
     });
   }
@@ -1686,7 +1688,10 @@ async function computeMarkerMerge(site, draft, renderModeOverride, beforeRef = b
     if (live) componentTemplatesForMerge = { ...componentTemplatesForMerge, ...live };
   }
   if (draft.action_type === 'internal-links' && (componentTemplatesForMerge?.relatedGuidesCard || componentTemplatesForMerge?.relatedGuidesStandard) && Array.isArray(draft.content?.suggestions)) {
-    contentForBuild = { ...draft.content, suggestions: await enrichSuggestionsWithMeta(site, draft.content.suggestions) };
+    // A card whose article could not be read has no picture, summary or real title (Admizz PR #170: one bare card), so it is left out; with none left the draft waits.
+    const readable = (await enrichSuggestionsWithMeta(site, draft.content.suggestions)).filter((s) => s.meta?.title);
+    if (!readable.length && draft.content.suggestions.length) return { ok: false, reason: 'target-page-unreadable', error: 'The related articles could not be read just now, so their cards would have no picture or summary. Nothing was written. Try again in a moment.' };
+    contentForBuild = { ...draft.content, suggestions: readable };
   }
   // The LIVE page is the design evidence for grounding the block (page-design-match.js); best effort, the page file is the fallback.
   let pageHtml = null;
