@@ -1,3 +1,4 @@
+import { withSummaryContext } from './lib/run-summary.js';
 import { getAgent } from './registry.js';
 import { saveAgentRun } from '../store/agent-runs.js';
 import { emitAgentStart, emitAgentDone } from './lib/activity-bus.js';
@@ -57,15 +58,16 @@ export async function runAgent(id, input, { persist = true, dryRun = false } = {
   const providerFailuresBefore = providerFailureCount();
   emitAgentStart(input.siteId, agent.meta.id);
   let output;
+  let pendingSummary = null;
   try {
     // `dryRun` (NOT `persist`) is what makes a run side-effect free: persist:false
     // only skips the agent_runs row and is used by real runs too (bulk-audit
     // chunks, the on-demand re-check). The agent sees it as an input flag, and
     // shared store helpers see it through the dry-run context. `input` itself
     // stays untouched so the stored run input is exactly what the caller asked for.
-    output = dryRun
-      ? await runAsDryRun(() => agent.run({ ...input, dryRun: true }))
-      : await agent.run(input);
+    ({ output, pendingSummary } = await withSummaryContext(() => (dryRun
+      ? runAsDryRun(() => agent.run({ ...input, dryRun: true }))
+      : agent.run(input))));
   } catch (err) {
     const tookMs = Date.now() - startedAt;
     // A browser agent that found every browser slot busy did nothing wrong and nothing is broken: it is recorded as skipped, so it
@@ -102,7 +104,7 @@ export async function runAgent(id, input, { persist = true, dryRun = false } = {
   if (persist) {
     await saveAgentRun({
       siteId: input.siteId, agentId: agent.meta.id, agentVersion: agent.meta.version,
-      input, status: output.status || 'ok', facts: output.facts ?? null,
+      input: pendingSummary ? { ...input, pendingSummary } : input, status: output.status || 'ok', facts: output.facts ?? null,
       narrative: output.narrative ?? null, error: insufficientDataReason(output), tookMs,
     }).catch((e) => console.error(`[agents] failed to persist run for "${id}":`, e.message));
   }

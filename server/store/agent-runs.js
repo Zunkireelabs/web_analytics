@@ -39,6 +39,21 @@ export async function getLatestAgentRuns(siteId, agentIds) {
   return rows;
 }
 
+// Runs whose summary was left for worker hours (agents/lib/run-summary.js): only each agent's newest run per project, from the last two days.
+export async function listRunsAwaitingSummary() {
+  const { rows } = await query(
+    `SELECT id, site_id, facts, input->'pendingSummary' AS pending FROM agent_runs
+      WHERE id IN (SELECT DISTINCT ON (site_id, agent_id) id FROM agent_runs
+                    WHERE created_at > now() - interval '2 days' ORDER BY site_id, agent_id, created_at DESC)
+        AND status = 'ok' AND input ? 'pendingSummary'
+      ORDER BY created_at DESC`);
+  return rows;
+}
+
+export async function saveRunSummary(id, narrative) {
+  await query("UPDATE agent_runs SET narrative = $2, input = input - 'pendingSummary' WHERE id = $1", [id, narrative]);
+}
+
 // Both queries below pick each agent's newest run by id FIRST: with the jsonb expressions in the same SELECT as DISTINCT ON, Postgres
 // unpacked `facts` for every past run before discarding it (production: 430-4400 ms, 12-21 ms this way).
 const LATEST_RUN_IDS = `SELECT DISTINCT ON (agent_id) id FROM agent_runs

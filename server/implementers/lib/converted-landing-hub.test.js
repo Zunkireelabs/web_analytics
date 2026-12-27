@@ -55,6 +55,12 @@ test('buildHub copies the reference hub with the new page as first card', () => 
   assert.equal(r.headIncludePath, 'heads/solutions-index.njk');
 });
 
+test('buildHub points at the reference hub\'s own stylesheet, and keeps ../ addresses', () => {
+  const r = buildHub({ reference: { page, head: `${head}\n<script src="../analytics.js"></script>\n<link rel="stylesheet" href="style.css">` }, hub, page: card, origin });
+  assert.match(r.head, /href="\.\.\/locations\/style\.css"/);
+  assert.match(r.head, /src="\.\.\/analytics\.js"/);
+});
+
 test('addHubCard adds once and keeps earlier cards', () => {
   const r = buildHub({ reference: { page, head }, hub, page: card, origin });
   const a = addHubCard(r.page, { slug: 'second', title: 'Second', description: 'd' });

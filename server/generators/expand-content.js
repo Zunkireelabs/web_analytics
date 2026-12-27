@@ -45,7 +45,9 @@ const SYSTEM_GENERAL = 'You are a content strategist. Given a page\'s real body 
   '2-3 additional body sections covering real subtopics the page text does not yet cover. Each section is a ' +
   'subheading plus 1-2 grounded paragraphs. Write each subheading as natural English: never paste the search query into it word for word when that reads wrong. Ground every claim ONLY in the page text and query given — never ' +
   'invent a feature, price, policy, or fact not present in the excerpt. Respond with ONLY a JSON array: ' +
-  '[{"heading": "...", "body": "..."}, ...]';
+  '[{"heading": "...", "body": "...", "points": [{"label": "...", "value": "..."}]}, ...]. ' +
+  '"points" is optional: 3-4 short facts that the section\'s own body states, as label and value (label up to 32 characters, value up to 22), using the same words and numbers as the body. ' +
+  'They are drawn as a small panel beside the text. Leave "points" out when the body has no such facts; never add a fact that is only in "points".';
 
 // No LLM call for freshness-date (see below): the prior prompt asked the
 // LLM to write a placeholder date, but content-scaffolding-guard.js's
@@ -84,6 +86,16 @@ const SYSTEM_COMPARISON = 'You are a content strategist. Given a page\'s real bo
   'same order (e.g. [{"feature": "...", "this_option": "...", "alternative": "..."}, ...]). Every table VALUE must be a short plain string, never markdown or HTML. ' +
   'Do NOT invent specific competitor names, brand names, or features not in the page text — use placeholders with guidance, and omit "table" entirely rather than fabricate rows. ' +
   'Respond with ONLY a JSON array: [{"heading": "...", "body": "...", "table": [...]}, ...] ("table" may be omitted per item)';
+
+// Every word and number of a point must be in the section's own body, so the panel can never carry a claim the text does not make. All or nothing: a half panel looks broken.
+export function sanitizePoints(points, body) {
+  if (!Array.isArray(points) || points.length < 3) return undefined;
+  const words = (t) => String(t).toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+  const said = new Set(words(body));
+  const rows = points.slice(0, 4).map((p) => ({ label: typeof p?.label === 'string' ? p.label.trim() : '', value: ['string', 'number'].includes(typeof p?.value) ? String(p.value).trim() : '' }));
+  const ok = rows.every((r) => r.label && r.value && r.label.length <= 32 && r.value.length <= 22 && !/[<>\[\]{}]/.test(r.label + r.value) && words(`${r.label} ${r.value}`).every((w) => said.has(w)));
+  return ok ? rows : undefined;
+}
 
 // Caps and validates the optional structured "table" field SYSTEM_COMPARISON
 // asks for above: an array of plain objects, every value a short string,
@@ -404,7 +416,7 @@ export async function generate({ siteId, params }) {
         .filter((s) => s && typeof s.heading === 'string' && typeof s.body === 'string')
         // 4 is the long-standing cap; a tenant's own structure can only tighten it.
         .slice(0, Math.min(4, structurePrior?.sectionCount?.max ?? 4))
-        .map((s) => ({ ...s, table: sanitizeTable(s.table) }));
+        .map((s) => ({ ...s, table: sanitizeTable(s.table), points: sanitizePoints(s.points, s.body) }));
     };
     sections = await draftSections(user);
     // Output guard (lib/output-guard.js): a section whose table has no header,

@@ -30,13 +30,13 @@ function fakeServer(script) {
   return new Promise((ok) => server.listen(0, '127.0.0.1', () => ok({ server, log, url: `http://127.0.0.1:${server.address().port}` })));
 }
 
-function startWorker(url) {
+function startWorker(url, { stub = null, env: extra = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'srw-deploy-test-'));
   const claude = join(dir, 'claude-stub.sh');
-  writeFileSync(claude, '#!/bin/sh\ncat >/dev/null\nprintf \'{"is_error":false,"result":"the written answer","usage":{"input_tokens":3,"output_tokens":4}}\'\n');
+  writeFileSync(claude, stub ? stub(dir) : '#!/bin/sh\ncat >/dev/null\nprintf \'{"is_error":false,"result":"the written answer","usage":{"input_tokens":3,"output_tokens":4}}\'\n');
   chmodSync(claude, 0o755);
   const child = spawn(process.execPath, [WORKER], {
-    env: { PATH: process.env.PATH, SUPERRANK_URL: url, LLM_WORKER_TOKEN: 'test-token', CLAUDE_BIN: claude, WORKER_CONCURRENCY: '1', WORKER_ID: 'deploy-test-1', WORKER_CLAUDE_CONFIG_DIR: 'default', HOME: dir },
+    env: { PATH: process.env.PATH, SUPERRANK_URL: url, LLM_WORKER_TOKEN: 'test-token', CLAUDE_BIN: claude, WORKER_CONCURRENCY: '1', WORKER_ID: 'deploy-test-1', WORKER_CLAUDE_CONFIG_DIR: 'default', HOME: dir, ...extra },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const out = []; child.stdout.on('data', (d) => out.push(String(d))); child.stderr.on('data', (d) => out.push(String(d)));
@@ -85,6 +85,35 @@ describe('the real worker process through a server deploy', () => {
       assert.ok(log.some((l) => l.path === '/release'), 'the worker gave back what a previous run was holding when it started');
       assert.ok(log.findIndex((l) => l.path === '/release') < log.findIndex((l) => l.path === '/claim'), 'and did so before claiming anything new');
     } finally { w.child.kill('SIGTERM'); await Promise.race([w.exited, new Promise((r) => setTimeout(r, 3000))]); w.child.kill('SIGKILL'); server.close(); }
+  });
+
+  // Signed out for the first two calls (the request, then one check), signed in from the third.
+  const signedOutTwice = (dir) => `#!/bin/sh\ncat >/dev/null\necho x >> "${dir}/calls"\nif [ $(wc -l < "${dir}/calls") -le 2 ]; then printf '{"is_error":true,"result":"Not logged in · Please run /login"}'; else printf '{"is_error":false,"result":"the written answer"}'; fi\n`;
+  const oneRequest = (log) => (path) => {
+    if (path !== '/claim') return { json: { ok: true, released: 1 } };
+    const answered = log().some((l) => l.path === '/requests/41/complete');
+    return { json: { requests: answered ? [] : [{ id: '41', siteId: 1, generatorId: 'blog-outline', system: 's', user: 'u', options: {} }] } };
+  };
+  test('signed out with WORKER_AUTH_RECOVERY=on: the request is given back uncharged, nothing is picked up, and work goes on after the sign-in', async () => {
+    let seen = []; const { server, log, url } = await fakeServer((...a) => oneRequest(() => seen)(...a)); seen = log;
+    const w = startWorker(url, { stub: signedOutTwice, env: { WORKER_AUTH_RECOVERY: 'on', WORKER_AUTH_CHECK_MS: '1500' } });
+    try {
+      assert.ok(await until(() => log.some((l) => l.path === '/requests/41/complete')), w.out.join(''));
+      const given = log.find((l) => l.path === '/release' && l.body.ids);
+      assert.deepEqual(given.body.ids, [41]);
+      assert.ok(!log.some((l) => l.path === '/requests/41/fail'), 'no attempt is charged');
+      const next = log.find((l) => l.path === '/claim' && l.at > given.at);
+      assert.ok(next.at - given.at >= 2500, 'no pick-up (which would report it online) while signed out');
+      assert.equal(w.child.exitCode, null);
+    } finally { w.child.kill('SIGTERM'); await Promise.race([w.exited, new Promise((r) => setTimeout(r, 3000))]); w.child.kill('SIGKILL'); server.close(); }
+  });
+  test('without the switch a signed-out worker stops with exit code 4, as before', async () => {
+    let seen = []; const { server, log, url } = await fakeServer((...a) => oneRequest(() => seen)(...a)); seen = log;
+    const w = startWorker(url, { stub: signedOutTwice });
+    try {
+      assert.equal(await Promise.race([w.exited, new Promise((r) => setTimeout(() => r('still-running'), 20_000))]), 4, w.out.join(''));
+      assert.ok(log.some((l) => l.path === '/requests/41/fail'));
+    } finally { w.child.kill('SIGKILL'); server.close(); }
   });
 
   test('a refused token (401) stops the worker with a clear message; it does not retry forever', async () => {

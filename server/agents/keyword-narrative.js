@@ -3,6 +3,7 @@ import { getLatestAgentRuns } from '../store/agent-runs.js';
 import { getQueryPageMetrics, getSiteById } from '../store/read.js';
 import { listConnectedSites } from '../job.js';
 import { callLLM } from '../llm.js';
+import { narrate } from './lib/run-summary.js';
 import { runAgent } from './runner.js';
 import { effortForGenerator } from './lib/page-content.js';
 import { evidenceWindow } from './lib/duplicate-evidence.js';
@@ -294,8 +295,7 @@ export async function run({ siteId }) {
   }
   const { facts, queryPageMetrics } = collected;
 
-  const narrative = await callLLM(SYSTEM_PROMPT, `Facts: ${JSON.stringify(facts)}`, { maxTokens: 400 })
-    .catch((err) => { console.warn('[agents] keyword-narrative narrative failed:', err.message); return null; });
+  const narrative = await narrate(SYSTEM_PROMPT, facts, { maxTokens: 400, label: 'keyword-narrative' });
 
   // NOT persisted here: run() cannot tell whether it was called with
   // persist:true (runner.js does not pass it in) — a persist:false/ad-hoc run

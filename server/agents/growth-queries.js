@@ -16,6 +16,7 @@ import { getConfiguredProviders } from './lib/model-providers/index.js';
 import { priorityByRank, impactFromPriority, makeFinding } from './lib/findings.js';
 import { effortForGenerator } from './lib/page-content.js';
 import { callLLM } from '../llm.js';
+import { narrate } from './lib/run-summary.js';
 
 // Generalizes ai-recommendation.js's discover-track-probe-verify shape to
 // REAL, evidence-grounded search queries (its own GSC data plus LLM
@@ -401,8 +402,7 @@ export async function run({ siteId, start, end }) {
     'and any queries that have started showing up in Google or AI assistants since content was drafted, write 2-3 ' +
     'sentences summarizing the state of play. Use ONLY the numbers given, never invent a query or percentage not ' +
     'present in the facts. Plain text, no markdown, no bullets.';
-  const narrative = await callLLM(system, `Facts: ${JSON.stringify(facts)}`, { maxTokens: 300 })
-    .catch((err) => { console.warn('[agents] growth-queries narrative failed:', err.message); return null; });
+  const narrative = await narrate(system, facts, { maxTokens: 300, label: 'growth-queries' });
 
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString() };
 }

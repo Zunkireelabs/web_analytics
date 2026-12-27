@@ -910,6 +910,12 @@ describe('createRecommendationGates — declared not applicable and template-sup
     assert.equal(samePageAddress('https://zennly.io/blog/a/', 'https://www.zennly.io/blog/a'), true);
     assert.equal(samePageAddress('https://zunkireelabs.com/services/', 'https://zunkireelabs.com/solutions/'), false);
   });
+  test('a sign-in screen closes; Q&A on a shared category list closes', async () => {
+    const site = mk({ patterns: [{ match: '^/category/[^/]+/?$', file: 'src/app/category/[slug]/page.tsx' }] });
+    const run = (type, path) => createRecommendationGates(1, site, { ...neutralDeps(), fetchFile: async () => ({ content: 'export default function P() { return <main><p>x</p></main>; }' }) }).evaluate(type, { page: `${O}${path}` });
+    assert.equal((await run('qa-content', '/affiliate-dashboard')).drop, 'app-screen');
+    assert.equal((await run('qa-content', '/category/canada')).drop, 'category-list-qa');
+  });
   test('data-object pages: Q&A on a page already showing its FAQ is dropped, links with no template slot are dropped, sections and relatedLinks are not blocked', async () => {
     const site = mk({ pages: { '/p': { file: 'src/app/p/page.tsx' } } });
     const tplImport = 'import CountryPageTemplate from "@/components/ui/CountryPageTemplate";\n';
@@ -921,6 +927,7 @@ describe('createRecommendationGates — declared not applicable and template-sup
     assert.equal((await gate(withFaq, 'data.countryName').evaluate('internal-links', { page: `${O}/p` })).drop, 'template-has-no-links-slot');
     const links = await gate(withFaq, 'data.relatedLinks').evaluate('internal-links', { page: `${O}/p` });
     assert.doesNotMatch(String(links.blockedReason), /no page markup/);
+    assert.equal((await gate(withSections, 'data.countryName').evaluate('qa-content', { page: `${O}/p` })).drop, 'qa-is-page-content', 'no Q&A writer for a data object: done as page content');
     const expand = await gate(withSections, 'data.countryName').evaluate('expand-content', { page: `${O}/p` });
     assert.doesNotMatch(String(expand.blockedReason), /no page markup/);
   });

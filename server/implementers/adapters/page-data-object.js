@@ -1,6 +1,8 @@
 import { getFileContent } from '../../github/client.js';
 import { pushDraftBranch, getOrInitBatchBranch, baseBranch, batchBranchConflictError } from '../lib/github-ops.js';
-import { resolveAdapter, resolveFile } from '../lib/url-file-map.js';
+import { resolveAdapter, resolveFile, getMatchingPattern, isSharedTemplateFile } from '../lib/url-file-map.js';
+import { isDynamicRouteFile } from '../lib/page-source.js';
+import { familyWriteAllowed } from '../lib/action-scope.js';
 import { detectInsertionPoint, isJsxFile } from '../lib/structural-detect.js';
 import {
   scanBalanced, findArrayFieldRange, findObjectFieldRange, spliceMarkedArray, parseManagedFaqItems,
@@ -203,7 +205,7 @@ export function slugOfTarget(url, domain) {
  *   'own-cards'   its template draws its own related cards and takes no hand-picked links (GeneratedBlogPost): nothing to draft
  *   'unknown'     a data-object page whose template could not be read
  *   'related-links' no `sections`, but the page's OWN object feeds a template that draws a `relatedLinks` list ({ label, href }) in its own "Related guides" card beside its Sources card (Admizz NepalVariantTemplate); a page with no `sources` is 'no-slot'
- *   'no-slot'     no `sections`, and the template takes no hand-picked links at all (Admizz CountryPageTemplate, CityLandingTemplate): adding one would be a design change
+ *   'no-slot'     no `sections`, and the template takes no hand-picked links at all (Admizz CityLandingTemplate, or CountryPageTemplate before it has `relatedLinks`): adding one would be a design change
  * Never throws.
  */
 export async function dataObjectLinksVerdict(site, filePath, fileContent, fetchFile = getFileContent, ref = baseBranch(site)) {
@@ -528,7 +530,40 @@ async function computeExpandChange(site, draft, fetchFile, beforeRef) {
 // Also a template's own `extraSections` list (templateExpandConfig).
 export const canHandleExpandContent = (site, page, fetchFile = getFileContent, ref = baseBranch(site)) => hasSectionsRoute(site, page, fetchFile, ref);
 
+/**
+ * Pure. Why writing this page's content into `filePath` would put it on other pages too, or null when the file is the page's own data entry.
+ * A shared file is: a [param] route or fixed-file pattern target, or a data module configured on a whole pattern.
+ */
+export function sharedDataWriteError(site, page, actionType, filePath) {
+  if (familyWriteAllowed(site, page, actionType)) return null;
+  const config = resolveAdapter(site, page, actionType);
+  const shared = config?.dataFile
+    ? getMatchingPattern(site, page)?.adapters?.[actionType] === config
+    : isSharedTemplateFile(site, page) || isDynamicRouteFile(filePath);
+  return shared ? `${filePath} is used by more than one page, so ${page}'s content written there would appear on all of them. Configure this page's own data entry.` : null;
+}
+
+/** Whether a FAQ with no configured adapter can go into the page's own data object: one template call, an existing `faqItems` the template draws, not yet a visible FAQ. */
+export async function canHandleFaq(site, page, fetchFile = getFileContent, ref = baseBranch(site)) {
+  try {
+    const filePath = resolveFile(site, page);
+    if (!filePath || !isJsxFile(filePath) || sharedDataWriteError(site, page, 'faq', filePath)) return false;
+    const content = (await fetchFile(site, filePath, ref))?.content;
+    if (!content || detectInsertionPoint(content, filePath).reason !== 'self-closing-root-no-body') return false;
+    const { range } = findPageDataObjectRange(content);
+    if (!range || !findArrayFieldRange(content, range, 'faqItems') || FAQ_SCHEMA_ONLY_PATTERN.test(content.slice(range.start, range.end))) return false;
+    if (dataObjectFaqCount(content) >= 2) return false;
+    const tplPath = templateImportPath(content);
+    const tpl = tplPath ? await fetchFile(site, tplPath, ref) : null;
+    return /\bfaqItems\b/.test(tpl?.content || '');
+  } catch { return false; }
+}
+
 export async function computeChange(site, draft, fetchFile = getFileContent, beforeRef = baseBranch(site)) {
+  const target = draft.content?.page || draft.input?.page;
+  const written = target && targetFilePath(site, target, draft.action_type);
+  const leak = written && sharedDataWriteError(site, target, draft.action_type, written);
+  if (leak) return { ok: false, reason: 'shared-template-write', error: leak };
   if (draft.action_type === 'expand-content') return computeExpandChange(site, draft, fetchFile, beforeRef);
   if (draft.action_type === 'internal-links') return computeLinksChange(site, draft, fetchFile, beforeRef);
   if (draft.action_type !== 'faq') {
@@ -539,8 +574,6 @@ export async function computeChange(site, draft, fetchFile = getFileContent, bef
   if (!page) return { ok: false, reason: 'draft-not-ready', error: 'Draft has no page URL' };
 
   const config = resolveAdapter(site, page, draft.action_type);
-  if (!config) return { ok: false, reason: 'no-file-mapping', error: `No page-data-object adapter route configured for ${page} / ${draft.action_type}` };
-
   const dataCfg = readDataFileConfig(config);
   if (!dataCfg.ok) return { ok: false, reason: 'invalid-config', error: dataCfg.error };
 

@@ -25,7 +25,7 @@ export const meta = {
   // everywhere else (Command Center/Action Center/Copilot). If you add a
   // new agent to RECOMMENDATION_AGENT_IDS, add it here too unless it's
   // monthly-cadence like competitor-intelligence.
-  requires: ['query-intelligence', 'opportunity', 'country-intelligence', 'device-intelligence', 'ai-visibility', 'content-gap', 'technical-seo', 'security-headers', 'internal-linking', 'duplicate-content', 'accessibility', 'mobile-usability', 'sitemap', 'trust-compliance', 'geo-signals', 'growth-queries'],
+  requires: ['query-intelligence', 'opportunity', 'country-intelligence', 'device-intelligence', 'ai-visibility', 'content-gap', 'technical-seo', 'security-headers', 'internal-linking', 'duplicate-content', 'accessibility', 'mobile-usability', 'sitemap', 'trust-compliance', 'geo-signals', 'growth-queries', 'cta-analysis'],
 };
 
 // content-gap runs weekly-only (server/job.js's DAILY_AGENT_IDS deliberately

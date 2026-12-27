@@ -707,3 +707,20 @@ describe('page-data-object expand-content into a template\'s own extraSections',
     assert.match(r.newContent, /extraSections: \[[\s\S]*SEOAI:EXPAND:START[\s\S]*title: "Living costs"[\s\S]*intro: "Rent is low. Food is cheap."[\s\S]*id: "living-costs"/);
   });
 });
+
+test('one page\'s content is never written into a file other pages render', async () => {
+  const { sharedDataWriteError, canHandleFaq } = await import('./page-data-object.js');
+  const tpl = 'export default function T({ data }) { return data.faqItems; }';
+  const pageFile = 'import T from "@/components/T";\nconst d = {\n  faqItems: [],\n};\nexport default function P() {\n  return <T data={d} />;\n}\n';
+  const fetchFile = async (_s, p) => ({ content: p === 'src/components/T.tsx' ? tpl : pageFile });
+  const site = { url_file_map: { pages: { '/a': { file: 'src/app/a/page.tsx' } }, patterns: [{ match: '^/([^/]+)$', file: 'src/app/[slug]/page.tsx' }] } };
+  assert.equal(sharedDataWriteError(site, '/a', 'faq', 'src/app/a/page.tsx'), null);
+  assert.match(sharedDataWriteError(site, '/b', 'faq', 'src/app/[slug]/page.tsx'), /appear on all of them/);
+  assert.equal(await canHandleFaq(site, '/a', fetchFile, 'main'), true);
+  assert.equal(await canHandleFaq(site, '/b', fetchFile, 'main'), false);
+  const draft = { action_type: 'faq', content: { page: '/a', items: [{ question: 'How long is it?', answer: 'Two years.' }] } };
+  const r = await computeChange(site, draft, fetchFile, 'main');
+  assert.equal(r.ok, true);
+  assert.equal(r.filePath, 'src/app/a/page.tsx');
+  assert.equal((await computeChange(site, { ...draft, content: { ...draft.content, page: '/b' } }, fetchFile, 'main')).reason, 'shared-template-write');
+});

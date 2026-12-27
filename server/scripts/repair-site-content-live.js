@@ -61,6 +61,7 @@ import { stripPlaceholderContent } from './strip-placeholder-content.js';
 import { fixCollectionSelfInclusion } from './fix-collection-self-inclusion.js';
 import { relatedEntries } from '../implementers/lib/related-front-matter.js';
 import { upgradeLinkLists } from '../implementers/lib/link-list-cards.js';
+import { resolveNewContentUrlForFile } from '../implementers/lib/url-file-map.js';
 import { enqueue as enqueueShippingWork, markPrepared as markShippingWorkPrepared } from '../store/shipping-queue.js';
 
 // Everything these repairs touch lives under src/ — SEOAI markers, Eleventy
@@ -68,6 +69,13 @@ import { enqueue as enqueueShippingWork, markPrepared as markShippingWorkPrepare
 // whole repo: node_modules-adjacent config, assets, etc.) keeps the fetch
 // fast and avoids writing anything the repairs could not possibly change.
 const PREFIX = 'src/';
+
+/** The live address of the page this file draws, or null when the site's map does not say. */
+function pageUrlOfFile(site, file) {
+  const path = Object.entries(site.url_file_map?.pages || {}).find(([, e]) => e?.file === file)?.[0] || resolveNewContentUrlForFile(site, 'blog-outline', file);
+  const domain = site.website_domain;
+  try { return path && domain ? new URL(path, /^https?:/i.test(domain) ? domain : `https://${domain}`).href : null; } catch { return null; }
+}
 
 /**
  * @param {number} siteId
@@ -134,7 +142,7 @@ export async function repairSiteContentLive(siteId, { dryRun = false } = {}) {
     const relatedDirs = new Set([...original].filter(([p, c]) => p.endsWith('.md') && relatedEntries(c) !== null).map(([p]) => dirOf(p)));
     for (const [relPath, before] of original) {
       let after = await fsReadFile(path.join(tempDir, relPath), 'utf8').catch(() => null);
-      if (after != null) after = await upgradeLinkLists(site, after, { templates, usesRelated: relPath.endsWith('.md') && relatedDirs.has(dirOf(relPath)) });
+      if (after != null) after = await upgradeLinkLists(site, after, { templates, pageUrl: pageUrlOfFile(site, relPath), usesRelated: relPath.endsWith('.md') && relatedDirs.has(dirOf(relPath)) });
       if (after != null && after !== before) edits.push({ path: relPath, content: after, base: fileVersion(before) });
     }
 

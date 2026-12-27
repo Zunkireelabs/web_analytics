@@ -129,9 +129,9 @@ export function describeSession({ timezone, now = new Date(), workerOnline, last
   return { mode: 'worker', state: 'idle', message: 'The laptop worker is not connected. It is next needed from 10:30.' };
 }
 
-const state = { running: false, stage: null, lastFinishedAt: 0, lastShipped: 0, lastAttempted: 0, lastStartedAt: 0, lastTick: null, skippedTicks: [] };
+const state = { running: false, stage: null, lastFinishedAt: 0, lastShipped: 0, lastAttempted: 0, workLeft: false, lastStartedAt: 0, lastTick: null, skippedTicks: [] };
 export const sessionState = () => ({ ...state, skippedTicks: [...state.skippedTicks] });
-export function resetSessionStateForTests() { Object.assign(state, { running: false, stage: null, lastFinishedAt: 0, lastShipped: 0, lastAttempted: 0, lastStartedAt: 0, lastTick: null, skippedTicks: [] }); }
+export function resetSessionStateForTests() { Object.assign(state, { running: false, stage: null, lastFinishedAt: 0, lastShipped: 0, lastAttempted: 0, workLeft: false, lastStartedAt: 0, lastTick: null, skippedTicks: [] }); }
 
 // WATCHDOG (2026-12-18). On 2026-12-17 one step of the day's pass never returned (no error, no timeout), the pass kept the job lock (its heartbeat renews the lease for as long as the
 // pass is pending), and every later tick, today's included, was skipped: no client got a fix pass or a PR. Nothing may wait forever any more:
@@ -145,6 +145,7 @@ export const STAGE_CAPS_MS = Object.freeze({
   'nightly-recheck': ((Number(process.env.NIGHTLY_RECHECK_BUDGET_MIN) || 45) + 10) * 60_000, // its own budget plus the grace its per-site limit already allows
   'failure-triage': 10 * 60_000,
   'judge-keywords': 12 * 60_000, // its own 10 minute budget (cron.js) plus the call in progress
+  'run-summaries': 12 * 60_000, // its own 8 minute budget plus the calls in progress
 });
 
 /** Races `fn` against `capMs`. Resolves { value } or { timedOut: true } (and the abandoned call's later rejection is swallowed). Records the stage name in state while it runs. */
@@ -215,12 +216,12 @@ async function runTick({ timezone, now = new Date(), env = process.env, isOnline
   state.running = true;
   try {
     if (!(await isOnline())) { state.running = false; return { ran: false, why: 'worker-offline' }; }
-    if (state.lastFinishedAt && state.lastAttempted === 0 && now.getTime() - state.lastFinishedAt < MIN_GAP_MS) { state.running = false; return { ran: false, why: 'nothing-left-recently' }; }
+    if (state.lastFinishedAt && state.lastAttempted === 0 && !state.workLeft && now.getTime() - state.lastFinishedAt < MIN_GAP_MS) { state.running = false; return { ran: false, why: 'nothing-left-recently' }; }
   } catch (err) {
     state.running = false;
     return { ran: false, why: 'check-failed', error: err.message };
   }
-  state.lastStartedAt = now.getTime();
+  state.lastStartedAt = now.getTime(); state.workLeft = false;
   log(`[worker-session] pass started, closes in ${w.minutesLeft} min`);
   try {
     // The whole pass is capped at the window's end plus a grace (see WATCHDOG above): a pass that hangs is abandoned, named by the stage it was in, and the lock is released by the caller.
@@ -234,6 +235,8 @@ async function runTick({ timezone, now = new Date(), env = process.env, isOnline
     const results = done.value;
     const sum = (k) => results.reduce((n, r) => n + (r[k] || 0), 0);
     state.lastShipped = sum('shipped'); state.lastAttempted = sum('attempted');
+    // Work was left because the worker went away, not because there was none: the next tick with the worker back starts at once, without the MIN_GAP_MS pause.
+    state.workLeft = results.some((r) => r.stoppedReason === 'worker-offline');
     log(`[worker-session] pass finished: ${state.lastAttempted} attempted, ${state.lastShipped} shipped across ${results.length} site(s)`);
     return { ran: true, shipped: state.lastShipped, attempted: state.lastAttempted };
   } catch (err) {

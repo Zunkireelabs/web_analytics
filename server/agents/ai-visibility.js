@@ -3,7 +3,7 @@ import { getQueriesForPage } from '../store/read.js';
 import { scorePageCategories, scoreLlmsReadiness, combineScores, geoSignalsScore } from './lib/visibility-score.js';
 import { priorityByRank, impactFromPriority, makeFinding } from './lib/findings.js';
 import { selectCandidatePages, markPagesChecked } from './lib/candidate-pages.js';
-import { callLLM } from '../llm.js';
+import { narrate } from './lib/run-summary.js';
 import * as aiCitationTracking from './lib/model-providers/dataforseo-ai.js';
 
 export const meta = {
@@ -319,9 +319,7 @@ export async function run({ siteId, start, end, pageCache, params }) {
     'first 2-3 entries of the `pages` array as given — do NOT pick a page based on its impressions alone if it is ' +
     'not near the top of that array, since a high-impression page can still have a good score. State each example ' +
     'page\'s own score and its top recommendation. Use ONLY the numbers given. Plain text, no markdown, no bullets.';
-  const user = `Facts: ${JSON.stringify(facts)}`;
-  const narrative = await callLLM(system, user, { maxTokens: 350 })
-    .catch((err) => { console.warn('[agents] ai-visibility narrative failed:', err.message); return null; });
+  const narrative = await narrate(system, facts, { maxTokens: 350, label: 'ai-visibility' });
 
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString() };
 }

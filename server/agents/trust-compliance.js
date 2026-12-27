@@ -1,10 +1,11 @@
 import * as cheerio from 'cheerio';
 import { fetchHtml, effortForGenerator } from './lib/page-content.js';
-import { getSiteById } from '../store/read.js';
+import { getSiteById, getBreakdownDataDates } from '../store/read.js';
+import { daysAgoInTz } from '../util/dates.js';
 import { knownDomain, resolveOwnDomain } from './lib/site-domain.js';
 import { makeFinding, impactFromPriority } from './lib/findings.js';
 import { collectSiteTrackerFacts, trackerAbsenceIsProvable } from './lib/site-trackers.js';
-import { callLLM } from '../llm.js';
+import { narrate } from './lib/run-summary.js';
 import { componentTemplateVerification } from '../implementers/lib/design-drift.js';
 
 export const meta = {
@@ -122,7 +123,7 @@ async function resolveLinkStatus(href, homepageUrl, homepageTitle, homepageBodyT
 // (design-drift.js's COMPONENT_TEMPLATE_KEY), so one check covers every
 // resolved page. When it's already ok, there's nothing to flag — this
 // function never invents a defect a real check didn't find.
-export function buildComplianceDesignDriftFindings(resolvedPages, wrapperVerification, trackerFacts, homepageUrl) {
+export function buildComplianceDesignDriftFindings(resolvedPages, wrapperVerification, homepageUrl) {
   if (wrapperVerification?.ok || !resolvedPages.length) return [];
   return resolvedPages.map(({ check, href }) => makeFinding({
     id: `trust-compliance:${check.key}:design-drift`,
@@ -132,17 +133,13 @@ export function buildComplianceDesignDriftFindings(resolvedPages, wrapperVerific
     },
     whyItMatters: `The ${check.label} page is linked and reachable, but this site's real content template (the wrapper that gives generated pages the site's own typography/spacing) is ${wrapperVerification.reason === 'missing' ? 'not derived yet' : 'not yet verified against the live site'} — this page may be rendering with generic or unstyled markup instead of looking like the rest of the site.`,
     priority: 'low',
-    recommendedAction: {
-      label: `Regenerate ${check.label} to match the site's current design`,
-      generatorId: check.key,
-      params: {
-        siteName: trackerFacts.siteName,
-        domain: trackerFacts.domain,
-        cookiesObserved: trackerFacts.cookiesObserved,
-        trackersDetected: trackerFacts.trackersDetected,
-        page: href || null,
-      },
-      effort: effortForGenerator(check.key),
+    // Raised only while the template is unverified, which is exactly when the draft gate blocks a regeneration: as an action it could never ship.
+    recommendedAction: null,
+    reportOnly: {
+      kind: 'legal-page-design-drift',
+      label: `${check.label} page may not match the site's design`,
+      page: href || homepageUrl,
+      whyBlocked: 'The page cannot be regenerated until this site has a verified content template.',
     },
     expectedImpact: { label: impactFromPriority('low'), basis: 'computed', value: 0 },
   }));
@@ -152,7 +149,8 @@ export function buildComplianceDesignDriftFindings(resolvedPages, wrapperVerific
 // (business decision 2026-11-22): it is only ever recommended for a project that opted in by storing a Pixel ID, and it is never a
 // dependency or blocker of anything. A project that says it does not run ads (facebook_pixel_not_applicable, migration 165) is
 // excluded outright.
-export function trackerCheckApplies(checkId, site) {
+export function trackerCheckApplies(checkId, site, { ga4Receiving = false } = {}) {
+  if (checkId === 'analytics') return !ga4Receiving;
   if (checkId !== 'facebook-pixel') return true;
   if (site?.facebook_pixel_not_applicable) return false;
   return Boolean(site?.facebook_pixel_id);
@@ -238,7 +236,7 @@ export async function run({ siteId, start, end }) {
   // see buildComplianceDesignDriftFindings above.
   const resolvedCompliancePages = checkResults.filter((r) => r.status === 'ok').map((r) => ({ check: r.check, href: r.href }));
   const wrapperVerification = componentTemplateVerification(site, 'content-wrapper');
-  findings.push(...buildComplianceDesignDriftFindings(resolvedCompliancePages, wrapperVerification, trackerFacts, homepageUrl));
+  findings.push(...buildComplianceDesignDriftFindings(resolvedCompliancePages, wrapperVerification, homepageUrl));
 
   // Analytics/Pixel install checks — real detections from site-trackers.js,
   // just never surfaced as their own finding before (only as evidence
@@ -292,13 +290,16 @@ export async function run({ siteId, start, end }) {
   // by hand at any time. See auto-remediation.js's isRefusal patterns for
   // why an unattended attempt hitting this must never trip the circuit
   // breaker either.
+  // Visits arriving in Google Analytics prove the tag is there, wherever it is loaded from. SuperRank, Zennly and MOBILISE load it from their own script
+  // file, which the homepage HTML does not show: they were told every night to install it again, which would have counted every visit twice.
+  const ga4Receiving = (await getBreakdownDataDates(siteId, 'ga4', 'country', daysAgoInTz(site.timezone || 'UTC', 14), daysAgoInTz(site.timezone || 'UTC', 0)).catch(() => [])).length > 0;
   const trackerFindings = (trackerAbsenceIsProvable(trackerFacts) ? TRACKER_CHECKS : [])
     .filter((t) => !trackerFacts.trackersDetected.includes(t.label))
     // A tenant with no real ID to ever supply (site.facebook_pixel_not_applicable,
     // migration 165) would otherwise re-file this same unresolvable finding
     // every detection pass forever — not a false positive, a real business
     // fact ("we don't run Facebook/Instagram ads") that no draft can fix.
-    .filter((t) => trackerCheckApplies(t.id, site))
+    .filter((t) => trackerCheckApplies(t.id, site, { ga4Receiving }))
     .map((t) => makeFinding({
     id: `trust-compliance:${t.id}:missing`,
     evidence: { page: homepageUrl, trackersDetected: trackerFacts.trackersDetected },
@@ -329,8 +330,7 @@ export async function run({ siteId, start, end }) {
     'site owner to fix. This is NOT a legal compliance audit — never phrase it as a legal judgment, and never ' +
     'invent a cookie, tracker, or claim not present in the given facts. Plain text, no markdown, no bullets.';
   const narrative = findings.length
-    ? await callLLM(system, `Facts: ${JSON.stringify(facts)}`, { maxTokens: 220 })
-      .catch((err) => { console.warn('[agents] trust-compliance narrative failed:', err.message); return null; })
+    ? await narrate(system, facts, { maxTokens: 220, label: 'trust-compliance' })
     : null;
 
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString() };

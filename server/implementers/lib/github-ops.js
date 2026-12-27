@@ -11,6 +11,7 @@ import { ownerRulesFor } from '../../lib/site-policy.js';
 import { listBatchActionTypes, setBatchPrBase, listBatchDraftsForGate } from '../../store/drafts.js';
 import { visualGateMode, runVisualGateSerial, describeVerdict } from './visual-gate.js';
 import { todayInTz } from '../../util/dates.js';
+import { applyListAdds } from './list-file-adds.js';
 import * as batchStaging from '../../store/batch-staging.js';
 import { validateRenderingBatch } from './rendering-gate.js';
 import { validateWriteScope } from './write-scope-gate.js';
@@ -320,7 +321,14 @@ export async function checkpointBatch(site, branchName, { staging = batchStaging
 // A staged file is a WHOLE file, and it can wait hours for the delivery. `base` is the live version it was made from: if the live file has changed since (a person's fix),
 // writing the staged copy would undo that change (Chayce's downsizing page, 2026-12-20).
 export const fileVersion = (content) => createHash('sha1').update(content ?? '').digest('hex');
-const liveVersion = async (site, path) => fileVersion((await getFileContent(site, path, baseBranch(site)))?.content);
+const versionOn = async (site, path, ref) => fileVersion((await getFileContent(site, path, ref))?.content);
+// `tip` is the same for the batch branch: another delivery, or a person's fix on the open PR, can change the file there while this copy waits.
+async function changedSinceStaged(site, branchName, f) {
+  if (f.base && await versionOn(site, f.path, baseBranch(site)) !== f.base) return true;
+  if (!f.tip) return false;
+  const now = await versionOn(site, f.path, branchName);
+  return now !== f.tip && now !== fileVersion(f.content);
+}
 
 // batch-pr-recovery.js's commitSubjectMatchesDraft attributes a landed draft
 // by grepping "draft #<id>" against the commit's SUBJECT line alone
@@ -403,9 +411,14 @@ export async function endBatchPush(site, branchName, { hold = false, staging = b
     const files = [];
     const stale = new Set(); // entries left out of the commit message, so their drafts are not counted as delivered
     for (const f of state.files.values()) {
-      if (!f.base || await liveVersion(site, f.path) === f.base) { files.push(f); continue; }
-      console.warn(`[github-ops] ${branchName}: ${f.path} changed on ${baseBranch(site)} after it was staged; the live file is kept and the staged copy dropped`);
-      for (const e of f.entries || []) stale.add(e);
+      if (!await changedSinceStaged(site, branchName, f)) { files.push(f); continue; }
+      // A list (blog list, sitemap, hub) is never dropped or replaced: this batch's items are added to the list as it is now.
+      const current = f.adds?.length ? await getFileContent(site, f.path, branchName) : null;
+      const relisted = current ? applyListAdds(current.content, f.adds, f.path) : null;
+      if (relisted != null) files.push({ ...f, content: relisted });
+      else console.warn(`[github-ops] ${branchName}: ${f.path} changed after it was staged; the newer file is kept and the staged copy dropped`);
+      const listed = new Set(relisted != null ? f.adds.map((a) => a.by) : []);
+      for (const e of f.entries || []) if (!listed.has(e)) stale.add(e);
     }
     const entries = state.entries.filter((e) => !stale.has(e));
     if (!files.length) {
@@ -444,8 +457,13 @@ export async function flushStagedBatch(site, branchName, { staging = batchStagin
       const fresh = await getBranchSha(site, baseBranch(site));
       await createBranch(site, branchName, fresh);
       baseSha = fresh;
+    } else {
+      // The day's commit is rebuilt on top of the live branch's tip, so what went live since the last sync must be on this branch first.
+      const synced = await syncBranchWithBase(site, branchName, baseSha);
+      if (synced.conflicted) return batchBranchConflictError(site, synced);
+      baseSha = synced.sha || baseSha;
     }
-    activeBatches.set(branchName, { baseSha, files: new Map(saved.files.map((f) => [f.path, { path: f.path, content: f.content }])), entries: [...saved.entries], seeded: saved.entries.length });
+    activeBatches.set(branchName, { baseSha, files: new Map(saved.files.map((f) => [f.path, f])), entries: [...saved.entries], seeded: saved.entries.length });
     return await endBatchPush(site, branchName, { hold: false, staging });
   } catch (err) {
     activeBatches.delete(branchName);
@@ -562,8 +580,10 @@ export async function pushDraftBranch(site, draft, files, target) {
       const entry = `apply ${draft.action_type} draft #${draft.id}${marker}`;
       for (const f of files) {
         const earlier = batch.files.get(f.path);
-        const base = earlier?.base ?? f.base ?? await liveVersion(site, f.path).catch(() => undefined);
-        batch.files.set(f.path, { ...f, base, entries: [...(earlier?.entries || []), entry] });
+        const base = earlier?.base ?? f.base ?? await versionOn(site, f.path, baseBranch(site)).catch(() => undefined);
+        const tip = earlier ? earlier.tip : await versionOn(site, f.path, branchName).catch(() => undefined);
+        const adds = [...(earlier?.adds || []), ...(f.adds || []).map((a) => ({ ...a, by: entry }))];
+        batch.files.set(f.path, { ...f, base, tip, ...(adds.length ? { adds } : {}), entries: [...(earlier?.entries || []), entry] });
       }
       batch.entries.push(entry);
       recordFileOverlayWrites(site, branchName, files);

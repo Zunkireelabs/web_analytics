@@ -2,7 +2,7 @@ import { getGscBreakdownRange, getTopMovers, getCannibalizedQueries, getSiteById
 import { priorityByRank, impactFromPriority, makeFinding } from './lib/findings.js';
 import { pickCannibalizationWinner } from './lib/cannibalization-decision.js';
 import { priorPeriod } from '../util/dates.js';
-import { callLLM } from '../llm.js';
+import { narrate } from './lib/run-summary.js';
 import { assessWindows, clipWindowToLag, GSC_LAG_DAYS } from './lib/window-coverage.js';
 import { isBrandedQuery } from './lib/branded-query.js';
 
@@ -128,9 +128,7 @@ export async function run({ siteId, start, end }) {
     'meaningful clicks to another; most are mild. If moverComparison.status is "insufficient-data", say the ' +
     'gain/drop comparison is not available and why; never describe movement. A query missing from one period was ' +
     'not necessarily at zero clicks. Use ONLY the numbers given, never compute your own percentages. Plain text, no markdown, no bullets.';
-  const user = `Facts: ${JSON.stringify(facts)}`;
-  const narrative = await callLLM(system, user, { maxTokens: 250 })
-    .catch((err) => { console.warn('[agents] query-intelligence narrative failed:', err.message); return null; });
+  const narrative = await narrate(system, facts, { maxTokens: 250, label: 'query-intelligence' });
 
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString() };
 }

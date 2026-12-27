@@ -2,7 +2,7 @@ import { getSearchPerformanceForPages } from '../store/read.js';
 import { makeFinding, aggregateSystemicFinding } from './lib/findings.js';
 import { analyzePageUrl, effortForGenerator } from './lib/page-content.js';
 import { selectCandidatePages, markPagesChecked } from './lib/candidate-pages.js';
-import { callLLM } from '../llm.js';
+import { narrate } from './lib/run-summary.js';
 import { fetchMobileUsabilityAudit, configured as pagespeedConfigured } from '../ingest/pagespeed.js';
 import { hasInlineFontSizeOverride } from './lib/font-consistency-analysis.js';
 
@@ -230,8 +230,7 @@ export async function run({ siteId, start, end, pageCache, params }) {
     'single most important real issue and one concrete next step (a viewport meta tag fix). Use ONLY the data ' +
     'given, never invent a page or number not present in the facts. Plain text, no markdown, no bullets.';
   const narrative = findings.length
-    ? await callLLM(system, `Facts: ${JSON.stringify(facts)}`, { maxTokens: 250 })
-      .catch((err) => { console.warn('[agents] mobile-usability narrative failed:', err.message); return null; })
+    ? await narrate(system, facts, { maxTokens: 250, label: 'mobile-usability' })
     : null;
 
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString() };

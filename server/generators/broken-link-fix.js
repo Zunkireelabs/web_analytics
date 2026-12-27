@@ -6,12 +6,25 @@
 // The implementer (server/implementers/backend.js) strips the specific
 // matching <a href> on the page via server/implementers/lib/href-rewrite-inject.js.
 
+import { analyzePageUrl } from '../agents/lib/page-content.js';
+
 export const meta = {
   id: 'broken-link-fix',
   name: 'Broken Link Removal Generator',
   description: 'Drafts the removal of a dead link, keeping its real visible text as plain content.',
   recommendationTags: [],
 };
+
+// The one replacement that is not a guess: the same address in lower case is a real page (Admizz, 2026-12-25: a capital N made a good link a 404, and it was deleted).
+async function lowerCaseTwin(page, href) {
+  try {
+    const url = new URL(href, page);
+    const path = url.pathname.toLowerCase();
+    if (path === url.pathname || url.host !== new URL(page).host) return null;
+    const r = await analyzePageUrl(`${url.origin}${path}`);
+    return r.ok && !r.analysis.wasRedirected ? path : null;
+  } catch { return null; }
+}
 
 // params: { page: string, href: string, sourcePages?: string[] }
 export async function generate({ params }) {
@@ -25,9 +38,10 @@ export async function generate({ params }) {
   // link is often hardcoded on more than one page's own file.
   const pages = Array.isArray(sourcePages) && sourcePages.length ? sourcePages : [page];
 
+  const replacement = await lowerCaseTwin(page, href);
   return {
-    content: { page, href, sourcePages: pages },
-    summary: `Remove dead link to ${href}`,
+    content: { page, href, sourcePages: pages, ...(replacement ? { replacement } : {}) },
+    summary: replacement ? `Correct the link ${href} to ${replacement}` : `Remove dead link to ${href}`,
   };
 }
 

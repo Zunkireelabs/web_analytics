@@ -38,7 +38,7 @@ import { isJsonPostTarget, readJsonSiblings, renderJsonPost, checkJsonPost } fro
 import { siteHasUsableDesignProfile, checkDesignIntegrityGate, getDesignProfile } from './lib/design-drift.js';
 import { runDesignGates } from './lib/design-gates.js';
 import { renderableBody } from '../generators/lib/newpage-render-gate.js';
-import { findRootArrayBounds, spliceMarkedArray, assertValidContent } from './adapters/lib/js-data-splice.js';
+import { addManifestEntry } from './lib/list-file-adds.js';
 
 export const meta = {
   id: 'frontend',
@@ -530,27 +530,9 @@ export async function computeGeneratedPostsManifestUpdate(site, entry, fetchFile
     return { ok: false, reason: 'invalid-edit', error: `${manifestPath} is configured but does not exist on "${beforeRef}" — refusing to create it from scratch (set manifestMayBeCreated to allow).` };
   }
   const content = file ? file.content : '[]';
-  const arrayRange = findRootArrayBounds(content, 'json-array');
-  if (!arrayRange) {
-    return { ok: false, reason: 'invalid-edit', error: `${manifestPath} does not contain a valid top-level JSON array — refusing to guess its shape.` };
-  }
-  const interior = content.slice(arrayRange.start, arrayRange.end);
-  let existing;
-  try { existing = interior.trim() ? JSON.parse(`[${interior}]`) : []; } catch {
-    return { ok: false, reason: 'invalid-edit', error: `${manifestPath} is not valid JSON — refusing to guess its shape.` };
-  }
-  const handAuthoredClash = existing.find((it) => it && !it._aiManaged && it.slug === entry.slug);
-  if (handAuthoredClash) {
-    return { ok: false, reason: 'slug-conflict', error: `${manifestPath} already has a hand-authored post "${entry.slug}" — refusing to overwrite or duplicate it.` };
-  }
-  const aiManaged = existing.filter((it) => it && it._aiManaged);
-  const nextSet = [...aiManaged.filter((it) => it.slug !== entry.slug), entry];
-  const newContent = spliceMarkedArray(content, arrayRange, nextSet, 'json-array');
-  const check = assertValidContent(newContent, 'json-array');
-  if (!check.ok) {
-    return { ok: false, reason: 'invalid-edit', error: `Auto-generated edit would break ${manifestPath}'s syntax (${check.error}) — refused to apply.` };
-  }
-  return { ok: true, filePath: manifestPath, newContent };
+  const added = addManifestEntry(content, manifestPath, entry);
+  if (!added.ok) return added;
+  return { ok: true, filePath: manifestPath, newContent: added.content, adds: [{ kind: 'manifest', entry }] };
 }
 
 // Pushes a real branch (forked from the site's default branch) with the
@@ -684,7 +666,7 @@ export async function apply(site, draft) {
       // manifest entry landing in the same commit (see the atomic-workflow
       // requirement in this function's own doc comment above).
       if (!manifestUpdate.ok) return manifestUpdate;
-      files.push({ path: manifestUpdate.filePath, content: manifestUpdate.newContent, actionType: draft.action_type });
+      files.push({ path: manifestUpdate.filePath, content: manifestUpdate.newContent, adds: manifestUpdate.adds, actionType: draft.action_type });
     }
   }
 
@@ -696,7 +678,7 @@ export async function apply(site, draft) {
     const orderUpdate = await computeOrderFileUpdate(site, slug, getFileContent, beforeRef);
     if (orderUpdate) {
       if (!orderUpdate.ok) return orderUpdate;
-      if (!orderUpdate.unchanged) files.push({ path: orderUpdate.filePath, content: orderUpdate.newContent, actionType: draft.action_type });
+      if (!orderUpdate.unchanged) files.push({ path: orderUpdate.filePath, content: orderUpdate.newContent, adds: orderUpdate.adds, actionType: draft.action_type });
     }
   }
 

@@ -6,9 +6,9 @@ classification rule. Follows this repo's established "fake queue session,
 monkeypatch the real DB-writing collaborator" test convention (see
 tests/investigations/test_drafts.py's _TwoCallSession)."""
 import asyncio
-from datetime import date
+from datetime import date, timedelta
 
-from app.db.models import MetricPeriodStats
+from app.db.models import Anomaly, MetricPeriodStats
 import app.insights.engine as engine_mod
 
 
@@ -143,3 +143,22 @@ def test_qualifying_wow_streak_with_a_recovering_mom_does_not_fire(monkeypatch):
     asyncio.run(engine_mod._content_decay_insights(session, client_id=1))
 
     assert captured == []
+
+
+def test_nightly_rows_between_the_weeks_do_not_hide_the_streak(monkeypatch):
+    # Production keeps one WoW row per night, so the three newest rows are three days, not three weeks.
+    captured = _install_capture(monkeypatch)
+    wow_rows = [_wow(date(2026, 8, 17) - timedelta(days=n), -20) for n in range(15)]
+    session = _QueueSession([_Scalars(wow_rows), _Scalars([_mom(-25)]), _Scalars([]), _Scalars([])])
+
+    asyncio.run(engine_mod._content_decay_insights(session, client_id=1))
+
+    assert len(captured) == 1
+
+
+def test_an_old_anomaly_is_not_current_once_newer_observations_exist():
+    old = Anomaly(client_id=1, metric_key="gsc_clicks", dimension_type="page", dimension_value="/a", period_start=date(2026, 5, 1))
+    new = Anomaly(client_id=1, metric_key="gsc_ctr", dimension_type="page", dimension_value="/b", period_start=date(2026, 8, 15))
+    observed = {("gsc_clicks", "page"): date(2026, 8, 17), ("gsc_ctr", "page"): date(2026, 8, 17)}
+
+    assert engine_mod.current_anomalies([old, new], observed) == [new]

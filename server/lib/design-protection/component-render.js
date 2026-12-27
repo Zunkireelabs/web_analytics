@@ -73,6 +73,19 @@ export function renderComponent(kind, rec, content, { probe = false } = {}) {
     if (!nonEmpty(c.heading) || !paras || !paras.length || paras.some((p) => !nonEmpty(p))) return no('needs-heading-and-paragraphs');
     return done(fill(rec.wrapper, { HEADING: esc(c.heading), BODY: paras.map((p) => fill(rec.row, { TEXT: p })).join('\n') }));
   }
+  if (kind === 'section-group') {
+    const [first, ...rest] = Array.isArray(content?.sections) ? content.sections : [];
+    if (content?.stacked) { // bodies are the caller's own finished markup
+      if (!first || [first, ...rest].some((s) => !nonEmpty(s.heading) || !nonEmpty(s.bodyHtml))) return no('needs-sections-with-text');
+      return done(fill(rec.stack, { HEADING: esc(first.heading), INTRO: first.bodyHtml, ROWS: rest.map((s) => fill(rec.block, { TITLE: esc(s.heading), BODY: s.bodyHtml })).join('\n') }));
+    }
+    if (!rest.length || [first, ...rest].some((s) => !nonEmpty(s.heading) || !s.paragraphsHtml?.length)) return no('needs-two-sections-with-text');
+    // a panel on some cards only looks unfinished, so it is drawn on all of them or none
+    const panels = rest.every((s) => s.points?.length);
+    const panel = (s) => (panels ? fill(rec.panel, { POINTS: s.points.map((p) => fill(rec.point, { LABEL: esc(p.label), VALUE: esc(p.value) })).join('') }) : '');
+    const body = (s) => s.paragraphsHtml.map((p) => fill(rec.para, { TEXT: p })).join('');
+    return done(fill(rec.wrapper, { HEADING: esc(first.heading), INTRO: body(first), ROWS: rest.map((s, i) => fill(rec.row, { PANEL: panel(s), N: String(i + 1).padStart(2, '0'), TITLE: esc(s.heading), BODY: body(s) })).join('\n') }));
+  }
   return no('unknown-kind');
 }
 

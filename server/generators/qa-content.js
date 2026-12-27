@@ -19,7 +19,11 @@ const SYSTEM = 'You are a content strategist. Given a page\'s real body text and
   '1-2 sentence answer for each. This is extra Q&A content woven into the page\'s existing topic, NOT a generic FAQ ' +
   'box — each question must be about a real subtopic the page text already discusses, not a new unrelated subject. ' +
   'Ground every answer ONLY in the page text and query given — never invent a feature, price, policy, or fact not ' +
-  'present in the excerpt. Respond with ONLY a JSON array: [{"question": "...", "answer": "..."}, ...]';
+  'present in the excerpt. The answers are published on that same page, so write them as the page itself: never "the page says" or "on the page", ' +
+  'and leave out any question the text does not answer. Respond with ONLY a JSON array: [{"question": "...", "answer": "..."}, ...]';
+
+// An answer that talks ABOUT the page it is published on ("The page lists…") reads as a note to us, not as content.
+export const talksAboutThePage = (text) => /\b(the|this) page (also )?(says|lists|describes|mentions|states|notes|explains|shows|does not|doesn't)\b|\bon the page\b/i.test(text);
 
 // params: { page: string, query?: string }
 export async function generate({ siteId, params }) {
@@ -45,8 +49,9 @@ export async function generate({ siteId, params }) {
   // to have followed the question-phrasing instruction, since this content's
   // entire purpose is to satisfy a check that literally requires it.
   items = items
-    .filter((i) => i && typeof i.question === 'string' && typeof i.answer === 'string' && /\?\s*$/.test(i.question.trim()))
+    .filter((i) => i && typeof i.question === 'string' && typeof i.answer === 'string' && /\?\s*$/.test(i.question.trim()) && (shown || !talksAboutThePage(i.answer)))
     .slice(0, 5);
+  if (!items.length) throw Object.assign(new Error('Q&A content generation failed: no answer could be published as written'), { status: 400 });
 
   // Same deterministic transform faq.js's own schemaJsonLd is, and for the
   // same reason: marker-merge.js's schema-only mode (render-inspector.js's

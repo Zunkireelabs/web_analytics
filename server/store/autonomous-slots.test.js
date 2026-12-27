@@ -2,7 +2,7 @@ import { test, describe, after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { pool, query, createClientSite } from '../db.js';
 import { takeSlot, giveBackSlot, slotsUsedToday, isCeilingError, AutonomousCeilingError } from './autonomous-slots.js';
-import { createDraft, markDraftAbandoned, keepDraftForReview, countDraftsBySourcesToday } from './drafts.js';
+import { createDraft, markDraftAbandoned, keepDraftForReview, countDraftsBySourcesToday, countDeliveredToday, countPromptAdditionsToday } from './drafts.js';
 import { AUTONOMOUS_DRAFT_SOURCES } from '../lib/autonomous-quota.js';
 
 // Real Postgres. The point of every test here is the interleaving: the database, not the caller, decides who gets the last slot.
@@ -60,6 +60,29 @@ describe('the atomic ceiling', () => {
     assert.equal(await used(), 2);
     assert.equal(await countDraftsBySourcesToday(id, ['auto-remediation'], 'UTC'), 1, 'only draft d counts');
     assert.ok(d.id);
+  });
+
+  test('only work that reached GitHub or the CMS counts as delivered', async () => {
+    const id = await site(60);
+    const make = () => createDraft(id, { actionType: 'faq', source: 'auto-remediation', input: {}, content: {} });
+    const [pushed, merged, refusedDraft] = [await make(), await make(), await make(), await make()];
+    await query(`UPDATE drafts SET status = 'pr_opened' WHERE id = $1`, [pushed.id]);
+    await query(`UPDATE drafts SET status = 'merged_to_stage' WHERE id = $1`, [merged.id]);
+    await markDraftAbandoned(id, refusedDraft.id, 'refused'); // the fourth stays an unpushed draft
+    assert.equal(await countDeliveredToday(id, 'UTC'), 2);
+  });
+
+  test('a prompt answered on an existing page takes no slot, even on a full day, and is counted apart', async () => {
+    const id = await site(1);
+    const add = (actionType, n) => createDraft(id, { actionType, source: 'auto-remediation', findingId: `ai-visibility:prompt:${n}`, input: {}, content: {} });
+    await createDraft(id, { actionType: 'meta-title', source: 'auto-remediation', input: {}, content: {} }); // the day is now full
+    const a = await add('faq', 1);
+    await add('expand-content', 2);
+    await assert.rejects(() => add('blog-outline', 3), isCeilingError); // a new post from a prompt is one of the 60
+    await markDraftAbandoned(id, a.id, 'refused');
+    assert.equal((await slotsUsedToday(id)).used, 1, 'throwing an addition away frees no slot');
+    assert.equal(await countDraftsBySourcesToday(id, ['auto-remediation'], 'UTC'), 1);
+    assert.equal(await countPromptAdditionsToday(id, 'UTC'), 1);
   });
 
   test('an explicit lower limit is the cap even in surge', async () => {

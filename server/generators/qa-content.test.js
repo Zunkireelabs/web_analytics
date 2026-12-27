@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { generate, meta } from './qa-content.js';
+import { generate, meta, talksAboutThePage } from './qa-content.js';
 
 // Only exercises the input-validation path, which throws before ever
 // fetching the live page or calling the LLM — no real network needed.
@@ -40,4 +40,9 @@ describe('qa-content generator — thin-extraction guard', () => {
       );
     } finally { globalThis.fetch = original; }
   });
+});
+
+test('an answer that talks about the page is recognised, an ordinary answer is not', () => {
+  for (const bad of ['The page lists six industries.', 'This page does not describe the process.', 'Clients on the page praise the speed.']) assert.ok(talksAboutThePage(bad), bad);
+  for (const ok of ['We list six industries.', 'A page that ranks well can be cited.', 'The landing page shows your offer.']) assert.ok(!talksAboutThePage(ok), ok);
 });

@@ -193,6 +193,8 @@ function stripDataArrayString(fileContent, href) {
     const matches = [...fileContent.matchAll(regex)];
     if (matches.length !== 1) continue;
     const m = matches[0];
+    // Only a real list element: a quoted value after "=" is an attribute (<Link href="...">), and removing it left `href=` and broke the build (Zennly, 2026-12-26).
+    if (!/[[,]\s*$/.test(fileContent.slice(0, m.index)) || !/^\s*[\],]/.test(fileContent.slice(m.index + m[0].length))) continue;
     return { ok: true, newContent: removeArrayElementSpan(fileContent, m.index, m.index + m[0].length), replaced: 1 };
   }
   return null;

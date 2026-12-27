@@ -30,7 +30,8 @@ export async function fetchInvestigationEvidence(siteId, { status, severity } = 
   }
 
   const investigations = Array.isArray(body?.investigations) ? body.investigations : [];
-  return investigations.map(toEvidence);
+  // Finished or rejected investigations are history, not evidence about the site today.
+  return investigations.filter((i) => status || !['completed', 'archived'].includes(i.status)).map(toEvidence);
 }
 
 // Exported separately so a caller that already has a raw investigation

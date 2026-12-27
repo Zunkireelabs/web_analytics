@@ -1040,6 +1040,7 @@ class KeywordPrediction(Base):
     gain_clicks: Mapped[int] = mapped_column(nullable=False)
     likelihood: Mapped[float] = mapped_column(Numeric, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    outcome: Mapped[str | None] = mapped_column(Text)
 
 
 class PredictionModel(Base):

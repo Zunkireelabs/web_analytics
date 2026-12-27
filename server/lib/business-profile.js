@@ -247,35 +247,21 @@ export function contentHash(profile) {
 export const dismissalKey = (field, value) => `${field}|${JSON.stringify(canon(value))}`;
 const dismissedSet = (dismissed) => new Set((Array.isArray(dismissed) ? dismissed : []).map((d) => dismissalKey(d.field, d.value)));
 
-export function mergeDetected(current, detected, { now = new Date(), dismissed = [], previousPending = [] } = {}) {
+export function mergeDetected(current, detected, { dismissed = [] } = {}) {
   const cur = normalizeProfile(current);
   const det = normalizeProfile(detected);
   const turnedDown = dismissedSet(dismissed);
   const merged = emptyProfile();
-  const pending = [];
   const changed = [];
   for (const k of FIELD_KEYS) {
     const c = cur.fields[k]; const d = det.fields[k];
     const detectedHasValue = d.status !== 'insufficient' && d.value != null && !turnedDown.has(dismissalKey(k, d.value));
-    if (c.status === 'confirmed') {
-      merged.fields[k] = c;
-      if (detectedHasValue && !sameValue(c.value, d.value)) pending.push({ field: k, proposed: d.value, confidence: d.confidence, evidence: d.evidence, current: c.value, detectedAt: new Date(now).toISOString() });
-      continue;
-    }
-    if (!detectedHasValue) { merged.fields[k] = c; continue; }
+    // A confirmed field is the owner's word. A read never questions it: its "findings" were rewordings and guesses (owner, 2026-12-27).
+    if (c.status === 'confirmed' || !detectedHasValue) { merged.fields[k] = c; continue; }
     merged.fields[k] = d;
     if (!sameValue(c.value, d.value) || c.status !== d.status) changed.push(k);
   }
-  // Sticky: a finding nobody has reviewed yet stays until a person decides, even if this read did not repeat it. It goes only when its field is
-  // no longer confirmed, the confirmed value now matches it, or it was dismissed.
-  const have = new Set(pending.map((p) => p.field));
-  for (const p of Array.isArray(previousPending) ? previousPending : []) {
-    if (!p || have.has(p.field) || !FIELD_KEYS.includes(p.field)) continue;
-    const f = merged.fields[p.field];
-    if (f.status !== 'confirmed' || sameValue(f.value, p.proposed) || turnedDown.has(dismissalKey(p.field, p.proposed))) continue;
-    pending.push(p); have.add(p.field);
-  }
-  return { profile: merged, pending, changed };
+  return { profile: merged, pending: [], changed };
 }
 
 // ── a person's review ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -384,6 +370,8 @@ export function describeCompany(profile) {
   if (verticals.length) parts.push(`Industries it sells to (these are its customers' industries, NOT its own): ${verticals.join(', ')}.`);
   const problems = (f.customerProblems.value || []).slice(0, 6);
   if (problems.length) parts.push(`Problems it solves for them: ${problems.join('; ')}.`);
+  const topics = (f.coreTopics.value || []).slice(0, 12);
+  if (topics.length) parts.push(`Subjects it covers: ${topics.join('; ')}.`);
   const markets = f.geographicMarkets.value || [];
   if (markets.length) parts.push(`Markets: ${markets.join(', ')}.`);
   const mp = marketplaceLine(f.marketplace.value);
@@ -463,7 +451,9 @@ export function resolveBusinessContext({ current = null, siteProfile = null, seo
   const legacy = legacyProfile({ siteProfile, seoPolicy, growthConfig });
   if (stored && hasValue(stored)) {
     const merged = normalizeProfile(stored);
-    for (const k of FIELD_KEYS) if (merged.fields[k].value == null && legacy.fields[k].value != null) merged.fields[k] = legacy.fields[k];
+    // A guessed industry label never sits beside a description a person confirmed: Zennly ("booking software", confirmed) was judged as "wellness".
+    const skipIndustry = merged.fields.description.status === 'confirmed' && legacy.fields.ownIndustry.status !== 'confirmed';
+    for (const k of FIELD_KEYS) if (merged.fields[k].value == null && legacy.fields[k].value != null && !(k === 'ownIndustry' && skipIndustry)) merged.fields[k] = legacy.fields[k];
     return { status: 'partial', source: 'business-profile', usable: false, legacy: false, version, state: profileState(stored), profile: merged, pending };
   }
   if (hasValue(legacy)) return { status: 'legacy-unverified', source: 'legacy', usable: false, legacy: true, version: null, state: 'unverified', profile: legacy, pending: [] };

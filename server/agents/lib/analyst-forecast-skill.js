@@ -92,7 +92,7 @@ export async function loadForecastSkill(siteId, { call } = {}) {
     const scorecard = call
       ? await call(`/clients/${siteId}/prediction-scorecard`)
       : await callDataAnalystAgent(`/clients/${siteId}/prediction-scorecard`);
-    return { available: true, byMetric: assessForecastSkill(scorecard), pageDecline: assessPageDeclineSkill(scorecard?.page_decline_warnings) };
+    return { available: true, byMetric: assessForecastSkill(scorecard), pageDecline: assessPageDeclineSkill(scorecard?.page_decline_warnings), impressionDecline: assessPageDeclineSkill(scorecard?.impression_decline_warnings) };
   } catch (err) {
     return { available: false, byMetric: {}, error: err.message };
   }
@@ -104,7 +104,9 @@ export function annotateForecastSkill(insights, skill) {
   return (insights || []).map((insight) => {
     if (insight.insight_type !== 'forecast_risk') return insight;
     // A page-decline prediction is judged on its own record, never on the daily forecast's verdict for gsc_clicks.
-    const s = isPageDeclineInsight(insight) ? (skill?.pageDecline || assessPageDeclineSkill(null)) : skillForMetric(skill?.byMetric, insight.metric_key);
+    // Impression-fall predictions (evidence.kind) have their own record too.
+    const own = insight.evidence?.kind === 'impression_decline' ? skill?.impressionDecline : skill?.pageDecline;
+    const s = isPageDeclineInsight(insight) ? (own || assessPageDeclineSkill(null)) : skillForMetric(skill?.byMetric, insight.metric_key);
     return { ...insight, forecastSkill: s.verdict, forecastSkillReason: s.reason };
   });
 }

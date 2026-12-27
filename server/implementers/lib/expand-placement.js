@@ -11,9 +11,8 @@
 //
 // Pure string work, no repo or database. It never invents a position: when it
 // cannot positively identify a trailing FAQ/CTA run it leaves the marker
-// exactly where the engine put it, and it only ever moves a marker created in
-// the SAME call — a marker already on the page was placed deliberately (by a
-// person, or a previous run) and is not touched.
+// exactly where the engine put it, and it only ever moves a marker that holds
+// nothing yet: published content is never moved.
 
 // Heading/attribute signals per role. Deliberately specific: a false positive
 // moves content above something that was not an FAQ or CTA.
@@ -107,11 +106,26 @@ export function lastSectionIsClosingCta(text, blocks, markerOffset) {
   return last.start > 0 ? last.start : null;
 }
 
+// The start of a section, moved in front of whatever belongs to it: its label comment, the condition that shows it, and our own marker region around it (a block
+// written inside another block's region is lost when that one is rewritten). null when it is one branch of an expression, where nothing can be put beside it.
+function beforeSection(text, start) {
+  let at = start;
+  for (;;) {
+    const head = text.slice(0, at);
+    const region = [...head.matchAll(/(?:<!--|\{\/\*)\s*SEOAI:\w+:(START|END)\s*(?:-->|\*\/\})/g)].pop();
+    if (region?.[1] === 'START') { at = region.index; continue; }
+    const own = /(?:<!--(?:(?!-->|SEOAI:)[\s\S])*-->|\{#(?:(?!#\})[\s\S])*#\}|\{\/\*(?:(?!\*\/|SEOAI:)[\s\S])*\*\/\}|\{%-?\s*(?:if|for)\b[^%]*%\}|\{[^{}\n]*(?:&&|\?)\s*\(?)\s*$/.exec(head);
+    if (!own) return at > 0 && !/(?:\{%-?\s*(?:else|elif|elseif)\b[^%]*%\}|[(:]|=>)\s*$/.test(head) ? at : null;
+    at = own.index;
+  }
+}
+
 /**
  * The offset at which the marker should sit, or null to leave it where it is.
  * `text` is the file WITHOUT the marker; `markerOffset` is where it was.
+ * `aboveFaq`: above the page's FAQ even when other sections follow it (testimonials, an unnamed closing banner). Without it only a FAQ that ends the page counts.
  */
-export function placementOffset(text, markerOffset, { roles, markdown = false, signals = null }) {
+export function placementOffset(text, markerOffset, { roles, markdown = false, signals = null, aboveFaq = false }) {
   if (!roles?.length) return null;
   const all = (markdown ? markdownBlocks(text, roles, signals) : topLevel(markupBlocks(text, roles, signals)))
     .filter((b) => b.start < markerOffset);
@@ -120,9 +134,14 @@ export function placementOffset(text, markerOffset, { roles, markdown = false, s
   if (all.some((b) => b.close > markerOffset)) {
     if (!markdown) return null;
   }
+  if (aboveFaq && !markdown) {
+    let i = all.map((b) => b.role).lastIndexOf('faq');
+    while (i > 0 && all[i - 1].role === 'faq') i--;
+    if (i > 0) return beforeSection(text, all[i].start); // i === 0: the page opens with questions, it IS a FAQ page
+  }
   let first = null;
   for (let i = all.length - 1; i >= 0 && all[i].role; i--) first = all[i];
-  if (first) return first.start > 0 ? first.start : null;
+  if (first) return markdown ? first.start || null : beforeSection(text, first.start);
   return markdown ? null : lastSectionIsClosingCta(text, all, markerOffset);
 }
 
@@ -130,13 +149,14 @@ export function placementOffset(text, markerOffset, { roles, markdown = false, s
  * Move a marker created in THIS call above the trailing FAQ/CTA run.
  * Returns { content, moved, reason }.
  */
-export function refineMarkerPlacement(content, filePath, markerName, roles, { markerWasPresent = false, signals = null } = {}) {
-  if (markerWasPresent) return { content, moved: false, reason: 'marker-already-on-page' };
+export function refineMarkerPlacement(content, filePath, markerName, roles, { markerWasPresent = false, signals = null, aboveFaq = false } = {}) {
   const pats = markerPattern(markerName);
   const found = pats.jsx.exec(content) || pats.html.exec(content);
   if (!found) return { content, moved: false, reason: 'marker-not-found' };
 
   const block = found[0];
+  // Published content stays where it is. An EMPTY slot is only a place set up in advance, often at the very bottom, so new content still goes above the FAQ (superrank.si, 2026-12-27).
+  if (markerWasPresent && block.replace(/<!--[\s\S]*?-->|\{\/\*[\s\S]*?\*\/\}/g, '').trim()) return { content, moved: false, reason: 'marker-already-on-page' };
   let cutStart = found.index;
   // Take the newline the engine added in front of it, so removal and
   // reinsertion are symmetric and no blank-line drift accumulates.
@@ -144,10 +164,24 @@ export function refineMarkerPlacement(content, filePath, markerName, roles, { ma
   const without = content.slice(0, cutStart) + content.slice(found.index + block.length).replace(/^\n/, '');
 
   const markdown = /\.mdx?$/i.test(filePath || '');
-  const at = placementOffset(without, cutStart, { roles, markdown, signals });
+  const at = placementOffset(without, cutStart, { roles, markdown, signals, aboveFaq });
   if (at == null) return { content, moved: false, reason: 'no-trailing-faq-or-cta' };
 
   return { content: `${without.slice(0, at)}\n${block}\n${without.slice(at)}`, moved: true, reason: 'before-trailing-sections', offset: at };
+}
+
+/** Pure. A page body kept in its own HTML file, with this marker above its FAQ (or closing call to action). null when the file shows neither, so there is no known place in it. */
+export function placeInImportedBody(html, markerName, { signals = null } = {}) {
+  if (markerPattern(markerName).html.test(html)) return html;
+  const r = refineMarkerPlacement(`${html}\n<!-- SEOAI:${markerName}:START --><!-- SEOAI:${markerName}:END -->\n`, 'body.html', markerName, ['faq', 'cta'], { signals, aboveFaq: true });
+  return r.moved ? r.content : null;
+}
+
+/** Pure. True when a layout prints the page body below its footer, where added sections would sit under the end of the page. A slot below the FAQ but above the footer is fine: the layout is the client's and stays as it is (owner, 2026-12-27). */
+export function layoutPrintsBodyBelowFooter(layoutSource) {
+  const src = String(layoutSource || '').replace(/{#[\s\S]*?#}|<!--[\s\S]*?-->/g, '');
+  const slot = src.search(/\{\{\{?-?\s*(?:content|layoutContent)\s*(?:\||-?\}\})/);
+  return slot > 0 && /<footer\b|\{%-?\s*include\s+["'][^"']*footer[^"']*["']/i.test(src.slice(0, slot));
 }
 
 /**

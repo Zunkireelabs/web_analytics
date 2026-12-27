@@ -8,7 +8,7 @@ import { createVariantProber } from './lib/live-probe.js';
 import { makeVerification, VERDICT } from './lib/verdict.js';
 import { evidenceWindow, fetchTraffic, decideWinner, EVIDENCE_LOOKBACK_DAYS, isLikelyFunctionalQueryParam } from './lib/duplicate-evidence.js';
 import { getOrClassifyPageContentType } from './lib/page-content-classifier.js';
-import { callLLM } from '../llm.js';
+import { narrate } from './lib/run-summary.js';
 
 export const meta = {
   id: 'duplicate-content',
@@ -326,8 +326,7 @@ export async function run({ siteId, start, end, pageCache, params, dryRun = fals
     'group with the most real search traffic and recommend picking one canonical URL for that content. Use ONLY ' +
     'the pages/data given, never invent a page not present in the facts. Plain text, no markdown, no bullets.';
   const narrative = findings.length
-    ? await callLLM(system, `Facts: ${JSON.stringify(facts)}`, { maxTokens: 250 })
-      .catch((err) => { console.warn('[agents] duplicate-content narrative failed:', err.message); return null; })
+    ? await narrate(system, facts, { maxTokens: 250, label: 'duplicate-content' })
     : null;
 
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString() };

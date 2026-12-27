@@ -17,6 +17,7 @@
 // rewrites. What stops a refused item from spinning is the once-a-day rule in auto-remediation.js, not this counter.
 // A crash between taking and using a slot loses that slot for the day; that is the safe direction.
 import { query } from '../db.js';
+import { PROMPT_ADDITION_SQL } from '../lib/blog-day.js';
 import { HARD_CEILING, AUTONOMOUS_DRAFT_SOURCES } from '../lib/autonomous-quota.js';
 import { surgeStatus, effectiveSiteLimit } from '../lib/surge-mode.js';
 import { safeTimezone } from '../util/dates.js';
@@ -52,7 +53,7 @@ const SEED = `
   INSERT INTO autonomous_daily_slots (site_id, day, used)
   SELECT $1, (now() AT TIME ZONE $2)::date,
          (SELECT COUNT(*) FROM drafts
-           WHERE site_id = $1 AND source = ANY($3) AND status <> 'abandoned' AND input->>'heldForReview' IS NULL
+           WHERE site_id = $1 AND source = ANY($3) AND status <> 'abandoned' AND input->>'heldForReview' IS NULL AND NOT ${PROMPT_ADDITION_SQL}
              AND (created_at AT TIME ZONE $2)::date = (now() AT TIME ZONE $2)::date)
        + (SELECT COUNT(*) FROM shipping_queue
            WHERE site_id = $1 AND kind = 'file-edits' AND state = 'shipped' AND shipped_at IS NOT NULL

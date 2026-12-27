@@ -1,4 +1,4 @@
-import { applyBlogDay, blogDayMode, promptDayMode, isPromptBlog } from '../../lib/blog-day.js';
+import { applyBlogDay, blogDayMode, promptDayMode, isPromptBlog, isPromptAddition, promptAddMax } from '../../lib/blog-day.js';
 import { blogCycleCeiling } from '../../lib/blog-cycle/ceiling.js';
 import { requiresHumanReview } from './risk-tiers.js';
 import { topicsOnlyFor } from './client-topics.js';
@@ -19,10 +19,12 @@ import { getLearnedConfidenceMap, recordOutcome, PROBATION_COOLDOWN_MS } from '.
 import { maybeEscalateToCodeRepair } from './code-self-repair.js';
 import { isOnboardingAnalysisPending } from '../../implementers/lib/onboarding-readiness.js';
 import { workerMode } from '../../lib/claude-worker-provider.js';
+import { workerOnline } from '../../store/llm-requests.js';
 import { restoreGeneratorIfValidated } from './generator-learning.js';
 import { resolveBlockedRows, pickControlledRetries, reviewOnlyDecision, diagnoseDemotedGenerator } from './worker-led.js';
 import { query } from '../../db.js';
 import { withWorkerContext } from '../../lib/worker-context.js';
+import { briefHoldReason } from './task-brief.js';
 import { itemContext } from './design-shots.js';
 import { settleCasesForRecommendation } from '../../store/recovery-cases.js';
 import { applyPacing, applyConvergenceCap, applyRefusalCap } from './ship-pacing.js';
@@ -43,7 +45,7 @@ import { recordAutoRemediationRun } from '../../store/auto-remediation-runs.js';
 import { laneBudgets, ANALYST_MAX, AUTONOMOUS_DRAFT_SOURCES } from '../../lib/autonomous-quota.js';
 import { surgeStatus, effectiveSiteLimit } from '../../lib/surge-mode.js';
 import { takeSlot, giveBackSlot, isCeilingError } from '../../store/autonomous-slots.js';
-import { countDraftsBySourcesToday, countDraftsOfTypeToday } from '../../store/drafts.js';
+import { countDraftsBySourcesToday, countDraftsOfTypeToday, countPromptAdditionsToday } from '../../store/drafts.js';
 import { listByState as listQueueItemsByState, markShipped as markQueueItemShipped, releaseItem as releaseQueueItem, countShippedFileEditsToday, QUEUE_STATES } from '../../store/shipping-queue.js';
 import { recordFixOutcome } from '../../agent-memory.js';
 import { isReviewFirst } from '../../lib/ship-mode.js';
@@ -55,6 +57,7 @@ import { isProtectedChange, splitProtectedQueueItems, splitProtectedFileEdits, p
 import { sanitizeForCustomer } from '../../lib/errors.js';
 import { verifyRecommendation, VERIFICATION_DECISION } from '../../generators/lib/verification-layer.js';
 import { needsTypeReview } from '../../generators/lib/content-type.js';
+import { alternateBlogsAndFixes, draftAheadCount, makeDraftAhead } from './draft-ahead.js';
 
 const SOURCE = 'auto-remediation';
 
@@ -297,6 +300,13 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
       for (const b of res.stillBlocked.slice(0, 10)) console.log(`[auto-remediation] ${clientLabel}:   still blocked ${b.type} #${b.id}: ${b.reason}`);
     } catch (err) { console.error(`[auto-remediation] ${clientLabel}: worker-led blocker resolution failed (${err.message}); blocked items stay held this run.`); }
   }
+  // A rewrite of a page that already earns clicks is done as an addition instead: the title and the words that rank stay as they are (owner, 2026-12-27).
+  // A news correction is not: it replaces facts that are now wrong, and a person approves it.
+  for (const r of rows) {
+    if (r.recommendation_type !== 'refresh-content' || r.blocked_reason || r.detecting_agents?.includes('news-posts') || !isProtectedChange(r, protectedPages)) continue;
+    r.recommendation_type = 'expand-content';
+    r.risk_tier = 'safe';
+  }
   const eligible = rows.filter((r) => {
     if (r.recommendation_type === 'comparison-page') return false; // old rows: no writer exists for this type
     if (r.finding_ids.some((fid) => draftedFindingIds.has(fid))) return false;
@@ -367,7 +377,9 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
   }
 
   // Prompts first: already answered, added to an existing page, or a new post (prompt-route.js).
-  const routed = act && promptDayMode() === 'prompt' ? await (await import('./prompt-route.js')).routePrompts(site, eligible) : eligible;
+  // Landing topics of a site with no page template improve an existing page instead (same file).
+  const placed = act ? await (await import('./prompt-route.js')).routeLandingTopics(site, eligible) : eligible;
+  const routed = act && promptDayMode() === 'prompt' ? await (await import('./prompt-route.js')).routePrompts(site, placed) : placed;
   let gatedEligible = routed;
   if ((blogDayMode() !== 'normal' || promptDayMode() === 'prompt') && eligible.some((r) => r.recommendation_type === 'blog-outline')) {
     try {
@@ -543,10 +555,17 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
   // FIRST-30-DAY SURGE MODE. Only the site's daily limit changes (60 -> 100 while sites.surge_mode_until is in the future);
   // laneBudgets below still applies the hard 100 ceiling, the reserved analyst lane and "eligible work only".
   const surge = surgeStatus(site.surge_mode_until);
-  const analyticsCandidates = candidates.length - decliningCandidates.length + sharedQueueDemand;
+  // Prompt additions are sized apart from the 60 (lib/blog-day.js): their own limit, none on a paused site.
+  const allAdditions = candidates.filter(isPromptAddition);
+  const additionsRoom = allAdditions.length && effectiveSiteLimit(site.auto_remediation_daily_limit, surge) !== 0
+    ? Math.max(0, promptAddMax() - await countPromptAdditionsToday(siteId, site.timezone || 'UTC')) : 0;
+  const additions = allAdditions.slice(0, additionsRoom);
+  const counted = candidates.filter((r) => !isPromptAddition(r));
+  const declining = decliningCandidates.filter((r) => !isPromptAddition(r));
+  const analyticsCandidates = counted.length - declining.length + sharedQueueDemand;
   const { analyticsBudget, analystBudget, dailyLimit, remaining, ceiling, target } = laneBudgets({
     analyticsCandidates,
-    analystCandidates: decliningCandidates.length,
+    analystCandidates: declining.length,
     siteLimitOverride: effectiveSiteLimit(site.auto_remediation_daily_limit, surge),
     spentToday,
     globalRemaining,
@@ -565,9 +584,10 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
   // What is done today whatever the budget (owner, 2026-12-08): internal links, FAQs, the analyst's findings and high priority.
   const analystIds = new Set(decliningCandidates.map((r) => r.id));
   const rankOf = (r) => urgencyRank(r, analystIds);
-  const urgentCandidates = candidates.filter((r) => rankOf(r) < URGENCY_OTHER);
-  const urgentIds = new Set(urgentCandidates.map((r) => r.id));
-  if (remaining === 0 && urgentCandidates.length === 0) {
+  const urgentCandidates = counted.filter((r) => rankOf(r) < URGENCY_OTHER);
+  // urgentIds = what the run loop does outside the budget, so the additions are in it.
+  const urgentIds = new Set([...urgentCandidates, ...additions].map((r) => r.id));
+  if (remaining === 0 && urgentCandidates.length === 0 && additions.length === 0) {
     // A dailyLimit of 0 from zero genuinely eligible candidates is not the
     // same fact as a real budget cap being reached — nothing was ever
     // going to be attempted today, so there is nothing to report as
@@ -618,14 +638,15 @@ export async function selectRemediationCandidates(site, siteId, { globalRemainin
   const industryMap = await loadIndustryMap(siteId);
   // Where this project is in its 30 / 30 / ongoing growth programme; null (unchanged ranking) if the clock cannot be read.
   const growth = await loadGrowthStage(siteId);
-  const { queue: scoredQueue, deferred: selectionDeferred, report: selection } = buildDailyQueue({ candidates: applyBlogDay(candidates, blogDayMode(), promptDayMode()), remaining, pageMetrics, ctrCurve, learnedMap, industryMap, growth, declines, analystBudget, analystFindingIds, baselineBudget: Math.max(0, analyticsBudget - spentToday) });
+  const { queue: scoredQueue, deferred: selectionDeferred, report: selection } = buildDailyQueue({ candidates: applyBlogDay(counted, blogDayMode(), promptDayMode()), remaining, pageMetrics, ctrCurve, learnedMap, industryMap, growth, declines, analystBudget, analystFindingIds, baselineBudget: Math.max(0, analyticsBudget - spentToday) });
   // PRIORITY FIRST (owner, 2026-12-08): every high-priority item is done today, even past the budget, ahead of the rest;
   // the budget is then filled with medium and low by growth score, and what does not fit goes first tomorrow.
   const queuedIds = new Set(scoredQueue.map((item) => item.rec.id));
   const extraHigh = applyBlogDay(urgentCandidates, blogDayMode(), promptDayMode()).filter((r) => !queuedIds.has(r.id)).map((rec) => ({ rec, factors: ['done today'] }));
   // What already failed today goes behind everything not yet tried, whatever its priority: on 2026-12-22 a few items were rewritten every pass while 43 were never reached.
   // Then internal links, FAQs, the analyst's findings and high priority, and the rest by growth score (sort is stable).
-  const queue = [...scoredQueue, ...extraHigh].sort((a, b) => triedToday(a.rec) - triedToday(b.rec) || rankOf(a.rec) - rankOf(b.rec));
+  const queue = [...[...scoredQueue, ...extraHigh].sort((a, b) => triedToday(a.rec) - triedToday(b.rec) || rankOf(a.rec) - rankOf(b.rec)),
+    ...additions.map((rec) => ({ rec, factors: ['prompt addition'] }))]; // after the day's fixes
   const budgeted = queue.map((item) => item.rec);
   if (extraHigh.length) console.log(`[auto-remediation] ${clientLabel}: ${extraHigh.length} item(s) added past today's budget — internal links, FAQs, analyst findings and high priority are always done the same day.`);
   const scoreById = new Map(queue.map((item) => [item.rec.id, item]));
@@ -710,6 +731,8 @@ export async function autoRemediateSafeRecommendations(siteId, {
   let stoppedReason = null;
   let attempted = 0;
   let lost = 0; // attempts that produced nothing: the day's budget is for fixes that get through, so these give their slot back
+  let additionsAttempted = 0;
+  let slotsFull = false;
   let highAttempted = 0; // high-priority attempts, outside the budget
 
   // FAILURE HANDLING. Two independent mechanisms, not one all-purpose
@@ -812,12 +835,35 @@ export async function autoRemediateSafeRecommendations(siteId, {
   // rather than needing its own nested retry logic.
   // ON A BLOG DAY THE BLOGS RUN FIRST. The day's queue holds the blogs plus any high-priority fixes; ordered by score alone, a run of failing fixes (28 Nov: Zunkiree's
   // internal-links and FAQ drafts) used up the run's failure budget and its time, and the blogs behind them were "not reached". Stable: blogs keep their order, so do the fixes.
-  const workQueue = (blogDayMode() === 'blog' || promptDayMode() === 'prompt')
-    ? [...queue].sort((a, b) => Number(b.rec?.recommendation_type === 'blog-outline') - Number(a.rec?.recommendation_type === 'blog-outline'))
-    : [...queue];
+  // A PROMPT DAY alternates instead (owner, 2026-12-27: prompts and fixes both go out): it may hold up to 100 blogs, and with all of them first no fix was ever reached.
+  let workQueue = [...queue];
+  if (promptDayMode() === 'prompt') workQueue = [...alternateBlogsAndFixes(queue.filter((q) => !isPromptAddition(q.rec))), ...queue.filter((q) => isPromptAddition(q.rec))];
+  else if (blogDayMode() === 'blog') workQueue.sort((a, b) => Number(b.rec?.recommendation_type === 'blog-outline') - Number(a.rec?.recommendation_type === 'blog-outline'));
   // ACCOUNTABILITY: every item the selection chose must end the loop either attempted or with a recorded reason a person can act on.
   // `settled` holds the ids that did (attempted, or skipped/closed/blocked with the reason stored); the sweep after the loop records the rest.
   const settled = new Set();
+
+  // The client's own business profile and wording rules, once per run. Without it the drafts are still made, as before.
+  const business = workerMode()
+    ? await import('../../lib/tenant-context.js').then(async (t) => t.businessContextPrompt(await t.loadBusinessContext(siteId, { agent: 'content' })))
+      .catch((err) => { console.warn(`[auto-remediation] ${clientLabel}: business profile unavailable, drafting without it: ${err.message}`); return ''; })
+    : '';
+  const inWorkerContext = (rec, fn) => (workerMode() ? withWorkerContext(itemContext(site, rec, attempts.get(rec.finding_ids[0]), metricRows, { business, ranking: protectedPages.pages.has(normalizePageKey(rec.params?.page || rec.page)) }), fn) : fn());
+  const shipOptions = (rec) => ({ generatorId: rec.recommendation_type, params: rec.params, findingId: rec.finding_ids[0], source: SOURCE, findingOrigin: rec.detecting_agents?.[0] || null, waitForDesignAgent: true, batchBranch: branchName, site });
+  // The next items' drafts are written while the current one is published (draft-ahead.js). Only with the worker, whose lanes would otherwise sit idle.
+  const draftAhead = makeDraftAhead({
+    ahead: workerMode() ? draftAheadCount() : 0,
+    targetOf: (rec) => { const page = rec.params?.page || rec.page; return page ? (resolveFile(site, page) || normalizePageKey(page)) : null; },
+    // The same two checks the item gets at its own turn, so nothing is written for an item the loop is going to skip.
+    write: async (rec) => {
+      if (briefHoldReason(rec)) return null;
+      if ((await verifyRecommendation(rec, { site, resolveSource: pageSourceResolver || undefined })).decision !== VERIFICATION_DECISION.STILL_VALID) return null;
+      if (preconditionsEnforced && !(await checkPreconditions({ site, siteId, actionType: rec.recommendation_type, generatorId: rec.recommendation_type, params: rec.params || {}, pageUrl: rec.params?.page || rec.page || null }).catch(() => ({ ok: true }))).ok) return null;
+      // A full day or a busy moment is not the item's answer: it is simply written at its turn.
+      return inWorkerContext(rec, () => writeDraft(siteId, shipOptions(rec))).catch((err) => { if (isCeilingError(err) || isInfrastructureFailure(err)) return null; throw err; });
+    },
+  });
+  const AHEAD_MIN_LEFT_MS = 10 * 60_000; // no draft is started that may not get its turn before the time limit
 
   for (let cursor = 0; cursor < workQueue.length; cursor++) {
     const rec = workQueue[cursor].rec;
@@ -835,6 +881,20 @@ export async function autoRemediateSafeRecommendations(siteId, {
       quarantined++;
       settled.add(rec.id);
       await recordItemOutcome(siteId, { recommendationId: rec.id, findingId: null, generatorId: rec.recommendation_type, page: rec.page, skipReason: 'generator-quarantined', reason: `${rec.recommendation_type} was quarantined for the rest of this run after repeated failures: ${quarantinedGenerators.get(rec.recommendation_type) || 'see the run summary'}` }, { timezone: workerSessionTimezone() }).catch(() => {});
+      if (attempted - lost < remaining) {
+        const backfill = nextBackfillCandidate();
+        if (backfill) workQueue.push(backfill);
+      }
+      continue;
+    }
+
+    // A task that cannot be drafted as written is held where a person can see why (task-brief.js), never silently dropped.
+    const incomplete = briefHoldReason(rec);
+    if (incomplete) {
+      await blockRecommendation(rec.id, incomplete).catch(() => {});
+      await recordItemOutcome(siteId, { recommendationId: rec.id, findingId: null, generatorId: rec.recommendation_type, page: rec.page, skipReason: 'task-incomplete', reason: incomplete }, { timezone: workerSessionTimezone() }).catch(() => {});
+      needsInput++;
+      settled.add(rec.id);
       if (attempted - lost < remaining) {
         const backfill = nextBackfillCandidate();
         if (backfill) workQueue.push(backfill);
@@ -970,9 +1030,11 @@ export async function autoRemediateSafeRecommendations(siteId, {
       break;
     }
     // High priority never counts against the budget: it is all done today, and medium/low still get the full budget after it.
-    if (!urgentIds.has(rec.id) && attempted - highAttempted - lost >= remaining) break; // backfill can grow workQueue past the budget's raw length
+    if (slotsFull && !isPromptAddition(rec)) continue; // the 60 are used; prompt additions need no slot
+    if (!urgentIds.has(rec.id) && attempted - highAttempted - lost >= remaining) continue; // backfill can grow workQueue past the budget's raw length
     attempted++;
     if (urgentIds.has(rec.id)) highAttempted++;
+    if (isPromptAddition(rec)) additionsAttempted++;
     settled.add(rec.id);
     try {
       // The one path from "we decided to fix this" to "a real branch/PR
@@ -987,24 +1049,20 @@ export async function autoRemediateSafeRecommendations(siteId, {
       // second pass's real outcome overwrote the first's — caught by this
       // session's own test suite expecting exactly one generateDraft call
       // per shipped recommendation and observing two.
-      const forItem = workerMode() ? (fn) => withWorkerContext(itemContext(site, rec, attempts.get(rec.finding_ids[0]), metricRows, { ranking: protectedPages.pages.has(normalizePageKey(rec.params?.page || rec.page)) }), fn) : (fn) => fn();
-      const approved = await forItem(() => shipDraftForRecommendation(siteId, {
-        generatorId: rec.recommendation_type, params: rec.params,
-        findingId: rec.finding_ids[0], source: SOURCE, findingOrigin: rec.detecting_agents?.[0] || null,
-        // Unattended cron pass, not a user's click — worth waiting out a
-        // same-site design-profile derivation so today's run can ship a real
-        // PR instead of only unblocking tomorrow's. See design-drift.js's
-        // DESIGN_AGENT_WAIT_MS.
-        waitForDesignAgent: true,
+      const prepared = draftAhead.take(rec);
+      draftAhead.start(workQueue, cursor, (next, waiting) => !settled.has(next.id) && !quarantinedGenerators.has(next.recommendation_type)
+        && (!deadlineAt || deadlineAt - Date.now() > AHEAD_MIN_LEFT_MS) && !getLastKnownRateLimit(site).low
+        && (urgentIds.has(next.id) || attempted - highAttempted - lost + waiting < remaining));
+      // shipOptions' waitForDesignAgent: an unattended cron pass, not a user's click, so worth waiting out a same-site design-profile derivation
+      // so today's run can ship a real PR instead of only unblocking tomorrow's (design-drift.js's DESIGN_AGENT_WAIT_MS). Its batchBranch lets
+      // draftShipState tell a live commit on THIS run's branch from a ghost on a prior day's (see lib/draft-ship-state.js).
+      const approved = await inWorkerContext(rec, () => shipDraftForRecommendation(siteId, {
+        ...shipOptions(rec), prepared,
         deferPr: true,
-        // Lets draftShipState tell a live commit on THIS run's branch from a
-        // ghost on a prior day's (see lib/draft-ship-state.js).
-        batchBranch: branchName,
         // Owner, 2026-12-23: only a review-first site (MOBILISE) waits for approval. Every other site's fix goes straight into its PR,
         // ranking pages included; a person still merges that PR.
         reviewFirst,
         holdUnknownPageType: false, keepRefused: true,
-        site,
       }));
 
       // A review-first site's draft is waiting for its client: it used one slot of today's budget (so the daily limit still means
@@ -1091,8 +1149,9 @@ export async function autoRemediateSafeRecommendations(siteId, {
         attempted--;
         settled.delete(rec.id); // never started: the sweep records it
         stoppedReason = 'ceiling-reached';
-        console.log(`[auto-remediation] ${clientLabel}: the daily ceiling was filled by another run or lane (${err.used}/${err.cap}) — stopping; remaining candidates stay open for tomorrow. Not a fault.`);
-        break;
+        slotsFull = true;
+        console.log(`[auto-remediation] ${clientLabel}: the daily ceiling was filled by another run or lane (${err.used}/${err.cap}) — stopping; only prompt additions continue, the rest stay open for tomorrow. Not a fault.`);
+        continue;
       }
       const shipFailure = classifyShipFailure(err, { isRefusal: false });
       if (shipFailure.kind === FAILURE_KIND.RATE_LIMIT) {
@@ -1108,6 +1167,17 @@ export async function autoRemediateSafeRecommendations(siteId, {
         stoppedReason = 'site-unreachable';
         settled.delete(rec.id); // stays open untouched: the sweep records it
         console.warn(`[auto-remediation] ${clientLabel}: live site unreachable on recommendation ${rec.id} (${rec.recommendation_type}) — stopping this site for now; it will be retried at the end of the run.`);
+        break;
+      }
+      // THE WORKER IS GONE (laptop asleep, Claude signed out): every later item would fail the same way. On 2026-12-26 160 items were used up like this in
+      // 12 runs. Nothing is counted against the item; the session starts a new pass when the worker is back. A worker that is still connected only
+      // missed this one item, which is handled below as before.
+      if (workerMode() && isInfrastructureFailure(err) && !(await workerOnline().catch(() => false))) {
+        attempted--;
+        if (urgentIds.has(rec.id)) highAttempted--;
+        settled.delete(rec.id); // stays open untouched: the sweep records it
+        stoppedReason = 'worker-offline';
+        console.warn(`[auto-remediation] ${clientLabel}: the Claude worker went away on recommendation ${rec.id} (${rec.recommendation_type}) — stopping this run. ${workQueue.length - cursor} candidate(s) stay open and untouched for the next pass. Not a fault.`);
         break;
       }
       failed++;
@@ -1210,6 +1280,9 @@ export async function autoRemediateSafeRecommendations(siteId, {
     }
   }
 
+  // Written ahead but never reached: a waiting draft would claim its finding, so it is set aside and written again at its turn.
+  for (const d of await draftAhead.leftovers()) await markDraftAbandoned(siteId, d.id, 'draft-reset', null).catch(() => {});
+
   // THE SWEEP: items the selection chose that the loop never settled (it stopped first: time limit, rate limit, ceiling, circuit breaker, or the budget ran out
   // before their turn). Each gets a recorded reason, so no selected item is ever silently dropped.
   const whyStopped = stoppedReason ? `this run stopped early (${stoppedReason})` : 'this run ended before its turn (the daily budget was used up)';
@@ -1223,7 +1296,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
   // is computed here, not before the loop, because backfill can consume
   // budget unpredictably up to `remaining` — only after the loop finishes is
   // "how much is actually left today" a real number.
-  let queueHeadroom = Math.max(0, remaining - (attempted - lost));
+  let queueHeadroom = slotsFull ? 0 : Math.max(0, remaining - (attempted - lost - additionsAttempted));
 
   // learned-repair: a queued INTENT, not yet generated. This run doubles as
   // both preparation and shipping for this lane (see learned-repair.js's own
@@ -1232,7 +1305,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
   // already used, so a borrowed repair gets the same Quality Gate,
   // design-verification and failure handling as anything else.
   for (const item of learnedRepairQueueItems) {
-    if (queueHeadroom <= 0) break;
+    if (queueHeadroom <= 0 || stoppedReason === 'worker-offline') break; // these need the worker too
     queueHeadroom--;
     attempted++;
     try {
@@ -1276,7 +1349,7 @@ export async function autoRemediateSafeRecommendations(siteId, {
       // itself is portable — see learned-repair.js's identical prior
       // reasoning, preserved here since this is now where that ship attempt
       // actually happens.
-      const isItemStateRefusal = err.reason === 'awaiting-human-review' || err.reason === 'draft-reset';
+      const isItemStateRefusal = err.reason === 'awaiting-human-review' || err.reason === 'draft-reset' || isInfrastructureFailure(err); // nor does a worker that was away
       await releaseQueueItem(item.id, { retryable: isItemStateRefusal, error: String(err.message || '').slice(0, 500) }).catch(() => {});
       if (!isItemStateRefusal) {
         await recordFixOutcome({
@@ -1565,12 +1638,12 @@ export async function shipDraftForRecommendation(siteId, options) {
       // The refused draft has to go first: generateDraft would hand the same one straight back.
       if (made.draft) await markDraftAbandoned(siteId, made.draft.id, `Refused, rewritten with its correction: ${sanitizeForCustomer(err.message, err.reason || 'refused')}`.slice(0, 500), null).catch(() => {});
       console.log(`[auto-remediation] site ${siteId} ${opts.generatorId}: ${err.reason || 'refused'} — rewriting with the correction (${rewrites + 1}/${REWRITE_ROUNDS})`);
-      opts = { ...opts, params: { ...(opts.params || {}), designRepairOf: made.draft?.id, designRepairs: rewrites + 1, designCorrections: repairCorrection(err.message) } };
+      opts = { ...opts, prepared: null, params: { ...(opts.params || {}), designRepairOf: made.draft?.id, designRepairs: rewrites + 1, designCorrections: repairCorrection(err.message) } };
     }
   }
 }
 
-async function draftAndShip(siteId, { generatorId, params, findingId, source, findingOrigin = null, memoryRefId = null, waitForDesignAgent = false, deferPr = false, batchBranch = null, reviewFirst = false, holdUnknownPageType = false, site = null }, made) {
+async function writeDraft(siteId, { generatorId, params, findingId, source, findingOrigin = null, memoryRefId = null, waitForDesignAgent = false, batchBranch = null, site = null }) {
   // A page another open pull request already changes is refused at push time (open-pr-collision-gate.js), so it is asked BEFORE the text is written, not after.
   const pageFile = site && params?.page ? resolveFile(site, params.page) : null;
   if (pageFile) {
@@ -1578,7 +1651,12 @@ async function draftAndShip(siteId, { generatorId, params, findingId, source, fi
     if (!free.ok) throw Object.assign(new Error(free.error), { refusal: true, temporary: true, userFacing: true, status: 409, reason: free.reason });
   }
 
-  const draft = await generateDraft(siteId, { generatorId, params, source, findingOrigin, findingId, memoryRefId, waitForDesignAgent });
+  return generateDraft(siteId, { generatorId, params, source, findingOrigin, findingId, memoryRefId, waitForDesignAgent });
+}
+
+async function draftAndShip(siteId, { generatorId, prepared = null, params, findingId, source, findingOrigin = null, memoryRefId = null, waitForDesignAgent = false, deferPr = false, batchBranch = null, reviewFirst = false, holdUnknownPageType = false, site = null }, made) {
+  // Written ahead of its turn (draft-ahead.js), or written now.
+  const draft = (await prepared) || await writeDraft(siteId, { generatorId, params, findingId, source, findingOrigin, memoryRefId, waitForDesignAgent, batchBranch, site });
   made.draft = draft;
 
   // An internal-links draft with nothing to add because the page already links to every candidate is an ANSWER, not a draft to ship. It used to go on to

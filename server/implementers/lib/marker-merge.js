@@ -3,7 +3,7 @@ import { groupObservedClass } from '../../design-agent/lib/layout-groups.js';
 import { groundBlockInPage } from './page-design-match.js';
 import { nativeFaqTemplate } from './native-faq-exemplar.js';
 import { renderComponent } from '../../lib/design-protection/component-render.js';
-import { resolveComponent } from '../../lib/design-protection/standard-component.js';
+import { resolveComponent, styleFromTokens } from '../../lib/design-protection/standard-component.js';
 import { designNativeStrict } from '../../lib/design-protection/mode.js';
 import { projectComponentTemplate, projectExpandContentCard, pageUsesCardSections, cx, projectTable } from '../../design-agent/lib/design-profile.js';
 import { classifyPageType } from '../../design-agent/live-analysis/schema.js';
@@ -1330,6 +1330,7 @@ function markdownToHtml(text, style = {}) {
       listItems.push(bullet[1]);
     } else {
       flushList();
+      if (!line.trim()) { flushText(); continue; } // a blank line starts a new paragraph
       textLines.push(line);
     }
   }
@@ -1627,7 +1628,7 @@ const hasText = (v) => typeof v === 'string' && v.trim().length > 0;
 
 /** Pure. Internal-links through the template's verified cards (title, description, image, link) or related-links (title, link). null = none stored. */
 export function storedRelatedLinks(suggestions, stored, heading = 'Related guides') {
-  const items = suggestions.map((sg) => ({ url: sg.targetUrl, title: sg.meta?.title || sg.anchorText, text: sg.meta?.description || null, image: sg.meta?.image || null }));
+  const items = suggestions.map((sg) => ({ url: sg.targetUrl, title: sg.meta?.title || sg.targetTitle || sg.anchorText, text: sg.meta?.description || null, image: sg.meta?.image || null }));
   const tried = [];
   if (stored?.cards?.wrapper) {
     const r = renderComponent('cards', stored.cards, { heading, items });
@@ -1644,7 +1645,7 @@ export function storedRelatedLinks(suggestions, stored, heading = 'Related guide
 
 /** Pure. Internal-links through the platform's STANDARD cards (or plain related links when no item has a description), styled from this client's tokens. null when the tokens carry no look. */
 export function standardRelatedLinks(suggestions, tokens, heading = 'Related guides') {
-  const items = suggestions.map((sg) => ({ url: sg.targetUrl, title: sg.meta?.title || sg.anchorText, text: sg.meta?.description || null }));
+  const items = suggestions.map((sg) => ({ url: sg.targetUrl, title: sg.meta?.title || sg.targetTitle || sg.anchorText, text: sg.meta?.description || null }));
   const kind = items.every((i) => hasText(i.text)) ? 'cards' : 'related-links';
   const c = resolveComponent(kind, null, tokens);
   if (!c) return null;
@@ -1673,6 +1674,28 @@ export function plainParagraphs(body) {
   return blocks.map((b) => markdownInline(escapeHtml(b.replace(/\n/g, ' ')), undefined));
 }
 
+// A body with lists, links or a table, in the page's own text style. A numbered line starts its own paragraph and keeps its number.
+function richBody(s, pageLook) {
+  const st = styleFromTokens(pageLook); const top = `margin-top:${parseFloat(st.gap) / 2}px`;
+  const css = { p: `${st.p};${top}`, ul: `margin:0;${top};padding:0 0 0 1.25em;list-style:disc`, li: `${st.p};${top}` };
+  const text = String(s.body || '').replace(/^[*+]\s+/gm, '- ').replace(/\n(?=\d+[.)]\s)/g, '\n\n');
+  const html = markdownToHtml(text).replace(/<(p|ul|li)>/g, (_, t) => `<${t} style="${css[t]}">`);
+  if (!s.table?.length) return html;
+  const cols = Object.keys(s.table[0]);
+  const t = standaloneComponent('table', { headers: cols.map(toTitleCase), rows: s.table.map((row) => cols.map((c) => String(row?.[c] ?? ''))) }, null, pageLook);
+  return `${html}<div style="${top}">${t.ok ? t.html : renderComparisonTable(s.table, {})}</div>`;
+}
+
+/** Pure. Added sections as ONE section in the page's own look: one heading, the rest as cards, or one under the other when a body has a list, a link or a table. null when nothing was measured to style it from. */
+export function sectionGroup(sections, pageLook) {
+  const rec = pageLook && resolveComponent('section-group', null, pageLook)?.rec;
+  if (!rec) return null;
+  const items = sections.map((s) => ({ heading: s.heading, paragraphsHtml: s.table?.length ? null : plainParagraphs(s.body), points: s.points }));
+  const stacked = items.length < 2 || items.some((i) => !i.paragraphsHtml);
+  const r = renderComponent('section-group', rec, stacked ? { stacked, sections: sections.map((s) => ({ heading: s.heading, bodyHtml: richBody(s, pageLook) })) } : { sections: items });
+  return r.ok ? r.html : null;
+}
+
 /** Pure. Expand-content sections through the template's verified prose section (and table). null = nothing stored for it; { ok:false } = stored but cannot carry this draft. */
 export function storedExpandedSections(sections, stored, tokens = null, { standardSection = false } = {}) {
   const sec = resolveComponent('content-section', stored?.['content-section'], standardSection ? tokens : null)?.rec; if (!sec?.wrapper) return null;
@@ -1696,7 +1719,7 @@ export function storedExpandedSections(sections, stored, tokens = null, { standa
 const GROUNDED_MARKER = { 'expand-content': 'EXPANDEDCONTENT', 'refresh-content': 'EXPANDEDCONTENT', faq: 'FAQ', 'qa-content': 'QACONTENT', 'internal-links': 'INTERNALLINKS' };
 const GROUNDED_ACTION_TYPES = new Set(Object.keys(GROUNDED_MARKER));
 
-function buildMergeValuesUnchecked(actionType, content, mode = 'visible', componentTemplates = {}, designProfile = null, { suppressSchema = false, siteId = null, page = null, fileContent = null, pageHtml = null, storedFaq = null, storedComponents = null, designTokens = null, cardsOnly = false } = {}) {
+function buildMergeValuesUnchecked(actionType, content, mode = 'visible', componentTemplates = {}, designProfile = null, { suppressSchema = false, siteId = null, page = null, fileContent = null, pageHtml = null, storedFaq = null, storedComponents = null, designTokens = null, pageLook = null, cardsOnly = false } = {}) {
   // Resolved per call rather than precomputed: only the branch that actually
   // renders visible HTML for this action type ever needs one.
   // sanitizeCapturedTemplate runs here, once, for every actionType that
@@ -1827,7 +1850,7 @@ function buildMergeValuesUnchecked(actionType, content, mode = 'visible', compon
     // platform standard card (componentTemplates.relatedGuidesStandard); otherwise exactly the plain list this has always produced.
     // One card per target page, however many anchor phrases the draft holds for it.
     const suggestions = [...new Map(content.suggestions.map((sg) => [sg.targetUrl, sg])).values()];
-    const items = suggestions.map((sg) => ({ url: sg.targetUrl, title: sg.meta?.title || sg.anchorText, description: sg.meta?.description || null, image: sg.meta?.image || null }));
+    const items = suggestions.map((sg) => ({ url: sg.targetUrl, title: sg.meta?.title || sg.targetTitle || sg.anchorText, description: sg.meta?.description || null, image: sg.meta?.image || null }));
     const ownCard = componentTemplates.relatedGuidesCard?.card && componentTemplates.relatedGuidesCard?.section ? renderRelatedGuides(componentTemplates.relatedGuidesCard, items) : null;
     if (ownCard?.ok) return { ok: true, builtFromSite: true, values: { links: withoutRepeatedHeading(ownCard.html, componentTemplates.relatedGuidesCard.heading, pageHtml) }, notes: [] };
     // The template's browser-verified native component (cards, else related links) comes before the platform standard card or the plain list.
@@ -1912,16 +1935,19 @@ function buildMergeValuesUnchecked(actionType, content, mode = 'visible', compon
       ? { ...baseTemplate, wrapper: appendWrapperClass(baseTemplate.wrapper, 'seoai-content-section--compact') }
       : baseTemplate;
     const strict = designNativeStrict(process.env, siteId);
+    // An article is a run of headings by design; on any other page several sections become one. A single section uses the site's own design when it has one.
+    const ownDesign = storedComponents?.['content-section']?.wrapper || componentTemplates.expandContent?.wrapper;
+    const group = inline || (content.sections.length === 1 && ownDesign) ? null : sectionGroup(content.sections, pageLook);
     // strict: no site-profile projection; the site's own section, else the standard one from its tokens. Otherwise only the table falls back to the standard (a section keeps today's projection).
     const nativeExpanded = storedExpandedSections(content.sections, storedComponents, designTokens, { standardSection: strict && !componentTemplates.expandContent });
-    if (strict && !nativeExpanded?.ok && !componentTemplates.expandContent) {
+    if (!group && strict && !nativeExpanded?.ok && !componentTemplates.expandContent) {
       return nativeExpanded ? { ok: false, reason: 'native-component-unfillable', error: `The section component could not carry this draft (${nativeExpanded.reason}), so nothing was generated.` } : NO_TOKENS('content section');
     }
-    const newHtml = nativeExpanded?.ok ? nativeExpanded.html : renderExpandedHtml(
+    const newHtml = group || (nativeExpanded?.ok ? nativeExpanded.html : renderExpandedHtml(
       content.sections,
       template,
       { ...tableStyleFor(componentTemplates, designProfile), ...proseStyleFor(designProfile) },
-    );
+    ));
     // A different FOCUS (comparison-content, author-byline, freshness-date,
     // external-citations, ...) is each its own recommendation/draft, but
     // they all share this one marker. Blindly overwriting it with only this
@@ -1979,7 +2005,7 @@ function buildMergeValuesUnchecked(actionType, content, mode = 'visible', compon
       // whose wording changed) — add alongside what's already there.
       html = `${existing.trim()}\n${taggedHtml}`;
     }
-    return { ok: true, ...(nativeExpanded?.ok ? { nativeKind: 'content-section', componentOrigin: storedComponents?.['content-section']?.wrapper ? 'native' : 'standard' } : {}), values: { expandedContent: html }, fresh: { expandedContent: newHtml } };
+    return { ok: true, ...(group ? { componentOrigin: 'standard' } : nativeExpanded?.ok ? { nativeKind: 'content-section', componentOrigin: storedComponents?.['content-section']?.wrapper ? 'native' : 'standard' } : {}), values: { expandedContent: html }, fresh: { expandedContent: newHtml } };
   }
 
   if (actionType === 'qa-content') {

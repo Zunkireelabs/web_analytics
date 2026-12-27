@@ -1,6 +1,6 @@
 import { sharedTemplateTargetBlock, realRouteFor, liveDataPageReason, templateDrivenBodyBlock, templateEmitsSchemaBlock, faqSchemaOnlyBlock } from '../../implementers/lib/action-scope.js';
 import { ensureMeasurementId, needsInputMessage, isMeasurementId } from '../../lib/ga4-measurement-id.js';
-import { generatedPageBlockReason } from './page-type.js';
+import { generatedPageBlockReason, classifyPageType } from './page-type.js';
 import { listAreas, siteForUrl, siteForActionType, areaNameOf } from '../../implementers/lib/site-areas.js';
 import { resolveLineKeys } from '../../implementers/lib/url-file-map.js';
 import { planMarkdownTitleField, loadSiblingMarkdown, isMarkdownFile, hasFrontMatter } from '../../implementers/lib/markdown-native.js';
@@ -498,6 +498,10 @@ function createGatesForSite(siteId, initialSite, deps = {}) {
     // generatorId.
     const pageGated = generatorId !== 'broken-link-fix' && !!page;
 
+
+    // A sign-in or account screen has nothing to edit and no search visitor: the finding is closed, not left "blocked" for a person for ever.
+    if (pageGated && classifyPageType(site, page) === 'app') return { drop: 'app-screen', blockedReason: null };
+
     // Pages the application generates from data (marketplace categories, listings, seller and search pages) are never content-edited.
     const generatedReason = pageGated ? generatedPageBlockReason(site, page, generatorId) : null;
     if (generatedReason) return { drop: null, blockedReason: generatedReason };
@@ -622,9 +626,13 @@ function createGatesForSite(siteId, initialSite, deps = {}) {
         // Q&A on a data-object page that already shows its FAQ from `faqItems` (its FAQ component also emits the FAQPage schema): qa-content adds nothing to a page that
         // already shows an FAQ (generators/qa-content.js), so this is an answer, not a block.
         if (templateDriven && generatorId === 'qa-content' && dataObjectFaqCount(file.content) > 0) return { drop: 'page-already-shows-faq', blockedReason: null };
+        // Q&A has no writer for a page whose body is a data object, but added content does (its `sections`): the need is done that way, not held for a person.
+        if (file && generatorId === 'qa-content' && !resolveAdapter(site, page, generatorId) && await canHandleExpandContent(site, page, cachedFetchFile, ref)) return { drop: 'qa-is-page-content', blockedReason: null };
         if (templateDriven && !resolveAdapter(site, page, generatorId)) return { drop: null, blockedReason: templateDriven };
         const schemaOnlyFaq = file ? faqSchemaOnlyBlock(file.content, generatorId, filePath) : null;
         if (schemaOnlyFaq && !resolveAdapter(site, page, generatorId)) return { drop: 'page-has-own-faq', blockedReason: null };
+        // A data-object page whose template already draws two or more FAQ items has its visible FAQ: a faq draft could only fail as schema-only.
+        if (file && generatorId === 'faq' && !resolveAdapter(site, page, generatorId)?.dataFile && dataObjectFaqCount(file.content) >= 2) return { drop: 'page-already-shows-faq', blockedReason: null };
         if (file && INSPECTABLE_ACTION_TYPES.includes(generatorId) && hasExistingFaqSchema(file.content)) {
           return { drop: 'faq-schema-already-present', blockedReason: null };
         }
@@ -670,6 +678,8 @@ function createGatesForSite(siteId, initialSite, deps = {}) {
           const route = realRouteFor(tree?.files, page, resolveFile(site, page));
           if (route?.includes('[')) return { drop: null, blockedReason: liveDataPageReason(route) };
         }
+        // A category list shows its posts and its own FAQ from the shared template: there is no body of its own for Q&A.
+        if (sharedReason && generatorId === 'qa-content' && /\/categor(y|ies)\/\[/.test(resolveFile(site, page) || '')) return { drop: 'category-list-qa', blockedReason: null };
         if (sharedReason) return { drop: null, blockedReason: sharedReason };
       }
       // ts-named-export-content (a named TS data export, e.g. post-faqs.ts): same "route exists but is the DATA identified" question,

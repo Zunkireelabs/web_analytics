@@ -17,7 +17,7 @@ from sqlalchemy.orm import aliased
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_active_client
-from app.db.models import Client, ForecastAccuracy, ForecastPoint, ForecastRun, MetricObservation, PredictedIssue, PredictionLog
+from app.db.models import Client, ForecastAccuracy, ForecastPoint, ForecastRun, KeywordPrediction, MetricObservation, PredictedIssue, PredictionLog
 from app.db.session import get_session
 from app.predict.calibration import MIN_PER_BAND, reliability
 
@@ -136,9 +136,25 @@ async def get_prediction_scorecard(client: Client = Depends(get_active_client), 
         **reliability(resolved), "min_resolved_per_band_to_trust": MIN_PER_BAND,
     }
 
+    impression_rows = (await session.execute(
+        select(PredictedIssue.likelihood, PredictedIssue.outcome).where(PredictedIssue.client_id == client.id, PredictedIssue.kind == "impression_decline")
+    )).all()
+
+    keyword_rows = (await session.execute(
+        select(KeywordPrediction.likelihood, KeywordPrediction.outcome).where(KeywordPrediction.client_id == client.id)
+    )).all()
+
     return {
         "client_id": client.id, "as_of": date.today().isoformat(), "unit": "percent",
         "forecasts": forecasts, "forecasts_by_horizon": by_horizon, "weekly_outlook": outlook, "page_decline_warnings": page_decline,
+        "impression_decline_warnings": {
+            "predicted": len(impression_rows), "pending": sum(1 for _, o in impression_rows if o is None),
+            **reliability([(float(l), o == "happened") for l, o in impression_rows if o is not None]),
+        },
+        "keyword_growth_predictions": {
+            "predicted": len(keyword_rows), "pending": sum(1 for _, o in keyword_rows if o is None),
+            **reliability([(float(l), o == "happened") for l, o in keyword_rows if o is not None]),
+        },
         "notes": [
             "Errors are |predicted - actual| / |actual| * 100; rows whose actual was exactly 0 are counted in actual_was_zero, not scored.",
             f"A figure with enough_to_judge=false rests on fewer than {ENOUGH_POINTS} scored points: read it as 'too early', not as accuracy.",

@@ -74,18 +74,18 @@ export async function getBreakdown(siteId, date, dimType, limit = 10) {
   return rows;
 }
 
-// Top queries aggregated over a date range (used by the weekly report).
-export async function getRangeTopQueries(siteId, start, end, limit = 5) {
+// Top queries (or, with dimType 'page', top pages) aggregated over a date range.
+export async function getRangeTopQueries(siteId, start, end, limit = 5, dimType = 'query') {
   const { rows } = await query(
     `SELECT dim_value,
             SUM(clicks)      AS clicks,
             SUM(impressions) AS impressions
        FROM gsc_breakdown
-      WHERE site_id = $1 AND dim_type = 'query' AND date BETWEEN $2 AND $3
+      WHERE site_id = $1 AND dim_type = $5 AND date BETWEEN $2 AND $3
       GROUP BY dim_value
       ORDER BY clicks DESC, impressions DESC
       LIMIT $4`,
-    [siteId, start, end, limit]
+    [siteId, start, end, limit, dimType]
   );
   return rows;
 }

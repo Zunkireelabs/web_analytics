@@ -15,7 +15,8 @@ import { moveMarkerIntoArticleInPage } from '../../implementers/lib/expand-place
 //   off-palette-colour     a text colour the page's own text never uses (a hard-coded colour instead of the site's).
 //   off-palette-background a background colour no element of the page has.
 //   no-hierarchy           (question/answer blocks) the questions look exactly like the answers: the signature of unstyled <dt>/<dd> and bare <details>.
-//   crammed                the block's items run together with no air, where the page's own paragraphs have air between them.
+//   crammed                the block's items run together with no air, where the page's own paragraphs have air between them; or (sections) every heading sits on the text above it.
+//   stacked-headings       (every kind: added sections, and questions written as page-size headings) more than one full-size heading in the block, on a page whose own sections have one each.
 //   butted                 (not for a full-width page band) the block touches the content above it, where the page's own paragraphs are separated (judged only where the page's own marker fixes the
 //                          position: a guessed position says nothing about where the block will really sit).
 //   out-of-container       the block sticks out of the page's own text column (the column the page's paragraphs sit in).
@@ -54,7 +55,7 @@ const RHYTHM_MIN_PX = 10;      // only call a block crammed/butted where the pag
 // typography, colours and spacing of the insertion and of the page around it.
 /* eslint-disable no-undef */
 export function measureBlockStyle([marker, html, ownContainer = false]) {
-  const out = { injected: false, fullBleed: false, refFamily: null, blockFamily: null, headingFamilies: [], refFamilies: [], pageFamilies: [], refAlign: null, blockAlign: null, pairs: [], textElements: 0, pageSizes: [], pageColours: [], pageBackgrounds: [], blockSizes: [], blockColours: [], blockBackgrounds: [], rhythm: null, gapAbove: null, outside: null };
+  const out = { injected: false, fullBleed: false, refFamily: null, blockFamily: null, headingFamilies: [], refFamilies: [], pageFamilies: [], refAlign: null, blockAlign: null, pairs: [], headingGaps: [], bigHeadings: [], pageStacksHeadings: false, textElements: 0, pageSizes: [], pageColours: [], pageBackgrounds: [], blockSizes: [], blockColours: [], blockBackgrounds: [], rhythm: null, gapAbove: null, outside: null };
 
   const wrapper = document.createElement('div');
   wrapper.innerHTML = html;
@@ -247,6 +248,30 @@ export function measureBlockStyle([marker, html, ownContainer = false]) {
     if (rendered && next) { const g = Math.round(textRect(next, false) - textRect(a, true)); gap = g >= -2 ? g : null; }
     out.pairs.push({ q: style(q), a: style(a), gap });
   });
+
+  // The air between a section's text and the next heading below it, padding included. Text beside a heading, or a short label above one, is not this.
+  // the question of a closed accordion row is seen, its answer is not
+  const shown = (e) => visible(e) && (e.closest('summary') || !e.closest('details:not([open])'));
+  // Full-size headings one after another inside the block, and whether the page's own sections (or its article) do the same.
+  const bodySize = parseFloat(mode(refParas.map((p) => getComputedStyle(p).fontSize))) || 16;
+  const big = (e) => { const s = parseFloat(getComputedStyle(e).fontSize); return s >= 28 && s >= bodySize * 1.5; };
+  out.bigHeadings = els.filter((e) => /^H[2-6]$/.test(e.tagName) && shown(e) && big(e)).map((e) => Math.round(parseFloat(getComputedStyle(e).fontSize)));
+  const perSection = new Map();
+  for (const h of document.body.querySelectorAll('h2, h3, h4')) {
+    if (inBlock(h) || !visible(h) || !big(h)) continue;
+    const at = h.closest('section, article') || document.body; perSection.set(at, (perSection.get(at) || 0) + 1);
+  }
+  out.pageStacksHeadings = [...perSection.values()].some((n) => n > 1);
+  let above = null;
+  for (const e of els) {
+    if (/^H[2-6]$/.test(e.tagName) && shown(e)) {
+      if (above) {
+        const g = Math.round(e.getBoundingClientRect().top + parseFloat(getComputedStyle(e).paddingTop) - above.getBoundingClientRect().bottom + parseFloat(getComputedStyle(above).paddingBottom));
+        if (g >= -2) out.headingGaps.push(g);
+      }
+      above = null;
+    } else if (/^(P|LI)$/.test(e.tagName) && shown(e) && (e.textContent || '').trim().length > 40) above = e;
+  }
   return out;
 }
 
@@ -360,6 +385,14 @@ export function judgeStyleFidelity(facts, { kind = 'qa', mobile = null } = {}) {
       const rhythmOk = facts.rhythm != null && facts.rhythm >= RHYTHM_MIN_PX;
       (rhythmOk ? issues : warnings).push({ type: 'crammed', detail: `Each answer runs straight into the next question (${Math.max(...gaps)}px apart)${rhythmOk ? `, where this page's own paragraphs are ${facts.rhythm}px apart` : ''}.` });
     }
+  }
+
+  if (facts.bigHeadings?.length > 1 && !facts.pageStacksHeadings) {
+    issues.push({ type: 'stacked-headings', detail: `The block has ${facts.bigHeadings.length} full-size headings (${facts.bigHeadings.join(', ')}px) one after another, where each of this page's own sections has one. Keep the first and set the others to the page's small heading size.` });
+  }
+  // A full-width band too: its padding is around the block, never between its sections (superrank.si home page, 2026-12-27: three sections 0px apart passed every check).
+  if (kind === 'prose' && facts.headingGaps?.length && facts.headingGaps.every((g) => g < CRAMMED_GAP_PX)) {
+    issues.push({ type: 'crammed', detail: `Each section heading in the block sits directly on the text above it (${Math.max(...facts.headingGaps)}px apart). Put clear space above every heading after the first, and between each heading and its own text.` });
   }
 
   // the block against what is above it, and against its column

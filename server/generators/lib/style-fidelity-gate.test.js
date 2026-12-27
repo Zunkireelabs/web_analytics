@@ -220,6 +220,35 @@ describe('checkStyleFidelity — a real browser, fixture pages', () => {
     const r = await run(page(''), 'EXPANDEDCONTENT', '<section><h2>More detail</h2><p>An expanded section that inherits the page typography, long enough to count as text.</p></section>');
     assert.equal(r.passed, true, JSON.stringify(r.issues));
   });
+  test('sections whose headings sit on the text above them are refused, also in a full-width band; spaced, padded and side-by-side ones pass (superrank.si home page)', async (t) => {
+    if (!browser) return t.skip('no browser available');
+    const text = 'An expanded section with text long enough to count as a real paragraph of the block.';
+    const block = (row) => `<section style="padding:96px 0">${['One', 'Two', 'Three'].map(row).join('')}</section>`;
+    const bad = await run(page(''), 'EXPANDEDCONTENT', block((h) => `<div class="card"><h2 style="margin:0">${h}</h2><div><p style="margin:0">${text}</p></div></div>`));
+    assert.deepEqual(bad.issues.map((i) => i.type), ['crammed']);
+    for (const row of [
+      (h) => `<div style="margin-bottom:40px"><h2 style="margin:0 0 12px">${h}</h2><p style="margin:0">${text}</p></div>`,
+      (h) => `<h2 style="margin:0;padding-top:32px">${h}</h2><p style="margin:0">${text}</p>`,
+      (h) => `<div style="display:flex;gap:40px;margin-bottom:40px"><h2 style="margin:0">${h}</h2><p style="margin:0">${text}</p></div>`,
+    ]) { const good = await run(page(''), 'EXPANDEDCONTENT', block(row)); assert.equal(good.passed, true, JSON.stringify(good.issues)); }
+  });
+  test('several full-size headings in one block are refused where the page has one per section, and accepted where the page does the same', async (t) => {
+    if (!browser) return t.skip('no browser available');
+    const p = 'Text long enough to count as a real paragraph of this page or of the added block.';
+    const site = (secs) => `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><body style="font:16px Arial"><main>${secs}<!-- SEOAI:EXPANDEDCONTENT:START --><!-- SEOAI:EXPANDEDCONTENT:END --></main></body>`)}`;
+    const sec = (n) => `<section>${`<h2 style="font-size:40px">Heading</h2><p>${p}</p><p>${p}</p>`.repeat(n)}</section>`;
+    const types = async (secs) => (await run(site(secs), 'EXPANDEDCONTENT', sec(3))).issues.map((i) => i.type);
+    assert.deepEqual(await types(sec(1).repeat(3)), ['stacked-headings']);
+    assert.deepEqual(await types(sec(3)), []);
+  });
+  test('closed accordion questions written as page-size headings are refused (superrank.si/customer-stories, 2026-12-27)', async (t) => {
+    if (!browser) return t.skip('no browser available');
+    const p = 'Text long enough to count as a real paragraph of this page or of the added block.';
+    const page = `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><body style="font:16px Arial"><main>${`<section><h2 style="font-size:40px">Heading</h2><p>${p}</p></section>`.repeat(3)}<!-- SEOAI:QACONTENT:START --><!-- SEOAI:QACONTENT:END --></main></body>`)}`;
+    const types = async (size) => (await run(page, 'QACONTENT', `<div>${`<details><summary><h3 style="font-size:${size}px">A question?</h3></summary><p>${p}</p></details>`.repeat(3)}</div>`)).issues.map((i) => i.type);
+    assert.ok((await types(40)).includes('stacked-headings'));
+    assert.ok(!(await types(16)).includes('stacked-headings'));
+  });
   test('a hard-coded colour the page never uses fails', async (t) => {
     if (!browser) return t.skip('no browser available');
     const r = await run(page(''), 'EXPANDEDCONTENT', '<section><h2>More detail</h2><p style="color:#ff00aa">Text in a colour the page never uses, long enough to count as real text.</p></section>');

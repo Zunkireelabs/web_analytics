@@ -70,7 +70,7 @@ export function makeHandlers({ store = realStore, env = process.env, now = Date.
     },
     async release(req, res) {
       const workerId = workerIdOf(req); if (!workerId) return bad(res, 'workerId must be 3-64 letters, digits, dots, dashes or underscores.');
-      const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter((n) => Number.isInteger(n)) : null;
+      const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(Number).filter(Number.isSafeInteger) : null; // BIGSERIAL ids reach the worker, and come back, as text
       return res.json(await store.releaseRequests(workerId, ids));
     },
     async status(_req, res) { return res.json(await store.queueStatus()); },

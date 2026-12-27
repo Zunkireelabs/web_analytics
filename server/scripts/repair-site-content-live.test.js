@@ -28,7 +28,7 @@ let repoFiles;
 let fileContents;
 let queueRows; // in-memory fake of shipping_queue, keyed by id
 
-mock.module(resolve('../store/read.js'), { namedExports: { getSiteById: async () => currentSite } });
+mock.module(resolve('../store/read.js'), { namedExports: { getSiteById: async () => currentSite, getSearchPerformanceRange: async () => [] } });
 
 // Mocked at the LOWEST level (github/client.js) only — the repair still
 // fetches the real repo tree/file content to compute its diff. It no longer

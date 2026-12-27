@@ -88,7 +88,7 @@ describe('the handlers', () => {
   });
   test('release gives back what the worker holds, only integer ids', async () => {
     let ids; const r = res();
-    await H(store({ releaseRequests: async (w, i) => { ids = i; return { released: 2 }; } })).release(req({ workerId: 'laptop-1', ids: [1, 'x', 3.5, 4] }), r);
+    await H(store({ releaseRequests: async (w, i) => { ids = i; return { released: 2 }; } })).release(req({ workerId: 'laptop-1', ids: [1, 'x', 3.5, '4'] }), r);
     assert.deepEqual(ids, [1, 4]);
     assert.deepEqual(r.body, { released: 2 });
   });

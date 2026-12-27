@@ -4,7 +4,7 @@ import { queuePredictedKeywords } from './analyst-predicted-keywords.js';
 
 test('only relevant, never-seen predicted keywords are queued, at most three a night', async () => {
   const added = [];
-  const keywords = ['off-topic', 'unjudged', 'seen', 'a', 'b', 'c', 'd'].map((keyword) => ({ keyword, position: 8, gainClicks: 5 }));
+  const keywords = ['off-topic', 'unjudged', 'seen', 'a', 'b', 'c', 'd'].map((keyword) => ({ keyword, position: 8, gainClicks: 5, actionable: true }));
   const { created } = await queuePredictedKeywords({ id: 1 }, {
     outlook: async () => ({ status: 'ok', keywords }),
     judge: async () => new Map(keywords.filter((k) => k.keyword !== 'unjudged').map((k) => [k.keyword, { verdict: k.keyword === 'off-topic' ? 'reject' : 'accept' }])),
@@ -21,7 +21,7 @@ test('a landing-page site gets a landing page with the keyword, never a blog', a
   const added = [], drafted = [];
   const site = { id: 2, url_file_map: { newContentTargets: { 'landing-page': { mode: 'clone-sibling', topicsAsLandingPages: true } } } };
   await queuePredictedKeywords(site, {
-    outlook: async () => ({ status: 'ok', keywords: [{ keyword: 'office movers', position: 9, gainClicks: 4 }] }),
+    outlook: async () => ({ status: 'ok', keywords: [{ keyword: 'office movers', position: 9, gainClicks: 4, actionable: true }] }),
     judge: async () => new Map([['office movers', { verdict: 'accept' }]]),
     rankingPage: async () => null, alreadyRaised: async () => false, findOpen: async () => null, findDraft: async () => null, claim: async () => ({ ok: true }),
     gates: () => ({ evaluate: async () => ({ drop: null, blockedReason: null }) }),
@@ -35,7 +35,7 @@ test('a landing-page site gets a landing page with the keyword, never a blog', a
 test('a keyword a page already shows for is added to that page, even on a landing-page site: no new page', async () => {
   const added = [];
   await queuePredictedKeywords({ id: 2, url_file_map: { newContentTargets: { 'landing-page': { mode: 'clone-sibling', topicsAsLandingPages: true } } } }, {
-    outlook: async () => ({ status: 'ok', keywords: [{ keyword: 'office movers', position: 9, gainClicks: 4 }] }),
+    outlook: async () => ({ status: 'ok', keywords: [{ keyword: 'office movers', position: 9, gainClicks: 4, actionable: true }] }),
     judge: async () => new Map([['office movers', { verdict: 'accept' }]]),
     rankingPage: async () => 'https://x.com/blog/office-moving', alreadyRaised: async () => false, findOpen: async () => null, claim: async () => ({ ok: true }),
     gates: () => ({ evaluate: async () => ({ drop: null, blockedReason: null }) }),

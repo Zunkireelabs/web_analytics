@@ -34,13 +34,15 @@ export function styleFromTokens(tokens) {
   const pick = (t) => t || d.p || d.h2; const dp = pick(d.p);
   const text = (k) => {
     const t = d[k] || dp; const mt = m?.[k] || m?.p || null;
-    return `font-family:${esc(t.family || dp.family || 'inherit')};font-size:${size(t.fontSize || dp.fontSize, mt?.fontSize)};font-weight:${t.fontWeight || dp.fontWeight || 400};line-height:${t.lineHeightRatio || dp.lineHeightRatio || 1.5};color:${esc(t.color || dp.color || 'inherit')};margin:0`;
+    return `font-family:${esc(t.family || dp.family || 'inherit')};font-size:${size(t.fontSize || dp.fontSize, mt?.fontSize)};font-weight:${t.fontWeight || dp.fontWeight || 400};line-height:${t.lineHeightRatio || dp.lineHeightRatio || 1.5};${t.letterSpacingEm ? `letter-spacing:${t.letterSpacingEm}em;` : ''}color:${esc(t.color || dp.color || 'inherit')};margin:0`;
   };
   const em = Number(dp.fontSize) || 16;
   const radius = (d.radii || []).find((r) => r > 0) || 0;
   const mRadius = (m?.radii || []).find((r) => r > 0) || 0;
+  // a title inside a card: the client's h3 when it really is smaller than its section headings, else its body text in bold
+  const cardTitle = d.h3 && d.h2 && d.h3.fontSize <= d.h2.fontSize * 0.75 ? text('h3') : `${text('p')};font-weight:600;color:${esc((d.h2 || dp).color || 'inherit')}`;
   return {
-    p: text('p'), h2: text('h2'), h3: d.h3 ? text('h3') : text('h2'), linkColor: `color:${esc(d.link?.color || dp.color || 'inherit')}`, link: `color:${esc(d.link?.color || dp.color || 'inherit')};text-decoration:underline`,
+    cardTitle, p: text('p'), h2: text('h2'), h3: d.h3 ? text('h3') : text('h2'), linkColor: `color:${esc(d.link?.color || dp.color || 'inherit')}`, link: `color:${esc(d.link?.color || dp.color || 'inherit')};text-decoration:underline`,
     // per-role shapes from the client's own measured button / card (tokens.button / tokens.card); the single body radius is only the fallback when none was measured
     // radii follow the client's own value AT EACH WIDTH (its card is 12px on desktop and 8px on a phone: the gate measures both)
     cardRadius: d.card ? `border-radius:${rsize(d.card.radius, m?.card ? m.card.radius : (m ? mRadius : null))};` : (radius ? `border-radius:${rsize(radius, m ? mRadius : null)};` : 'border-radius:0;'),
@@ -81,6 +83,29 @@ const BUILD = {
   cta: (st) => ({
     wrapper: section(st, `<div style="border:${st.line};${st.cardRadius}${st.cardBox}padding:${st.gap};box-sizing:border-box"><h2 style="${st.h2};margin-bottom:${px(parseFloat(st.gap) / 2)}">{{HEADING}}</h2><p style="${st.p};margin-bottom:${st.gap}">{{TEXT}}</p><a href="{{LINK_URL}}" style="${st.button ? st.button : `${st.p};${st.link};font-weight:700`}">{{LINK_TEXT}}</a></div>`),
   }),
+  // Several added sections as ONE section of the page: one heading with its text, the rest as cards with small titles (owner, 2026-12-27: three full-size headings in a row broke the
+  // design of superrank.si and a Chayce city page). The width keeps a phone margin when the block is not inside a padded container, and adds none when it is.
+  // Styled from the page itself (page-look.js), not from the site-wide tokens.
+  'section-group': (st, tokens) => {
+    const d = tokens.desktop; const m = tokens.mobile || {}; const gap = parseFloat(st.gap); const pad = d.sectionPad || gap * 2;
+    const card = d.card ? `border:${esc(d.card.border || 'none')};${st.cardRadius}${st.cardBox}` : `border:${st.line};${st.cardRadius}`;
+    const a = d.accent; const soft = (o) => `rgba(${a.join(', ')}, ${o})`; const inner = esc(d.card?.background || 'transparent');
+    const pill = a ? `color:${esc(d.accentText || 'inherit')};background:${soft(0.08)}` : `color:inherit;border:${st.line}`;
+    const small = (r) => `font-size:${px(Math.max(12, Math.round(((d.p && d.p.fontSize) || 16) * r)))};line-height:1.4`;
+    const gutter = Math.max(16, m.containerWidth ? Math.round((VW.mobile - m.containerWidth) / 2) : 0);
+    // under full-size text a heading may not be smaller than that text (a card title may)
+    const title = (d.h3?.fontSize || 0) < (d.p?.fontSize || 0) ? `${st.p};font-weight:600;color:${esc((d.h2 || d.p).color || 'inherit')}` : st.cardTitle;
+    const band = (inner, intro) => `<section style="${d.tint ? `background:${esc(d.tint)};` : ''}padding:${size(pad, m.sectionPad)} 0;${d.sectionLine ? `border-top:${esc(d.sectionLine)};` : ''}"><div style="${st.container || 'margin-left:auto;margin-right:auto;'}width:min(100%,calc(100vw - ${gutter * 2}px));box-sizing:border-box"><div style="max-width:760px${d.align === 'center' ? `;margin-left:auto;margin-right:auto${intro}` : ''}"><h2 style="${st.h2}${d.align === 'center' ? ';text-align:center' : ''}">{{HEADING}}</h2>{{INTRO}}${inner}</div></section>`;
+    return {
+      wrapper: band(`</div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:${st.gap};margin-top:${px(gap * 2)}">{{ROWS}}</div>`, ';text-align:center'),
+      stack: band('{{ROWS}}</div>', ''),
+      block: `<div style="margin-top:${px(gap * 1.5)}"><h3 style="${title}">{{TITLE}}</h3>{{BODY}}</div>`,
+      panel: `<ul style="list-style:none;margin:0 0 ${st.gap};padding:0;border:${st.line};${st.cardRadius}background:${inner};overflow:hidden">{{POINTS}}</ul>`,
+      point: `<li style="${st.p};${small(0.85)};display:flex;justify-content:space-between;align-items:center;gap:12px;margin:0;padding:10px 14px;border-bottom:${st.line}"><span>{{LABEL}}</span><span style="${small(0.8)};flex:none;padding:2px 8px;border-radius:6px;font-weight:600;${pill}">{{VALUE}}</span></li>`,
+      row: `<div style="${card}padding:${px(gap * 1.4)};box-sizing:border-box">{{PANEL}}${a ? `<span style="${st.p};${small(0.8)};display:inline-block;margin:0 0 ${px(gap / 2)};padding:4px 8px;border-radius:8px;font-weight:600;${pill}">{{N}}</span>` : ''}<h3 style="${st.cardTitle}">{{TITLE}}</h3>{{BODY}}</div>`,
+      para: `<p style="${st.p};margin-top:${px(gap / 2)}">{{TEXT}}</p>`,
+    };
+  },
   'content-section': (st) => ({
     wrapper: section(st, `<h2 style="${st.h2};margin-bottom:${st.gap}">{{HEADING}}</h2>{{BODY}}`),
     row: `<p style="${st.p};margin-bottom:${px(parseFloat(st.gap) / 1.5)}">{{TEXT}}</p>`,
@@ -91,7 +116,7 @@ const BUILD = {
 export function standardComponent(kind, tokens) {
   const st = styleFromTokens(tokens);
   if (!st || !BUILD[kind]) return null;
-  return { status: 'standard', source: 'standard', kind, behaviour: null, ...BUILD[kind](st), ...(kind === 'table' ? { columns: null } : {}) };
+  return { status: 'standard', source: 'standard', kind, behaviour: null, ...BUILD[kind](st, tokens), ...(kind === 'table' ? { columns: null } : {}) };
 }
 
 /**

@@ -17,7 +17,7 @@ mock.module(resolve('./fresh-runs.js'), {
   },
 });
 mock.module(resolve('../../store/drafts.js'), {
-  namedExports: {
+  namedExports: { listBatchActionTypes: async () => [], setBatchPrBase: async () => {}, listBatchDraftsForGate: async () => [],
     getDraftedFindingIds: async () => new Set(),
     // recommendation-coordinator.js's syncFromGrounded reads this to tell
     // "in progress, PR #N" from "vanished and retryable" — mocked to "no

@@ -7,7 +7,7 @@ import { effortForGenerator } from './lib/page-content.js';
 import { priorityByRank, impactFromPriority, makeFinding } from './lib/findings.js';
 import { priorPeriod } from '../util/dates.js';
 import { countryName } from '../util/countries.js';
-import { callLLM } from '../llm.js';
+import { narrate } from './lib/run-summary.js';
 
 export const meta = {
   id: 'country-intelligence',
@@ -50,6 +50,22 @@ export function topGainerAboveThreshold(gainers, minSessions = MIN_SESSIONS_FOR_
   if (!eligible.length) return null;
   if (eligible.every((g) => g.shareDeltaPp != null)) return [...eligible].sort((a, b) => b.shareDeltaPp - a.shareDeltaPp)[0];
   return eligible[0];
+}
+
+// Is a place or language somewhere this client does business? From its own business profile (lib/tenant-context.js). A visit from a town is not a
+// market: "Sant Cugat del Valles" (1 to 11 sessions) became a landing page for a Kathmandu company, and a UK removals firm was offered Hebrew.
+//   country   named in the profile, or the client says it works internationally
+//   city      named in the profile
+//   language  only for a client that works internationally
+// No known markets: nothing can be ruled out, everything is allowed as before. A place turned away here is still in the facts and the narrative.
+const INTERNATIONAL = /\b(international|worldwide|global|apac|emea)\b/i;
+export function marketFit(businessContext) {
+  const markets = businessContext?.profile?.fields?.geographicMarkets?.value || [];
+  if (!markets.length) return { country: () => true, city: () => true, language: () => true };
+  const known = ` ${[...markets, businessContext.description || ''].join(' ').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ')} `;
+  const named = (place) => known.includes(` ${String(place).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `);
+  const international = INTERNATIONAL.test(known); // MOBILISE lists one market, and its description says it is global
+  return { country: (c) => international || named(c), city: named, language: () => international };
 }
 
 // A market/city whose share of sessions moved less than this is mix noise.
@@ -135,7 +151,9 @@ export async function run({ siteId, start, end }) {
   // are transient (used only to rank findings below), stripped from the
   // public `recommendations` facts field.
   const recCandidates = [];
-  const topMarket = topGainerAboveThreshold(growingMarkets);
+  const { loadBusinessContext, degradedContext } = await import('../lib/tenant-context.js');
+  const fit = marketFit(await loadBusinessContext(siteId, { agent: 'geo' }).catch(degradedContext('country-intelligence')));
+  const topMarket = topGainerAboveThreshold(growingMarkets.filter((m) => fit.country(m.country)));
   if (topMarket) {
     recCandidates.push({
       tag: 'Generate Landing Page', generatorId: 'landing-page',
@@ -145,7 +163,7 @@ export async function run({ siteId, start, end }) {
       evidence: { country: topMarket.country, prior: topMarket.prior, recent: topMarket.recent, delta: topMarket.delta, priorSharePct: topMarket.priorSharePct, recentSharePct: topMarket.recentSharePct, shareDeltaPp: topMarket.shareDeltaPp },
     });
   }
-  const topCity = topGainerAboveThreshold(growingCities);
+  const topCity = topGainerAboveThreshold(growingCities.filter((c) => fit.city(c.city)));
   if (topCity) {
     recCandidates.push({
       tag: 'Generate Landing Page', generatorId: 'landing-page',
@@ -161,7 +179,7 @@ export async function run({ siteId, start, end }) {
   // page or text) — skipped entirely when the site has no page data yet,
   // rather than emitting a recommendation that always fails to generate.
   if (topPage) {
-    for (const lang of topLanguages.slice(1, 3).filter((l) => l.sessions > 0)) {
+    for (const lang of topLanguages.slice(1, 3).filter((l) => l.sessions >= MIN_SESSIONS_FOR_LANDING_PAGE && fit.language(l.language))) {
       recCandidates.push({
         tag: 'Generate Translation', generatorId: 'translation',
         reason: `${lang.language} had ${lang.sessions} real session(s) this period — translating the site's top page (${topPage}) is a concrete first step.`,
@@ -211,9 +229,7 @@ export async function run({ siteId, start, end }) {
     'translated content, localized currency/timezone display). Never claim what content currently exists on the ' +
     'site — you don\'t have that data — phrase it as a suggestion, not a stated fact about the site. Use ONLY the ' +
     'numbers given, never compute your own percentages or invent a benchmark. Plain text, no markdown, no bullets.';
-  const user = `Facts: ${JSON.stringify(facts)}`;
-  const narrative = await callLLM(system, user, { maxTokens: 350 })
-    .catch((err) => { console.warn('[agents] country-intelligence narrative failed:', err.message); return null; });
+  const narrative = await narrate(system, facts, { maxTokens: 350, label: 'country-intelligence' });
 
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString() };
 }

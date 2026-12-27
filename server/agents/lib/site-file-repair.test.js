@@ -104,3 +104,9 @@ test('a repair that changes a page\'s words or title is refused, and the worker 
   assert.equal(n, 0);
   assert.match(asked, /already rank well.*x\.test\/p/);
 });
+
+test('a repair that types one page\'s text into a shared template is refused', () => {
+  const files = [{ path: 't.tsx', content: '<h1>{d.title}</h1>' }];
+  assert.equal(keepsWording(files, [{ path: 't.tsx', find: '<h1>{d.title}</h1>', replace: '<h1>{d.title ?? "Nails in Kathmandu Valley"}</h1>' }]), false);
+  assert.equal(keepsWording(files, [{ path: 't.tsx', find: '<h1>{d.title}</h1>', replace: '<h1>{d.seoTitle ?? d.title}</h1>' }]), true);
+});

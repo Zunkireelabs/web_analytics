@@ -43,10 +43,15 @@ function anchorSets(profile) {
   (f.productsServices.value || []).forEach((x) => { add(strong, x.name, x.name); add(strong, x.description, x.name); });
   (f.customerProblems.value || []).forEach((x) => add(strong, x, x));
   add(strong, f.subIndustry.value, f.subIndustry.value);
+  // What can be booked or bought on the company's own marketplace is part of its offer ("massage near me" for a spa marketplace), unlike its customers' industries.
+  [...(f.marketplace.value?.categories || []), ...(f.marketplace.value?.listingTypes || [])].forEach((x) => add(strong, x, x));
   (f.targetCustomers.value || []).forEach((x) => { add(supporting, x.segment, x.segment); add(supporting, x.description, x.segment); });
   (f.coreTopics.value || []).forEach((x) => add(supporting, x, x));
   return { strong, supporting };
 }
+
+// Does the profile say what the company sells or solves? Without that, sharing no word with it proves nothing about a topic.
+const knowsOffer = (profile) => anchorSets(profile).strong.size > 0;
 
 export function anchorHits(topic, profile) {
   const { strong, supporting } = anchorSets(profile);
@@ -111,6 +116,7 @@ export function decide(criteria) {
 // Deterministic fallback: never accepts on keyword overlap alone.
 function fallback(topic, profile) {
   const hits = anchorHits(topic, profile);
+  if (!knowsOffer(profile)) return { verdict: 'unknown', source: 'deterministic', reasons: ['the business profile does not say yet what the company sells, so relevance cannot be judged'], anchors: hits.labels };
   if (hits.strong.length === 0 && hits.supporting.length === 0) {
     return { verdict: 'reject', source: 'deterministic', reasons: ['no word in the topic connects to what the company sells, its customers\' problems or its subjects'], anchors: [] };
   }
@@ -119,7 +125,18 @@ function fallback(topic, profile) {
 
 // topics: array of strings or { topic } objects. context: the result of loadBusinessContext(siteId). Returns one verdict per topic, in order:
 // { topic, verdict: 'accept'|'reject'|'unknown', criteria?, reasons, anchors, source: 'judge'|'deterministic'|'no-profile' }.
-export async function validateTopics(topics, context, { judge = defaultJudge, siteId = null, tier = 'daily' } = {}) {
+export async function validateTopics(topics, context, options = {}) {
+  return (await judgeTopics(topics, context, options)).map((v) => (v.verdict !== 'accept' && v.source !== 'noise' && ownerKeeps(v.topic, context)
+    ? { ...v, verdict: 'accept', reasons: ['the owner keeps this subject'], source: 'owner' } : v));
+}
+
+// sitePolicy.keepTopics: does the topic hold every main word of a phrase the owner keeps?
+export function ownerKeeps(topic, context) {
+  const words = new Set(contentStems(topic));
+  return (context?.keepTopics || []).some((phrase) => { const need = contentStems(phrase); return need.length > 1 && need.every((w) => words.has(w)); });
+}
+
+async function judgeTopics(topics, context, { judge = defaultJudge, siteId = null, tier = 'daily' } = {}) {
   const list = (Array.isArray(topics) ? topics : []).map((t) => (typeof t === 'string' ? t : t?.topic)).map((t) => String(t || '').trim());
   const profile = context?.profile;
   const usable = !!profile && ['canonical', 'partial'].includes(context?.status);
@@ -168,12 +185,12 @@ export async function validateTopics(topics, context, { judge = defaultJudge, si
 // anything that shares no strong anchor (what the company sells or the problem it solves) and fewer than two supporting ones. Without a profile only noise is dropped.
 export function gateIdeasByRelevance(ideas, context) {
   const profile = context?.profile;
-  const usable = !!profile && ['canonical', 'partial'].includes(context?.status) && describeCompany(profile).trim();
+  const usable = !!profile && ['canonical', 'partial'].includes(context?.status) && knowsOffer(profile);
   const kept = []; const dropped = [];
   for (const idea of ideas) {
     const noise = noiseReason(idea.keyword);
     if (noise) { dropped.push({ keyword: idea.keyword, reason: noise }); continue; }
-    if (usable) {
+    if (usable && !ownerKeeps(idea.keyword, context)) {
       const h = anchorHits(idea.keyword, profile);
       if (h.strong.length === 0 && h.supporting.length < 2) { dropped.push({ keyword: idea.keyword, reason: 'shares nothing with what the company sells or the problems it solves' }); continue; }
     }

@@ -22,6 +22,7 @@ from app.agent.narrator import call_llm
 from app.api.routes.dashboard import get_latest_forecast
 from app.db.models import Client, Insight, MetricCatalog, AnalystRecommendations, RootCauseAnalysisNode, RootCauseAnalysisRun
 from app.db.session import SessionLocal
+from app.intelligence.client_profile import with_client_profile
 from app.scoring.impact_projection import project_impact
 
 logger = logging.getLogger(__name__)
@@ -163,7 +164,7 @@ async def _generate_llm(insight: Insight, metric: MetricCatalog | None) -> tuple
         response = await call_llm(
             messages=[{"role": "user", "content": json.dumps(payload)}],
             tools=[EXPLANATION_TOOL], tool_choice={"type": "tool", "name": "submit_explanation"},
-            system=EXPLANATION_SYSTEM_PROMPT,
+            system=await with_client_profile(EXPLANATION_SYSTEM_PROMPT, insight.client_id),
         )
     except Exception as e:  # noqa: BLE001 — deliberately broad: must never block the nightly run
         logger.warning("recommendations: LLM enrichment failed for insight %s: %s", insight.id, e)
@@ -217,7 +218,7 @@ async def generate_executive_summary(
     response = await call_llm(
         messages=[{"role": "user", "content": json.dumps(payload)}],
         tools=[EXECUTIVE_SUMMARY_TOOL], tool_choice={"type": "tool", "name": "submit_summary"},
-        system=EXECUTIVE_SUMMARY_SYSTEM_PROMPT,
+        system=await with_client_profile(EXECUTIVE_SUMMARY_SYSTEM_PROMPT, insight.client_id),
     )
     for block in response.content:
         if block.type == "tool_use" and block.name == "submit_summary":
@@ -365,7 +366,7 @@ async def generate_dashboard_executive_summary(session: AsyncSession, *, client_
     response = await call_llm(
         messages=[{"role": "user", "content": json.dumps(payload, default=str)}],
         tools=[HERO_SUMMARY_TOOL], tool_choice={"type": "tool", "name": "submit_hero_summary"},
-        system=HERO_SUMMARY_SYSTEM_PROMPT,
+        system=await with_client_profile(HERO_SUMMARY_SYSTEM_PROMPT, chosen.client_id),
     )
     for block in response.content:
         if block.type == "tool_use" and block.name == "submit_hero_summary":
@@ -419,6 +420,12 @@ def _render(insight: Insight, metric: MetricCatalog | None) -> str | None:
             f"{name} moved {direction} {abs(e.get('pct_change', 0)):.1f}% "
             f"{'week-over-week' if e.get('period_type') == 'wow' else 'month-over-month'} "
             f"(from {e.get('prior_value')} to {e.get('current_value')}). Review what changed around this metric."
+        )
+    if insight.insight_type == "forecast_risk" and e.get("kind") == "impression_decline":
+        return (
+            f"{insight.dimension_value} is at risk of losing search impressions in the week of {e.get('predicted_date')} "
+            f"(at least {e.get('decline_threshold_pct')}% below its typical week). Investigate the page: check indexing, the queries it "
+            f"shows for, and whether its content still answers them."
         )
     if insight.insight_type == "forecast_risk":
         return (

@@ -83,7 +83,7 @@ describe('font-consistency agent', () => {
     assert.equal(finding.recommendedAction.params.page, 'https://example.com/c');
   });
 
-  test('flags a CSS-class outlier and routes it through typography-drift when a real site convention is resolvable', async () => {
+  test('flags a CSS-class outlier and reports it without queueing a design change', async () => {
     const pages = [
       { url: 'https://example.com/a', headings: [h('h2', '32px', '<h2 class="font-bold text-4xl">A</h2>', 'font-bold text-4xl')], paragraphs: [] },
       { url: 'https://example.com/b', headings: [h('h2', '32px', '<h2 class="font-bold text-4xl">B</h2>', 'font-bold text-4xl')], paragraphs: [] },
@@ -96,11 +96,9 @@ describe('font-consistency agent', () => {
     });
     assert.equal(result.facts.findings.length, 1);
     const finding = result.facts.findings[0];
-    assert.ok(finding.recommendedAction);
-    assert.equal(finding.recommendedAction.generatorId, 'content-integrity-repair');
-    assert.equal(finding.recommendedAction.params.fixType, 'typography-drift');
-    assert.equal(finding.recommendedAction.params.siteConvention, 'font-bold text-4xl');
-    assert.equal(finding.recommendedAction.params.page, 'https://example.com/c');
+    assert.equal(finding.recommendedAction, null);
+    assert.equal(finding.reportOnly.kind, 'font-size-inconsistency');
+    assert.equal(finding.reportOnly.page, 'https://example.com/c');
   });
 
   test('a bare hero h1 on a page-unique wrapper is never auto-fixed or compared to other wrappers', async () => {

@@ -14,6 +14,10 @@ import { previewDraftInSiteArticle, previewOptionInSiteTemplate, previewDraftLiv
 import { editableFields, editDraftContent, rewriteDraftField } from '../lib/draft-content-edit.js';
 
 import { workerOnline } from '../store/llm-requests.js';
+import { workerMode } from '../lib/claude-worker-provider.js';
+import { withWorkerContext, workerContext } from '../lib/worker-context.js';
+import { itemContext } from '../agents/lib/design-shots.js';
+import { buildTaskBrief } from '../agents/lib/task-brief.js';
 
 import { requireAuth } from './login.js';
 import contentPicksRouter from './action-center-picks.js';
@@ -424,6 +428,12 @@ export async function generateDraft(siteId, { generatorId, params, source, findi
     if (lockSite && lockedPage && isLockedPage(lockSite, lockedPage)) {
       const err = new Error(`${lockedPage} is locked by the site owner; no generator may change it.`); err.status = 409; err.code = 'PAGE_LOCKED'; throw err;
     }
+  }
+
+  // Picks, clicks and analyst drafts get the same task sheet the daily run gives the worker (agents/lib/task-brief.js).
+  if (findingId && workerMode() && !workerContext()) {
+    const rec = await getRecommendationByFindingId(siteId, findingId).catch(() => null);
+    if (rec) return withWorkerContext(itemContext(await getSiteById(siteId), rec, null), () => generateDraft(siteId, arguments[1]));
   }
 
   // Idempotent per finding: a retry, double-click, or a second tab must
@@ -878,6 +888,9 @@ export async function generateDraft(siteId, { generatorId, params, source, findi
   }).catch((err) => { console.error(`[action-center] agent_fix_memory lookup failed for ${generatorId}:`, err.message); return []; });
   const memoryRefId = presetMemoryRefId ?? (memoryMatch[0]?.id ?? null);
 
+  // The task sheet is saved on the draft (input.taskBrief) so the dashboard shows what this change was for.
+  const taskRec = findingId ? await getRecommendationByFindingId(siteId, findingId).catch(() => null) : null;
+
   const draft = await createDraft(siteId, {
     actionType: generatorId, source: source || 'manual',
     // The real detecting agent (e.g. 'opportunity'/'content-gap'/
@@ -890,7 +903,7 @@ export async function generateDraft(siteId, { generatorId, params, source, findi
     // omits this and fix-verifications.js's isVerifiableDraft falls back to
     // `source`. See migration 119.
     findingOrigin: findingOrigin || null,
-    input: params || {}, content, findingId, gateResolvedPatterns,
+    input: taskRec ? { ...params, taskBrief: buildTaskBrief(effectiveSite, taskRec) } : params || {}, content, findingId, gateResolvedPatterns,
     renderedBody, targetFilePath, memoryRefId,
   });
 

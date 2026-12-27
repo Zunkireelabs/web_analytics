@@ -23,6 +23,10 @@ const MODEL = env.WORKER_MODEL || null;
 const WORK_DIR = env.WORKER_WORK_DIR || join(homedir(), '.superrank-worker', 'work');
 const RESULTS_DIR = env.WORKER_RESULTS_DIR || join(homedir(), '.superrank-worker', 'results');
 mkdirSync(WORK_DIR, { recursive: true }); mkdirSync(RESULTS_DIR, { recursive: true });
+// WORKER_AUTH_RECOVERY=on: when Claude Code is signed out, stay running, pick nothing up (so the server sees no worker and stops its pass) and carry on once somebody has
+// signed in. Off: the worker exits, and the rest of the day is lost until it is started by hand (2026-12-26, 14:43).
+const AUTH_RECOVERY = env.WORKER_AUTH_RECOVERY === 'on';
+const AUTH_CHECK_MS = Math.max(100, Number(env.WORKER_AUTH_CHECK_MS) || 2 * 60_000);
 const WORKER_ID = env.WORKER_ID || workerIdFrom(hostname(), userInfo().username);
 const VERSION = '1';
 
@@ -41,7 +45,7 @@ if (!SERVER || !TOKEN) {
 
 const say = (e) => console.log(logLine(e));
 const stats = { done: 0, failed: 0, active: 0 };
-let stopping = false; let restUntil = 0; let serverFailures = 0;
+let stopping = false; let signedOut = false; let restUntil = 0; let serverFailures = 0;
 const held = new Set();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -89,6 +93,17 @@ function runClaude({ id, session = null, system, user, model = MODEL, webSearch 
   });
 }
 
+/** Claude Code is signed out: ask it one tiny question every AUTH_CHECK_MS until it answers with anything other than "not signed in". One check at a time for all lanes. */
+async function waitForSignIn() {
+  if (signedOut) return;
+  signedOut = true; say({ type: 'signed-out', ms: AUTH_CHECK_MS });
+  while (!stopping) {
+    await sleep(AUTH_CHECK_MS);
+    const r = await runClaude({ id: 'sign-in-check', system: 'Answer with the single word OK.', user: 'OK?', model: 'haiku' });
+    if (r.ok || r.kind === 'limit') { if (r.cooldownMs) restUntil = Date.now() + r.cooldownMs; signedOut = false; say({ type: 'signed-in' }); return; }
+  }
+}
+
 async function handle(req, lane) {
   const started = Date.now();
   say({ type: 'claimed', id: req.id, generatorId: req.generatorId, siteId: req.siteId });
@@ -107,10 +122,13 @@ async function handle(req, lane) {
       stats.done++;
       say({ type: 'done', id: req.id, ms: Date.now() - started, chars: out.text.length, tokens: out.usage ? (out.usage.input || 0) + (out.usage.output || 0) : null });
     } else {
-      const sent = await deliverWithRetry(() => api(`/requests/${req.id}/fail`, { error: out.error, retryable: out.retryable }));
+      // Signed out, or the account is full: never the request's fault, so it is given back without costing one of its attempts (three would fail it for good).
+      const giveBack = AUTH_RECOVERY && (out.kind === 'auth' || out.kind === 'limit');
+      const sent = await deliverWithRetry(() => (giveBack ? api('/release', { ids: [Number(req.id)] }) : api(`/requests/${req.id}/fail`, { error: out.error, retryable: out.retryable })));
       if (!sent.ok) throw sent.error;
       stats.failed++;
       say({ type: 'failed', id: req.id, error: out.error, retryable: out.retryable });
+      if (out.stop && AUTH_RECOVERY) { waitForSignIn(); return; }
       if (out.cooldownMs) { restUntil = Date.now() + out.cooldownMs; say({ type: 'resting', ms: out.cooldownMs, why: out.kind === 'limit' ? 'the Claude usage limit or service is busy' : out.kind }); }
       if (out.stop) { stopping = true; process.exitCode = 4; console.error('\nClaude Code is not signed in for the worker profile. Run:\n  ' + (CONFIG_DIR ? 'CLAUDE_CONFIG_DIR="' + CONFIG_DIR + '" ' : '') + 'claude\nthen /login, and start the worker again.'); }
     }
@@ -128,6 +146,7 @@ async function lane() {
   let attempt = 0; let firstNotFoundAt = null; let lost = false;   // lost: the last pick-up failed, so the server may think we hold a request we never received
   const lane = { state: null };   // this lane's open session: one client's quick fixes, see nextSession
   while (!stopping) {
+    if (signedOut) { await sleep(Math.min(1000, AUTH_CHECK_MS)); continue; }
     if (Date.now() < restUntil) { await sleep(Math.min(5000, restUntil - Date.now())); continue; }
     try {
       const { requests } = await api('/claim', { limit: 1, waitMs: 20_000, preferSite: lane.state?.siteId, ...(lost ? { holding: [...held] } : {}), info: { host: hostname(), version: VERSION } }, { timeoutMs: 45_000 });

@@ -70,7 +70,8 @@ router.get('/agents/live', (req, res) => {
 router.post('/agents/:id/run', async (req, res, next) => {
   try {
     const { start, end, params } = req.body || {};
-    const output = await runAgent(req.params.id, { siteId: req.siteId, start, end, params });
+    // `feeds` makes the server fetch whatever URL it names: never taken from a request.
+    const output = await runAgent(req.params.id, { siteId: req.siteId, start, end, params: params && { ...params, feeds: undefined } });
     res.json(output);
   } catch (e) {
     if (e.status === 404) return res.status(404).json({ error: e.message });

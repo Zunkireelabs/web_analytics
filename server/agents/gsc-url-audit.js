@@ -9,7 +9,7 @@ import {
   isHandledByOffsiteRedirect, buildDeadOwnUrlsFinding, buildUnexpectedHostsFinding, buildRedirectActionFinding,
 } from './lib/gsc-url-audit.js';
 import { pickRedirectTarget } from './lib/redirect-target.js';
-import { callLLM } from '../llm.js';
+import { narrate } from './lib/run-summary.js';
 import { safeMessage } from '../lib/errors.js';
 
 export const meta = {
@@ -265,7 +265,7 @@ export async function run({ siteId }) {
     'Use ONLY the numbers and hostnames given — never invent a URL, host, or count not present in the facts. ' +
     'If unexpected hosts are present, be clear that the fix is a noindex response header and NOT a robots.txt ' +
     'block. Plain text, no markdown, no bullets.';
-  const narrative = await callLLM(system, `Facts: ${JSON.stringify(facts)}`, { maxTokens: 250 });
+  const narrative = await narrate(system, facts, { maxTokens: 250, label: 'gsc-url-audit' });
 
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString() };
 }

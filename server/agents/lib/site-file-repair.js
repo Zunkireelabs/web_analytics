@@ -33,8 +33,14 @@ const parses = ({ path, content }) => { if (!isCode(path)) return true; try { ba
 export const typedNumber = (files, edits) => edits.some((e) => (String(e.replace).match(/\d[\d,]{2,}/g) || []).some((n) => !files.some((f) => f.content.includes(n))));
 
 const wordsOf = (texts) => new Set(texts.join(' ').match(/[\p{L}\p{N}]+/gu) || []);
-/** Pure. A repair only makes a page editable: every word it takes out is still in what it puts back, and a new seoTitle is the title the page has now. */
+// Text a visitor could read: quoted strings and tag text of three or more words.
+const proseOf = (code) => [...String(code).matchAll(/(["'`])((?:(?!\1)[^\n\\])*)\1|>([^<>{}]+)</g)].map((m) => (m[2] ?? m[3]).trim()).filter((s) => s.split(/\s+/).length >= 3);
+
+/** Pure. A repair only makes a page editable: every word it takes out is still in what it puts back, it writes no new text (a shared template would show
+ * one page's text on every page), and a new seoTitle is the title the page has now. */
 export function keepsWording(files, edits) {
+  const shown = files.map((f) => f.content).join('\n');
+  if (!edits.every((e) => proseOf(e.replace).every((s) => shown.includes(s)))) return false;
   const after = wordsOf(edits.map((e) => e.replace));
   if (![...wordsOf(edits.map((e) => e.find))].every((w) => after.has(w))) return false;
   const value = (text, key) => new RegExp(`^${key}:\\s*["']?(.*?)["']?\\s*$`, 'm').exec(text)?.[1];

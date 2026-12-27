@@ -6,7 +6,7 @@ import { daysAgoInTz } from '../util/dates.js';
 import { evidenceWindow, fetchTraffic, decideWinner, EVIDENCE_LOOKBACK_DAYS, textSimilarity } from './lib/duplicate-evidence.js';
 import { analyzePageUrl } from './lib/page-content.js';
 import { makeVerification, VERDICT } from './lib/verdict.js';
-import { callLLM } from '../llm.js';
+import { narrate } from './lib/run-summary.js';
 
 export const meta = {
   id: 'templated-duplicates',
@@ -293,8 +293,7 @@ export async function run({ siteId, dryRun = false, pageCache }) {
     'technical one. Use ONLY the data given, never invent a pattern or count not present in the facts. Plain text, ' +
     'no markdown, no bullets.';
   const narrative = findings.length
-    ? await callLLM(system, `Facts: ${JSON.stringify(facts)}`, { maxTokens: 250 })
-      .catch((err) => { console.warn('[agents] templated-duplicates narrative failed:', err.message); return null; })
+    ? await narrate(system, facts, { maxTokens: 250, label: 'templated-duplicates' })
     : null;
 
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString() };

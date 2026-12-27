@@ -62,6 +62,12 @@ describe('workerSessionTick', () => {
     const busy = mk(); await workerSessionTick(busy.args);
     assert.equal((await workerSessionTick(busy.args)).ran, true);
   });
+  test('a pass cut short because the worker went away is started again as soon as it is back, without the pause', async () => {
+    const cut = mk({ runPass: async () => [{ shipped: 0, attempted: 0, stoppedReason: 'worker-offline' }] });
+    await workerSessionTick(cut.args);
+    assert.equal((await workerSessionTick({ ...cut.args, isOnline: async () => false })).why, 'worker-offline');
+    assert.equal((await workerSessionTick(cut.args)).ran, true);
+  });
   test('an error in the pass is reported and does not throw or leave the lock held', async () => {
     const { args } = mk({ runPass: async () => { throw new Error('boom'); } });
     assert.deepEqual(await workerSessionTick(args), { ran: true, error: 'boom' });

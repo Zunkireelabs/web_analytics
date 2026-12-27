@@ -44,7 +44,7 @@ mock.module(resolve('../store/read.js'), {
   },
 });
 
-const { generate, meta } = await import('./internal-links.js');
+const { generate, meta, verifyCurrentState } = await import('./internal-links.js');
 
 const SOURCE = 'https://example.com/source';
 
@@ -60,6 +60,32 @@ beforeEach(() => {
   llmResponse = [
     { anchorText: 'hiking boots', targetUrl: 'https://example.com/boots', rationale: 'r' },
   ];
+});
+
+test('one good link is filled up to a row of three with real related pages, and invented or repeated ones are ignored', async () => {
+  rankingPages = ['boots', 'trails', 'socks', 'maps'].map((s) => ({ dim_value: `https://example.com/${s}` }));
+  pageFetch.analysis.title = 'Socks for hiking';
+  llmQueue = [[{ anchorText: 'hiking boots', targetUrl: 'https://example.com/boots', rationale: 'r' }],
+    ['https://example.com/boots', 'https://example.com/invented', 'https://example.com/socks', 'https://example.com/maps', 'https://example.com/trails']];
+  const { content } = await generate({ siteId: 1, params: { page: SOURCE } });
+  assert.deepEqual(content.suggestions.map((s) => s.targetUrl), ['boots', 'socks', 'maps'].map((s) => `https://example.com/${s}`));
+});
+
+describe('checked before a draft is written', () => {
+  const site = { id: 1, website_domain: 'example.com' };
+  const check = (internalLinks, params = {}) => { pageFetch = { ok: true, analysis: { bodyText: 'x', internalLinks } }; return verifyCurrentState({ params: { page: SOURCE, ...params } }, { site }); };
+  test('a page that already links to every candidate is resolved; one missing link keeps it open', async () => {
+    assert.equal((await check(['/boots/', 'https://example.com/trails'])).decision, 'already_resolved');
+    assert.equal((await check(['/boots/'])).decision, 'still_valid');
+  });
+  test('with no candidate at all nothing is claimed', async () => {
+    rankingPages = [{ dim_value: SOURCE }];
+    assert.equal((await check(['/boots/'])).decision, 'still_valid');
+  });
+  test('a required target decides alone', async () => {
+    assert.equal((await check(['/boots/'], { mustLinkTo: 'https://example.com/boots' })).decision, 'already_resolved');
+    assert.equal((await check(['/boots/'], { mustLinkTo: 'https://example.com/trails' })).decision, 'still_valid');
+  });
 });
 
 describe('internal-links generator — contract', () => {

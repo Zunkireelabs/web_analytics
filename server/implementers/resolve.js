@@ -1,7 +1,7 @@
 import { getImplementerForGenerator } from './registry.js';
 import { getAdapter } from './adapters/registry.js';
 import { resolveAdapter } from './lib/url-file-map.js';
-import { resolveFaqRenderMode } from './lib/faq-render-mode.js';
+import { resolveFaqRenderMode, decideFaqRenderModeForDataDrivenPage } from './lib/faq-render-mode.js';
 import { CONFIDENCE_THRESHOLD } from './lib/render-inspector.js';
 import { areaAwareImplementer, siteForDraft } from './lib/site-areas.js';
 
@@ -77,6 +77,15 @@ async function resolveImplementerForApplyInner(site, draft, renderModeOverride) 
     const pdo = await getAdapter('page-data-object');
     const canHandle = draft.action_type === 'expand-content' ? pdo?.canHandleExpandContent : pdo?.canHandleInternalLinks;
     if (canHandle && await canHandle(site, page)) return { implementer: pdo, implementerId: `adapter:${pdo.meta.id}` };
+  }
+
+  // The same page shape takes its FAQ in its own data object. A schema-only verdict (cap, or a FAQ already on the live page) keeps the normal route.
+  if (!adapterConfig && draft.action_type === 'faq' && page) {
+    const pdo = await getAdapter('page-data-object');
+    if (await pdo?.canHandleFaq?.(site, page)
+      && (renderModeOverride || (await decideFaqRenderModeForDataDrivenPage(site, page)).mode) === 'visible') {
+      return { implementer: pdo, implementerId: `adapter:${pdo.meta.id}` };
+    }
   }
 
   // A title, canonical or social-preview fix on a Next.js page whose own file has a static metadata object is written into that object: no marker can be placed there.

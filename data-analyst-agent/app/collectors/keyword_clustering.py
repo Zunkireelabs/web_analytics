@@ -100,12 +100,14 @@ class KeywordClusteringCollector(Collector):
             await save_site_profile(
                 mcp, industry=new_profile["industry"], main_topics=new_profile["main_topics"], site_type=new_profile["site_type"],
             )
+        # What the client says it is outranks what its search queries suggest. Only the inferred profile is saved above: the client's own lives in the app.
+        new_profile = ic.with_business_profile(new_profile, (profile or {}).get("business"))
 
         groups = ic.cluster_keywords(keywords)
         naming = await ic.name_and_type_clusters(groups)
         cluster_rows = ic.build_cluster_rows(groups, naming)
         if new_profile:
-            cluster_rows = await ic.filter_noise_clusters(new_profile["industry"], new_profile["site_type"], cluster_rows)
+            cluster_rows = await ic.filter_noise_clusters(new_profile["industry"], new_profile["site_type"], cluster_rows, about=new_profile.get("about"))
 
         if cluster_rows:
             await save_keyword_clusters(mcp, [
@@ -176,7 +178,8 @@ class KeywordClusteringCollector(Collector):
         keywords_researched = 0
         new_gaps: list[dict] = []
         for topic in profile["main_topics"]:
-            researched = await ic.research_topic_keywords(profile["site_type"], profile["industry"], topic)
+            business = {"about": profile["about"], "markets": profile["markets"]} if profile.get("about") else {}
+            researched = await ic.research_topic_keywords(profile["site_type"], profile["industry"], topic, **business)
             keywords_researched += len(researched)
             if not researched:
                 continue

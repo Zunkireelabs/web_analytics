@@ -3,6 +3,7 @@ import { requireAuth } from './login.js';
 import { getIntegrationHealth } from '../store/read.js';
 import { callDataAnalystAgent } from '../lib/data-analyst-client.js';
 import { getLatestAgentRuns } from '../store/agent-runs.js';
+import { TREND_INTERVAL_DAYS } from '../agents/lib/trend-cadence.js';
 import { listRecentDraftsWithPage, listOpenRecommendationPages, listMeasuredDraftIds, listRisingQueries, listAnalystFound } from '../store/analyst-outlook.js';
 import { listMeasuredImpact } from '../store/fix-impact.js';
 import { draftForPredictedKeyword } from '../agents/lib/analyst-keyword-draft.js';
@@ -78,7 +79,8 @@ router.get('/analyst/outlook', async (req, res, next) => {
       listRisingQueries(req.siteId).catch(() => []),
     ]);
     const { problems } = await problemContext(req.siteId, issuesRes?.issues || []);
-    const radar = runs.find((r) => r.agent_id === 'trend-radar' && r.status === 'ok');
+    // Two missed cycles and the topics are old news, not a current shift.
+    const radar = runs.find((r) => r.agent_id === 'trend-radar' && r.status === 'ok' && Date.now() - new Date(r.created_at) < 2 * TREND_INTERVAL_DAYS * 86_400_000);
     const shifts = buildShifts({ radarTopics: radar?.facts?.topics || [], risingQueries: rising, industry: py?.industry || null });
     const body = buildOutlook({ py: py || { status: 'not-ready', message: 'The Analyst service is not reachable right now. Try again in a minute.' }, problems, shifts });
     res.json(body);

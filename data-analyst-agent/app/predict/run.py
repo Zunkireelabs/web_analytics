@@ -6,7 +6,8 @@ Per active client, best-effort (one tenant failing never stops the others):
   1. resolve earlier predictions whose week has now fully landed (actual + error)
   2. forecast next 4 weeks (28 days) of clicks and impressions, log them
   3. score every page's chance of losing clicks next week, keep the likely ones
-  4. find queries that can grow
+  4. score earlier keyword predictions, find queries that can grow (tasks only when the keyword backtest and the client's record allow)
+  5. flag pages likely to lose IMPRESSIONS, only when the backtest across all clients says the flags are worth something
 Weekly, across ALL clients: retrain the pooled model on anonymous feature rows only."""
 from __future__ import annotations
 
@@ -25,11 +26,12 @@ from app.db.models import (
 )
 from app.db.session import SessionLocal
 from app.forecast.error import abs_pct_error
+from app.predict import impressions as impression_model
 from app.predict import issues as issue_model
+from app.predict import keywords as keyword_model
 from app.predict.industry import MIN_PROJECTS, industry_outlook
 from app.predict.features import DECLINE_FRACTION, MIN_VOLUME, feature_row, training_rows
-from app.predict.calibration import calibrated_confidence
-from app.predict.keywords import growth_candidate
+from app.predict.calibration import MIN_PER_BAND, UNCALIBRATED, calibrated_confidence
 from app.predict.outlook import forecast_series
 from app.predict.series import week_start, weekly_mean_weighted, weekly_rate, weekly_sum
 from app.analysis.scope import active_clients, note_client_failure
@@ -133,10 +135,14 @@ async def _resolve_past(session: AsyncSession, client_id: int, as_of: date, fram
         ts = pd.Timestamp(i.target_week)
         if f is None or ts not in f.index:
             continue
-        before = f[f.index < ts]["clicks"].values[-3:]
-        if len(before) < 3 or float(np.mean(before)) < MIN_VOLUME:
+        if i.kind == impression_model.KIND:
+            column, base = "impressions", impression_model.base_level(f[f.index < ts]["impressions"].values)
+        else:
+            before = f[f.index < ts]["clicks"].values[-3:]
+            column, base = "clicks", float(np.mean(before)) if len(before) == 3 and float(np.mean(before)) >= MIN_VOLUME else None
+        if base is None:
             continue
-        i.outcome = "happened" if float(f.loc[ts, "clicks"]) < DECLINE_FRACTION * float(np.mean(before)) else "did_not_happen"
+        i.outcome = "happened" if float(f.loc[ts, column]) < DECLINE_FRACTION * base else "did_not_happen"
 
 
 async def _upsert_forecasts(session: AsyncSession, client_id: int, as_of: date) -> None:
@@ -153,11 +159,11 @@ async def _upsert_forecasts(session: AsyncSession, client_id: int, as_of: date) 
             await session.execute(stmt)
 
 
-async def _resolved_pairs(session: AsyncSession, client_id: int) -> list[tuple[float, bool]]:
+async def _resolved_pairs(session: AsyncSession, client_id: int, kind: str = "page_decline") -> list[tuple[float, bool]]:
     """This client's own resolved page-decline predictions as (likelihood, happened). Strictly per client."""
     rows = (await session.execute(
         select(PredictedIssue.likelihood, PredictedIssue.outcome).where(
-            PredictedIssue.client_id == client_id, PredictedIssue.kind == "page_decline", PredictedIssue.outcome.is_not(None),
+            PredictedIssue.client_id == client_id, PredictedIssue.kind == kind, PredictedIssue.outcome.is_not(None),
         )
     )).all()
     return [(float(l), o == "happened") for l, o in rows]
@@ -237,12 +243,123 @@ async def _predict_pages(session: AsyncSession, client_id: int, as_of: date, fra
     return out
 
 
+async def _backtest_impressions(session: AsyncSession, frames_by_client: list[dict[str, pd.DataFrame]]) -> tuple[dict, object]:
+    """Tonight's verdict on the impression-fall predictor, recorded in the model registry so a closed gate is visible."""
+    data = [e for frames in frames_by_client for f in frames.values() for e in impression_model.examples(f)]
+    result = impression_model.backtest(data)
+    model = impression_model.champion_model(result, data)
+    await session.execute(update(PredictionModel).where(PredictionModel.task == impression_model.KIND).values(active=False))
+    session.add(PredictionModel(task=impression_model.KIND, scope="pooled", champion=result["champion"] or "none", metrics=result,
+                                artifact=None, samples=result["rows"], projects=sum(1 for f in frames_by_client if f), active=True))
+    logger.info("predict: impression backtest champion=%s precision=%s bar=%s rows=%s",
+                result["champion"], result["precision"], result["bar"], result["rows"])
+    return result, model
+
+
+async def _predict_impressions(session: AsyncSession, client_id: int, as_of: date, frames: dict[str, pd.DataFrame],
+                               verdict: dict, model, already_warned: set[str]) -> None:
+    if not verdict["champion"]:
+        return
+    resolved = await _resolved_pairs(session, client_id, impression_model.KIND)
+    # This client's own live record overrides the pooled backtest: stop if its flags do no better than chance.
+    if len(resolved) >= MIN_PER_BAND and sum(h for _, h in resolved) / len(resolved) <= verdict["base_rate"]:
+        return
+    target = week_start(as_of)
+    decline_pct = round((1 - DECLINE_FRACTION) * 100, 1)
+    out = []
+    for page, f in frames.items():
+        imp, pos = f["impressions"].values, f["position"].values
+        row = None if page in already_warned else impression_model.row_for(imp, pos)  # one warning per page
+        if row is None or f.index[-1] != pd.Timestamp(target) - pd.Timedelta(weeks=1):  # a stale series says nothing about this week
+            continue
+        lk = impression_model.score(model, [row])[0]
+        if lk >= impression_model.FLAG_AT:
+            out.append((impression_model.base_level(imp) * lk, lk, page, row, imp, pos))
+    out.sort(key=lambda t: t[0], reverse=True)
+
+    for _, lk, page, row, imp, pos in out[:MAX_ISSUES]:
+        confidence, basis = calibrated_confidence(lk, resolved)
+        if basis == UNCALIBRATED:
+            confidence, basis = verdict["precision"], "pooled_backtest_precision"
+        base = impression_model.base_level(imp)
+        weekly = [round(float(x)) for x in imp[-6:]]
+        insight_id = (await session.execute(
+            select(Insight.id).where(
+                Insight.client_id == client_id, Insight.metric_key == "gsc_impressions", Insight.dimension_type == "page",
+                Insight.dimension_value == page, Insight.period_start == target, Insight.insight_type == "forecast_risk",
+            )
+        )).scalars().first()
+        if insight_id is None:
+            ins = Insight(
+                client_id=client_id, metric_key="gsc_impressions", dimension_type="page", dimension_value=page,
+                period_start=target, insight_type="forecast_risk", severity="medium",
+                evidence={
+                    "source": "predict", "kind": impression_model.KIND, "model": verdict["champion"], "likelihood": round(lk, 3),
+                    "last_actual": float(imp[-1]), "projected_last_point": base * DECLINE_FRACTION, "pct_projected_change": -decline_pct,
+                    "projection_basis": "decline_threshold_of_the_model_label", "decline_threshold_pct": decline_pct,
+                    "predicted_date": target.isoformat(), "days_until_drop": max((target - as_of).days, 0), "horizon_periods": 1,
+                    "confidence": confidence, "confidence_basis": basis, "weekly_impressions": weekly,
+                    "backtest": {k: verdict[k] for k in ("precision", "base_rate", "bar", "test_weeks")},
+                },
+            )
+            session.add(ins)
+            await session.flush()
+            insight_id = ins.id
+        values = {
+            "likelihood": lk, "expected_loss_clicks": None, "model": verdict["champion"], "insight_id": insight_id,
+            "reason": issue_model.reason_text(row, imp, pos).replace("clicks fell", "impressions fell").replace("lost clicks", "lost impressions"),
+            "evidence": {"features": row, "weekly_impressions": weekly},
+        }
+        await session.execute(pg_insert(PredictedIssue).values(
+            client_id=client_id, kind=impression_model.KIND, page=page, target_week=target, **values,
+        ).on_conflict_do_update(constraint="predicted_issues_unique", set_=values))
+
+
+async def _resolve_keywords(session: AsyncSession, client_id: int, as_of: date, frames: dict[str, pd.DataFrame]) -> None:
+    """Score earlier keyword predictions once their week has landed."""
+    this_monday = week_start(as_of)
+    pending = (await session.execute(
+        select(KeywordPrediction).where(KeywordPrediction.client_id == client_id, KeywordPrediction.outcome.is_(None),
+                                        KeywordPrediction.target_week < this_monday)
+    )).scalars().all()
+    for p in pending:
+        f, ts = frames.get(p.keyword), pd.Timestamp(p.target_week)
+        if f is not None and ts in f.index and len(f[f.index < ts]) >= 2:
+            before = f[f.index < ts]
+            happened = keyword_model.grew(before["position"].values, before["impressions"].values, f.loc[ts, "position"], f.loc[ts, "impressions"])
+        # The query vanished although the site has data for that week: it did not grow. A week's grace lets late data land.
+        elif p.target_week < this_monday - timedelta(weeks=1) and any(ts in other.index for other in frames.values()):
+            happened = False
+        else:
+            continue
+        p.outcome = "happened" if happened else "did_not_happen"
+
+
+async def resolved_keyword_pairs(session: AsyncSession, client_id: int) -> list[tuple[float, bool]]:
+    rows = (await session.execute(
+        select(KeywordPrediction.likelihood, KeywordPrediction.outcome).where(
+            KeywordPrediction.client_id == client_id, KeywordPrediction.outcome.is_not(None))
+    )).all()
+    return [(float(l), o == "happened") for l, o in rows]
+
+
+async def _backtest_keywords(session: AsyncSession, frames_by_client: list[dict[str, pd.DataFrame]]) -> None:
+    """Tonight's verdict on keyword predictions, recorded in the model registry; the outlook route reads it to allow tasks."""
+    result = keyword_model.backtest([e for frames in frames_by_client for f in frames.values() for e in keyword_model.examples(f)])
+    await session.execute(update(PredictionModel).where(PredictionModel.task == keyword_model.KIND).values(active=False))
+    session.add(PredictionModel(task=keyword_model.KIND, scope="pooled", champion=result["champion"] or "none", metrics=result,
+                                artifact=None, samples=result["rows"], projects=sum(1 for f in frames_by_client if f), active=True))
+    logger.info("predict: keyword backtest champion=%s precision=%s bar=%s rows=%s",
+                result["champion"], result["precision"], result["bar"], result["rows"])
+
+
 async def _predict_keywords(session: AsyncSession, client_id: int, as_of: date) -> None:
     frames = await weekly_frames(session, client_id, "query", as_of)
     target = week_start(as_of)
+    await _resolve_keywords(session, client_id, as_of, frames)
     found = []
     for q, f in frames.items():
-        cand = growth_candidate(f["clicks"].values, f["impressions"].values, f["position"].values)
+        cand = keyword_model.growth_candidate(f["clicks"].values, f["impressions"].values, f["position"].values)
         if cand:
             found.append((q, cand))
     found.sort(key=lambda t: t[1]["gainClicks"] * t[1]["likelihood"], reverse=True)
@@ -260,13 +377,29 @@ async def run_predictions(as_of: date | None = None) -> None:
     async with SessionLocal() as session:
         clients = await active_clients(session)
         model_name, model = await _active_model(session)
+    verdict, impression_fit = {"champion": None}, None
+    try:  # its own transaction: a failure here must not stop the click and keyword predictions
+        async with SessionLocal() as session:
+            every = [await weekly_frames(session, c.id, "page", as_of) for c in clients]
+            verdict, impression_fit = await _backtest_impressions(session, every)
+            await session.commit()
+    except Exception as e:
+        verdict = {"champion": None}
+        logger.exception("predict: impression backtest failed: %s", e)
+    try:
+        async with SessionLocal() as session:
+            await _backtest_keywords(session, [await weekly_frames(session, c.id, "query", as_of) for c in clients])
+            await session.commit()
+    except Exception as e:  # the last recorded verdict stays in force
+        logger.exception("predict: keyword backtest failed: %s", e)
     for client in clients:
         try:
             async with SessionLocal() as session:
                 frames = await weekly_frames(session, client.id, "page", as_of)
                 await _resolve_past(session, client.id, as_of, frames)
                 await _upsert_forecasts(session, client.id, as_of)
-                await _predict_pages(session, client.id, as_of, frames, model_name, model)
+                warned = await _predict_pages(session, client.id, as_of, frames, model_name, model)
+                await _predict_impressions(session, client.id, as_of, frames, verdict, impression_fit, {w["page"] for w in warned})
                 await _predict_keywords(session, client.id, as_of)
                 await session.commit()
         except Exception as e:

@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { requireWriteAllowed, announceDatabase } from '../lib/script-guard.js';
-import { getProjectMemory, snapshotProjectMemory, MEMORY_SECTIONS } from '../lib/project-memory.js';
+import { getProjectMemory, snapshotProjectMemory, knowledgeGaps, MEMORY_SECTIONS } from '../lib/project-memory.js';
 import { listMemoryVersions } from '../store/project-memory-log.js';
 import { getExecutionLifecycle, getBehaviourLearning } from '../lib/behaviour-learning.js';
 
@@ -99,6 +99,8 @@ async function main() {
     if (s.status === 'error') console.log(`           ${s.reason}`);
     if (s.status === 'ok') console.log(`           from: ${s.provenance.sources.join(', ')}`);
   }
+  const gaps = knowledgeGaps(memory);
+  console.log(`\nStill unknown about this business: ${gaps.length ? gaps.join('; ') : 'nothing'}`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

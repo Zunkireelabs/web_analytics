@@ -75,9 +75,14 @@ describe('target page lookup', () => {
   test('a page with none of those tags gives nulls, never invented text', () => {
     assert.deepEqual(parseTargetMeta('<html><body>hi</body></html>', 'https://a.com/x'), { title: null, description: null, image: null });
   });
+  test('one failed read is tried again before the card loses its picture', async () => {
+    let calls = 0; const fetchHtml = async () => { if (++calls === 1) throw new Error('timeout'); return page; };
+    const [s] = await enrichSuggestionsWithMeta({ website_domain: 'admizzeducation.com' }, [{ anchorText: 'a', targetUrl: '/ok' }], { fetchHtml, retryMs: 0 });
+    assert.equal(calls, 2); assert.equal(s.meta.title, 'Visa costs in 2027');
+  });
   test('enrich adds meta where the lookup works and leaves the suggestion alone where it does not (never throws)', async () => {
     const fetchHtml = async (url) => { if (url.endsWith('/bad')) throw new Error('blocked'); return page; };
-    const out = await enrichSuggestionsWithMeta({ website_domain: 'admizzeducation.com' }, [{ anchorText: 'a', targetUrl: '/ok' }, { anchorText: 'b', targetUrl: '/bad' }, { anchorText: 'c' }], { fetchHtml });
+    const out = await enrichSuggestionsWithMeta({ website_domain: 'admizzeducation.com' }, [{ anchorText: 'a', targetUrl: '/ok' }, { anchorText: 'b', targetUrl: '/bad' }, { anchorText: 'c' }], { fetchHtml, retryMs: 0 });
     assert.equal(out[0].meta.title, 'Visa costs in 2027'); assert.equal(out[1].meta, undefined); assert.equal(out[2].meta, undefined);
     assert.equal(out[0].targetUrl, '/ok', 'the link target itself is never rewritten');
   });

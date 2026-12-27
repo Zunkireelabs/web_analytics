@@ -169,6 +169,8 @@ export function logLine(event, d = new Date()) {
     case 'done': return `${at}  #${event.id} done in ${secs(event.ms)} (${event.chars} characters)${event.tokens ? `, ${event.tokens} tokens` : ''}`;
     case 'failed': return `${at}  #${event.id} could not be written: ${event.error}${event.retryable ? ' (given back for another try)' : ''}`;
     case 'resting': return `${at}  resting ${Math.round(event.ms / 1000)}s: ${event.why}`;
+    case 'signed-out': return `${at}  CLAUDE CODE IS SIGNED OUT: nothing is written until somebody runs "claude" and then /login on this laptop. Checking again every ${Math.round(event.ms / 1000)}s`;
+    case 'signed-in': return `${at}  Claude Code is signed in again, carrying on`;
     case 'server-error': return `${at}  cannot reach the server (${event.error}); trying again in ${Math.round(event.ms / 1000)}s`;
     case 'stats': return `${at}  so far: ${event.done} written, ${event.failed} failed, ${event.active} in progress`;
     case 'stop': return `${at}  stopping${event.held ? `, giving back ${event.held} unfinished` : ''}`;

@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { getProjectMemory, snapshotProjectMemory, freshnessOf, contentHash, digestOf, MEMORY_SECTIONS } from './project-memory.js';
+import { getProjectMemory, snapshotProjectMemory, freshnessOf, contentHash, digestOf, knowledgeGaps, MEMORY_SECTIONS } from './project-memory.js';
 
 // No database: every reader is injected, and `calls` records which siteId each one was asked about, so isolation is
 // proven by what was queried, not only by what came back.
@@ -51,6 +51,7 @@ function fakeDeps(world, calls = []) {
     listFindings: track('listFindings', (w) => w?.tech ?? []),
     getBaselineReport: track('getBaselineReport', (w) => w?.baseline ?? null),
     listCompetitorProfiles: track('listCompetitorProfiles', (w) => w?.competitors ?? []),
+    getRangeTop: track('getRangeTop', (w, start, end, limit, dim) => (w?.top?.[dim] ?? [])),
     getLatestGeoAuditScore: track('getLatestGeoAuditScore', (w) => w?.geo ?? null),
     keywordGapSummary: track('keywordGapSummary', (w) => w?.keywordGaps ?? []),
     countDraftsByLifecycle: track('countDraftsByLifecycle', (w) => w?.lifecycle ?? { total: 0 }),
@@ -224,6 +225,38 @@ describe('getProjectMemory: section content', () => {
     }
     assert.equal(m.sections.design.provenance.freshness, 'fresh'); // derived 5 days before NOW
     assert.equal(m.sections.history.provenance.freshness, 'aging'); // last deployment 6 days before NOW, past the 2-day window
+  });
+});
+
+describe('business knowledge and what is still unknown', () => {
+  const field = (value) => ({ value, status: 'detected', confidence: 'high', evidence: [{ source: 'page', ref: 'u', summary: 's', quote: 'q' }] });
+  const full = { version: 3, status: 'partially-confirmed', pending: [], profile: { fields: {
+    ownIndustry: field({ label: 'Software' }), businessModel: field({ model: 'saas' }), productsServices: field([{ name: 'Booking' }]), targetCustomers: field([{ segment: 'Spas' }]),
+    customerProblems: field(['No-shows']), geographicMarkets: field(['Nepal']), coreTopics: field(['salon software']),
+  } } };
+
+  test('pages, searches and the client\'s own rules are part of the record, for that project only', async () => {
+    const world = makeWorld();
+    world[1].top = { page: [{ dim_value: 'https://a.example/x', clicks: '4', impressions: '90' }], query: [{ dim_value: 'booking app', clicks: '2', impressions: '50' }] };
+    world[1].site.url_file_map = { siteRoot: { neverSayPhrases: ['best in town'] }, sitePolicy: { ownerRules: { stagingOnly: true } } };
+    const [a, b] = await Promise.all([1, 2].map((id) => getProjectMemory(id, { deps: fakeDeps(world), now: NOW })));
+    assert.deepEqual(a.sections.search.data.importantPages, [{ page: 'https://a.example/x', clicks: 4, impressions: 90 }]);
+    assert.equal(a.sections.search.data.topQueries[0].query, 'booking app');
+    assert.match(a.sections.business.data.rules.wording, /"best in town"/);
+    assert.deepEqual(a.sections.business.data.rules.owner, ['stagingOnly']);
+    assert.deepEqual(b.sections.search.data.importantPages, []);
+    assert.equal(b.sections.business.data.rules, undefined);
+  });
+
+  test('gaps are named; an unreadable section is not called missing', async () => {
+    const world = makeWorld();
+    assert.ok(knowledgeGaps(await getProjectMemory(1, { deps: fakeDeps(world), now: NOW })).includes('no business profile'));
+    world[1].ctx.businessProfile = full;
+    world[1].top = { page: [{ dim_value: '/x', clicks: 1, impressions: 1 }] };
+    assert.deepEqual(knowledgeGaps(await getProjectMemory(1, { deps: fakeDeps(world), now: NOW })), ['industry, offer and customers are not all confirmed by a person']);
+    const broken = await getProjectMemory(1, { deps: { ...fakeDeps(world), listCompetitorProfiles: async () => { throw new Error('down'); } }, now: NOW });
+    assert.ok(knowledgeGaps(broken).includes('search knowledge could not be read'));
+    assert.ok(!knowledgeGaps(broken).includes('no competitors known'));
   });
 });
 

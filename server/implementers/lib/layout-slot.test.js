@@ -96,3 +96,12 @@ describe('astro blocked pages: honest diagnosis, never forced', () => {
     assert.equal(await layoutSlotsContent({ id: 1 }, page, 'src/pages/a.astro', { fetchFile: async () => ({ content: layout }), ref: 'x' }), null);
   });
 });
+
+test('importedBodyPath: the HTML file an Astro page prints as its body, only when there is exactly one', async () => {
+  const { importedBodyPath } = await import('./layout-slot.js');
+  const page = "---\nimport body from '../../product-pages/a.html?raw';\n---\n<main><Fragment set:html={body} /></main>";
+  assert.equal(importedBodyPath(page, 'src/pages/product/a.astro'), 'src/product-pages/a.html');
+  assert.equal(importedBodyPath(page.replace('set:html={body}', 'set:html={other}'), 'src/pages/product/a.astro'), null);
+  assert.equal(importedBodyPath(page, 'a.astro'), null);
+  assert.equal(importedBodyPath(page, 'src/pages/product/a.njk'), null);
+});

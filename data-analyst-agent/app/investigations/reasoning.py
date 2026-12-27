@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent.narrator import call_llm
 from app.db.models import Client, Investigation, MetricCatalog, Opportunity
 from app.db.session import SessionLocal
+from app.intelligence.client_profile import with_client_profile
 from app.analysis.scope import active_clients
 from app.investigations.outlook import current_outlook
 
@@ -106,6 +107,8 @@ async def run_investigation_reasoning() -> None:
                 await session.execute(
                     select(Investigation).where(
                         Investigation.client_id == client.id, Investigation.executive_summary.is_(None),
+                        # A closed one is no longer read as live: it must not use up the per-run limit.
+                        Investigation.status.notin_(("completed", "archived")),
                     )
                 )
             ).scalars().all()
@@ -145,7 +148,7 @@ async def _generate(session: AsyncSession, investigation: Investigation, metric:
         response = await call_llm(
             messages=[{"role": "user", "content": json.dumps(payload, default=str)}],
             tools=[REASONING_TOOL], tool_choice={"type": "tool", "name": "submit_reasoning"},
-            system=REASONING_SYSTEM_PROMPT,
+            system=await with_client_profile(REASONING_SYSTEM_PROMPT, investigation.client_id),
         )
     except Exception:
         # Leave every field null — next night's run will retry (same

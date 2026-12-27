@@ -88,14 +88,30 @@ export async function layoutSlotsContent(site, pageContent, pageFilePath, { fetc
     try { file = await fetchFile(site, posix.normalize(posix.join(posix.dirname(pageFilePath), root.spec)), ref); } catch { file = null; }
     return file?.content != null ? astroLayoutSlotsBody(file.content) : null;
   }
+  const source = await layoutSourceFor(site, pageContent, pageFilePath, { fetchFile, ref });
+  return source == null ? null : layoutOutputsContent(source);
+}
+
+/** The source of the layout a page names in its front matter, or null when it names none or it cannot be read. Never throws. */
+export async function layoutSourceFor(site, pageContent, pageFilePath, { fetchFile = getFileContent, ref = defaultBranchName(site) } = {}) {
   const layout = frontMatterLayout(pageContent);
   if (!layout) return null;
   for (const path of layoutCandidatePaths(pageFilePath, layout)) {
     let file = null;
     try { file = await fetchFile(site, path, ref); } catch { file = null; }
-    if (file?.content != null) return layoutOutputsContent(file.content);
+    if (file?.content != null) return file.content;
   }
   return null;
+}
+
+/** Pure. The HTML file an Astro page prints as its whole body (`import body from '../x.html?raw'` + `<Fragment set:html={body} />`), as a repo path; null when it does not have exactly one. */
+export function importedBodyPath(pageContent, pageFilePath) {
+  if (!/\.astro$/i.test(pageFilePath || '')) return null;
+  const src = String(pageContent || '');
+  const used = [...src.matchAll(/^import\s+(\w+)\s+from\s+['"](\.{1,2}\/[^'"]+\.html)\?raw['"]/gm)].filter((m) => new RegExp(`<Fragment\\s+set:html=\\{\\s*${m[1]}\\s*\\}`).test(src));
+  if (used.length !== 1) return null;
+  const path = posix.normalize(posix.join(posix.dirname(pageFilePath), used[0][2]));
+  return path.startsWith('..') ? null : path;
 }
 
 /**

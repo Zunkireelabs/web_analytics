@@ -12,7 +12,8 @@ import { impactFromPriority } from './findings.js';
 import { topicsAsLandingFor } from './client-topics.js';
 import { mayInsertContentBlock } from './content-placement-policy.js';
 
-// shortcut: a fixed number per night, because predictions are not yet checked against results; raise it once they are.
+// shortcut: predictions are not yet proven, so a fixed number per night. The Analyst's `actionable` mark is deliberately not
+// required (owner, 2026-12-27); filter on it once enough predictions are scored.
 export const PREDICTED_KEYWORDS_PER_RUN = 3;
 
 const defaults = {
@@ -30,13 +31,14 @@ const defaults = {
 export async function queuePredictedKeywords(site, deps = {}) {
   const d = { ...defaults, ...deps };
   const py = await d.outlook(site.id);
-  if (py?.status !== 'ok' || !py.keywords?.length) return { created: 0 };
-  const verdicts = await d.judge(site.id, py.keywords.map((k) => k.keyword));
+  const keywords = py?.status === 'ok' ? (py.keywords || []) : [];
+  if (!keywords.length) return { created: 0 };
+  const verdicts = await d.judge(site.id, keywords.map((k) => k.keyword));
   const gates = d.gates(site.id, site);
   // A landing-page site (MOBILISE) writes no blogs: the keyword becomes a landing page (owner, 2026-12-21).
   const landing = topicsAsLandingFor(site);
   let created = 0;
-  for (const k of py.keywords) {
+  for (const k of keywords) {
     if (created >= PREDICTED_KEYWORDS_PER_RUN) break;
     // Unlike the button, nobody is looking: only a keyword positively judged relevant goes in (an unjudged one is retried next night).
     const verdict = verdicts.get(k.keyword)?.verdict;

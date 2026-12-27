@@ -105,7 +105,10 @@ def train_and_select(rows: list[dict], labels: list[int], order: list[int], page
         except Exception as e:  # a candidate failing must not stop the others
             metrics[name] = {"error": str(e)[:120]}
 
-    best_name, best_ll = "baseline", metrics["baseline"]["logloss"]
+    # The hand-set baseline can score worse than always answering the average decline rate, so beating it alone proves nothing: a learned model
+    # must beat that constant too (2026-12-27 backtest: 0.747 beat the baseline's 0.849 and lost to a coin flip's 0.693).
+    metrics["average_rate"] = {"logloss": _logloss(yte, np.full(len(yte), ytr.mean()))}
+    best_name, best_ll = "baseline", min(metrics["baseline"]["logloss"], metrics["average_rate"]["logloss"])
     for name in fitted:
         ll = metrics[name]["logloss"]
         if ll < best_ll * (1 - MIN_GAIN) and ll < best_ll:

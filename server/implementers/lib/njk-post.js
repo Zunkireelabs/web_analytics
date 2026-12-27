@@ -9,6 +9,7 @@
 // of THIS site (same category), or the draft is refused with what a person must supply. Opt-in by target shape: extension .njk/.html, not `clone-sibling`,
 // not a `filename` (TSX) target. Every other client's blog target is unchanged.
 import { marked } from 'marked';
+import { addOrderSlug } from './list-file-adds.js';
 import { getRepoTree, getFileContent, defaultBranchName } from '../../github/client.js';
 
 export const isHtmlBodyTarget = (cfg) => Boolean(cfg) && ['.njk', '.html'].includes(String(cfg.extension || '').toLowerCase()) && cfg.mode !== 'clone-sibling' && !cfg.filename;
@@ -272,16 +273,7 @@ export async function computeOrderFileUpdate(site, slug, fetchFile, beforeRef) {
   const of = cfg.orderFile; if (!of?.path) return null;
   const file = await fetchFile(site, of.path, beforeRef);
   if (!file) return { ok: false, reason: 'invalid-edit', error: `${of.path} is configured as this site's post index but does not exist on "${beforeRef}"; refusing to create it from scratch.` };
-  let arr; try { arr = JSON.parse(file.content); } catch { return { ok: false, reason: 'invalid-edit', error: `${of.path} is not valid JSON; refusing to guess its shape.` }; }
-  if (!Array.isArray(arr) || arr.some((x) => typeof x !== 'string')) return { ok: false, reason: 'invalid-edit', error: `${of.path} is not a JSON array of slugs; refusing to guess its shape.` };
-  if (arr.includes(slug)) return { ok: true, filePath: of.path, newContent: file.content, unchanged: true };
-  const text = file.content; const open = text.indexOf('['); const close = text.lastIndexOf(']');
-  const m = /\n([ \t]*)"/.exec(text.slice(open)); const indent = m ? m[1] : ' ';
-  const top = (of.position || 'top') !== 'bottom';
-  let next;
-  if (!arr.length) next = `${text.slice(0, open + 1)}\n${indent}${q(slug)}\n${text.slice(close)}`;
-  else if (top) next = `${text.slice(0, open + 1)}\n${indent}${q(slug)},${text.slice(open + 1)}`;
-  else { const lastQuote = text.lastIndexOf('"', close); next = `${text.slice(0, lastQuote + 1)},\n${indent}${q(slug)}${text.slice(lastQuote + 1)}`; }
-  try { const check = JSON.parse(next); if (check.length !== arr.length + 1 || check[top ? 0 : check.length - 1] !== slug) throw new Error('shape'); } catch { return { ok: false, reason: 'invalid-edit', error: `Adding "${slug}" to ${of.path} would not produce a valid index; refused.` }; }
-  return { ok: true, filePath: of.path, newContent: next };
+  const added = addOrderSlug(file.content, slug, of);
+  if (!added.ok) return added;
+  return { ok: true, filePath: of.path, newContent: added.content, adds: [{ kind: 'order', slug, position: of.position }], ...(added.unchanged ? { unchanged: true } : {}) };
 }

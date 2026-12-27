@@ -135,3 +135,9 @@ describe('page-decline predictions have their own verdict', () => {
     assert.equal(page.forecastSkill, SKILL.UNPROVEN);
   });
 });
+
+test('an impression-fall prediction is judged on its own record, not the click model\'s', () => {
+  const skill = { pageDecline: { verdict: SKILL.WORSE, reason: 'clicks' }, impressionDecline: { verdict: SKILL.PROVEN, reason: 'impressions' } };
+  const [out] = annotateForecastSkill([{ insight_type: 'forecast_risk', evidence: { source: 'predict', kind: 'impression_decline' } }], skill);
+  assert.equal(out.forecastSkill, SKILL.PROVEN);
+});

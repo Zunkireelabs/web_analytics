@@ -1,7 +1,7 @@
 import { getSearchPerformanceRange, getTopPagePerQuery, getSiteById } from '../store/read.js';
 import { analyzePageUrl, recommendationsFor, TAG_TO_GENERATOR, inferSchemaType } from './lib/page-content.js';
 import { priorityByRank, impactFromValue, effortFromDifficulty, makeFinding } from './lib/findings.js';
-import { callLLM } from '../llm.js';
+import { narrate } from './lib/run-summary.js';
 import { clipWindowToLag, GSC_LAG_DAYS } from './lib/window-coverage.js';
 import {
   TARGET_POSITION, TRAFFIC_GAIN_BASIS, DIFFICULTY_NOTE,
@@ -183,9 +183,7 @@ export async function run({ siteId, start: rawStart, end: rawEnd, pageCache }) {
     'fetch failure — only then say recommendations were unavailable, and never invent one. Use ONLY the numbers ' +
     'given — traffic gain and difficulty are estimates, say so if you cite them. A lower average position is ' +
     'BETTER. Plain text, no markdown, no bullets.';
-  const user = `Facts: ${JSON.stringify(facts)}`;
-  const narrative = await callLLM(system, user, { maxTokens: 300 })
-    .catch((err) => { console.warn('[agents] opportunity narrative failed:', err.message); return null; });
+  const narrative = await narrate(system, facts, { maxTokens: 300, label: 'opportunity' });
 
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString() };
 }

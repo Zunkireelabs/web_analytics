@@ -12,6 +12,7 @@ import { PROVIDERS, getConfiguredProviders } from './lib/model-providers/index.j
 import { priorityByRank, impactFromPriority, makeFinding } from './lib/findings.js';
 import { effortForGenerator } from './lib/page-content.js';
 import { callLLM } from '../llm.js';
+import { narrate } from './lib/run-summary.js';
 import { targetMarketNames, resolveSiteLocations, probeCountry } from './lib/site-locations.js';
 import { placeNames, isUkSite } from './lib/local-seo.js';
 
@@ -524,8 +525,7 @@ export async function run({ siteId, start, end }) {
     'notable missed high-intent prompt if any, and name a rising competitor if the data shows one. Use ONLY the ' +
     'numbers/names given, never invent a competitor or percentage not present in the facts. Plain text, no ' +
     'markdown, no bullets.';
-  const narrative = await callLLM(system, `Facts: ${JSON.stringify(facts)}`, { maxTokens: 350 })
-    .catch((err) => { console.warn('[agents] ai-recommendation narrative failed:', err.message); return null; });
+  const narrative = await narrate(system, facts, { maxTokens: 350, label: 'ai-recommendation' });
 
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString() };
 }

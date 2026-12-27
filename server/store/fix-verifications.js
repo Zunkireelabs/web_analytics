@@ -414,11 +414,14 @@ export async function getDueVerifications(limit = 50) {
   return rows;
 }
 
+// A verdict is only as good as the checker that gave it. Raise this when the checker learns something, and older failures are looked at once more (requeueStaleVerdicts).
+export const CHECKER_VERSION = 2;
+
 export async function recordVerificationOutcome(id, outcome, evidence) {
   const { rows } = await query(
     `UPDATE fix_verifications SET outcome = $2, evidence = $3, checked_at = now(), attempts = attempts + 1
      WHERE id = $1 RETURNING *`,
-    [id, outcome, JSON.stringify(evidence ?? null)]
+    [id, outcome, JSON.stringify({ ...evidence, checker: CHECKER_VERSION })]
   );
   // `production_verified` (migration 271): the LIVE page was re-read and the change is there. Only this outcome sets it, only once, and never from a PR merge.
   if (outcome === 'verified-fixed' && rows[0]?.draft_id != null) {

@@ -81,20 +81,12 @@ describe('groundEvidence', () => {
 describe('mergeDetected: human-confirmed information is never silently overwritten', () => {
   const confirmed = () => applyReview(zennlyDetected(), [{ field: 'ownIndustry', accept: true }, { field: 'productsServices', accept: true }], { userId: 3, now: new Date('2026-11-21T00:00:00Z') }).profile;
 
-  test('a differing detected value for a confirmed field becomes a pending change with its evidence, and the profile is unchanged', () => {
+  test('a differing detected value for a confirmed field is ignored: no change and no suggestion', () => {
     const wrong = normalizeProfile({ fields: { ownIndustry: { value: { label: 'Wellness' }, status: 'detected', confidence: 'medium', evidence: [page('wellness')] } } });
     const { profile, pending } = mergeDetected(confirmed(), wrong);
     assert.equal(ownIndustryLabel(profile), 'Software (SaaS)');
     assert.equal(profile.fields.ownIndustry.status, 'confirmed');
-    assert.equal(pending.length, 1);
-    assert.equal(pending[0].field, 'ownIndustry');
-    assert.deepEqual(pending[0].proposed, { label: 'Wellness' });
-    assert.equal(pending[0].evidence[0].quote, 'wellness');
-  });
-
-  test('the same value for a confirmed field produces no pending change', () => {
-    const { pending } = mergeDetected(confirmed(), zennlyDetected());
-    assert.equal(pending.length, 0);
+    assert.deepEqual(pending, []);
   });
 
   test('unconfirmed fields are updated by detection', () => {
@@ -234,6 +226,15 @@ describe('resolveBusinessContext: one precedence rule', () => {
     assert.equal(ctx.profile.fields.productsServices.value[0].name, 'Booking'); // canonical field kept
     assert.equal(ownIndustryLabel(ctx.profile), 'wellness'); // gap filled from legacy
     assert.equal(ctx.profile.fields.ownIndustry.status, 'assumed'); // and labelled as unverified
+  });
+
+  test('a guessed industry label is not put beside a description a person confirmed; one a person set still is', () => {
+    const current = { version: 2, pending: [], profile: normalizeProfile({ fields: { description: { value: 'Booking software for spas.', status: 'confirmed' } } }) };
+    const guessed = resolveBusinessContext({ current, siteProfile: { industry: 'wellness', industry_source: 'detected' } });
+    assert.equal(guessed.status, 'partial');
+    assert.equal(ownIndustryLabel(guessed.profile), null);
+    const human = resolveBusinessContext({ current, siteProfile: { industry: 'Booking software', industry_source: 'human' } });
+    assert.equal(ownIndustryLabel(human.profile), 'Booking software');
   });
 
   test('with no canonical profile the legacy labels are returned as unverified assumptions', () => {

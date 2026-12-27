@@ -33,3 +33,11 @@ test('the worker is told the page\'s own real searches, and only those', () => {
   assert.doesNotMatch(note, /hats/);
   assert.equal(searchNote(rows, null), '');
 });
+
+test('the worker gets the problem, the reason, when it is done, and who the client is', () => {
+  const rec = { recommendation_type: 'faq', issue: 'No FAQ on this page', reason: '90 impressions for questions it does not answer', page: 'https://a.example/p', priority: 'high', params: {} };
+  const { note } = itemContext({}, rec, null, [], { business: 'About this company: Removals in Northampton.' });
+  for (const part of [/Problem: No FAQ on this page/, /90 impressions/, /Affected page: https:\/\/a\.example\/p/, /done when that problem is gone from the live page/, /Removals in Northampton/]) assert.match(note, part);
+  assert.doesNotMatch(itemContext({}, { ...rec, recommendation_type: 'blog-outline' }, null, [], { business: 'About this company: X.' }).note, /About this company/);
+  assert.doesNotMatch(itemContext({}, { recommendation_type: 'faq', params: {} }, null).note, /The task this is for|Who this is written for/);
+});

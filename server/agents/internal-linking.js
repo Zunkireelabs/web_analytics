@@ -3,7 +3,7 @@ import { flagBelowAverage } from './lib/ctr-anomaly.js';
 import { priorityByRank, impactFromPriority, makeFinding } from './lib/findings.js';
 import { analyzePageUrl, effortForGenerator } from './lib/page-content.js';
 import { selectCandidatePages, markPagesChecked } from './lib/candidate-pages.js';
-import { callLLM } from '../llm.js';
+import { narrate } from './lib/run-summary.js';
 
 export const meta = {
   id: 'internal-linking',
@@ -103,8 +103,7 @@ export async function run({ siteId, start, end, pageCache, params }) {
     'one concrete next step (adding links from it to other real, relevant pages). Use ONLY the data given, never ' +
     'invent a page or number not present in the facts. Plain text, no markdown, no bullets.';
   const narrative = findings.length
-    ? await callLLM(system, `Facts: ${JSON.stringify(facts)}`, { maxTokens: 250 })
-      .catch((err) => { console.warn('[agents] internal-linking narrative failed:', err.message); return null; })
+    ? await narrate(system, facts, { maxTokens: 250, label: 'internal-linking' })
     : null;
 
   return { meta, status: 'ok', facts, narrative, generatedAt: new Date().toISOString() };

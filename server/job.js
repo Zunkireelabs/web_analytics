@@ -57,7 +57,7 @@ import { loadForecastSkill, applyForecastSkillGate } from './agents/lib/analyst-
 import { sweepAnalystOutcomes } from './agents/lib/analyst-outcome.js';
 import { queuePredictedKeywords } from './agents/lib/analyst-predicted-keywords.js';
 import { checkFaqOnboardingCoverage } from './agents/lib/faq-onboarding-check.js';
-import { countDraftsBySourceToday, countDraftsBySourceTodayAllSites } from './store/drafts.js';
+import { countDeliveredToday, countDraftsBySourceTodayAllSites } from './store/drafts.js';
 import { countShippedFileEditsTodayAllSites } from './store/shipping-queue.js';
 import { AUTONOMOUS_DRAFT_SOURCES } from './lib/autonomous-quota.js';
 import { isShippable, isActiveSite, isShipCatchupOwed, checkShipStall, shouldNotifyStaffOfStall, SHIP_HOUR_LOCAL, SHIP_LOCK_JOB_NAME, GITHUB_CREDENTIAL_LOCK_JOB_NAME } from './lib/ship-window.js';
@@ -1897,7 +1897,9 @@ async function alertIfDesignCaptureHeld(site) {
 
 const SHIP_STALL_COOLDOWN_DAYS = 1;
 const SHIP_STALL_STAFF_LOOKBACK_DAYS = 3;
-async function alertIfShipStalled(site, shipped) {
+// Judged on the whole day, not the run that just ended: a late run with nothing left is not a stall.
+async function alertIfShipStalled(site) {
+  const shipped = await countDeliveredToday(site.id, site.timezone || 'UTC');
   const stallEvent = checkShipStall({ site, shipped });
   if (!stallEvent) return;
   const alreadyNotified = await hasRecentNotification(site.id, stallEvent.type, SHIP_STALL_COOLDOWN_DAYS);
@@ -1993,8 +1995,11 @@ export async function runAutoRemediationForAllSites({ windowEndsAt = null, drain
         unreachable.push(site);
         return;
       }
-      await alertIfShipStalled(site, result.shipped || 0);
+      await alertIfShipStalled(site);
       results.push({ siteId: site.id, ...result });
+      // Its hour ended with items left: back in line now. It used to wait for every other project to finish first (2026-12-25: Zunkiree idle from 12:27 to 14:20).
+      // Only inside a window, which is what ends the line; and only if it did something, so a stuck project cannot spin.
+      return windowEndsAt && result.stoppedReason === 'site-time-limit' && result.attempted > 0 ? 'again' : null;
     } catch (err) {
       console.error(`[job] auto-remediation failed for site ${site.id} "${site.name}":`, err.message);
       await recordSkippedShipRun(site, SKIP_REASON.RUN_ERROR, err.message, { drainOnly });
@@ -2026,7 +2031,7 @@ export async function runAutoRemediationForAllSites({ windowEndsAt = null, drain
       if (result.stoppedReason === 'site-unreachable') {
         console.error(`[job] auto-remediation site ${site.id} "${site.name}": live site still unreachable on the second try — its work stays queued for the next run.`);
       }
-      await alertIfShipStalled(site, result.shipped || 0);
+      await alertIfShipStalled(site);
       results.push({ siteId: site.id, retriedAfterUnreachable: true, ...result });
     } catch (err) {
       console.error(`[job] auto-remediation retry failed for site ${site.id} "${site.name}":`, err.message);
@@ -2042,10 +2047,8 @@ export async function runAutoRemediationForAllSites({ windowEndsAt = null, drain
 // machine that sleeps, and this app is in fact hosted on one — a missed 13:00
 // fire would otherwise mean a whole day with no PR and nothing to notice it.
 //
-// "Budget remaining today" is measured the same way auto-remediation measures
-// its own daily budget — drafts it created today in the SITE's timezone,
-// compared against sites.auto_remediation_daily_limit — rather than a new
-// state column, so the guard can never disagree with the thing it guards (see
+// The guard asks what was DELIVERED today in the site's timezone (countDeliveredToday), against sites.auto_remediation_daily_limit: a refused or
+// unpushed draft is not a fix, so it does not stop the retry. The run itself is still held to the ceiling by its slots (see
 // isShipCatchupOwed). This also catches a run that shipped something but
 // stopped short of the budget (the circuit breaker tripping mid-run is the
 // common case), not just a run that shipped nothing at all. A site with
@@ -2063,7 +2066,7 @@ export async function runAutoRemediationCatchupForAllSites(tz) {
       break;
     }
     try {
-      const alreadyShippedToday = await countDraftsBySourceToday(site.id, 'auto-remediation', site.timezone || tz);
+      const alreadyShippedToday = await countDeliveredToday(site.id, site.timezone || tz);
       if (!isShipCatchupOwed({ site, alreadyShippedToday, fallbackTimezone: tz })) continue;
 
       // Same locks the scheduled run above takes (shipSiteWithLocks), which
@@ -2077,7 +2080,7 @@ export async function runAutoRemediationCatchupForAllSites(tz) {
       if (!ran) continue; // this site, or its GitHub credential, is already shipping right now
       globalRemaining -= result.shipped || 0;
       if (result.shipped) console.log(`[job] auto-remediation catch-up: site ${site.id} shipped ${result.shipped} after a missed ${SHIP_HOUR_LOCAL}:00 run`);
-      await alertIfShipStalled(site, alreadyShippedToday + (result.shipped || 0));
+      await alertIfShipStalled(site);
     } catch (err) {
       console.error(`[job] auto-remediation catch-up failed for site ${site.id} "${site.name}":`, err.message);
     }

@@ -1,0 +1,21 @@
+# The Claude Code worker on an always-on Linux machine. Install steps: ../README.md, "Always-on machine".
+[Unit]
+Description=SuperRank Claude Code worker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=superrank
+# The day window is Nepal time whatever the machine's own clock zone is.
+Environment=TZ=Asia/Kathmandu
+Environment=WORKER_RUN_UNTIL=18:30
+Environment=WORKER_CONCURRENCY=4
+Environment=WORKER_AUTH_RECOVERY=on
+# Holds LLM_WORKER_TOKEN=... ; root-owned, mode 600. Never in the repository.
+EnvironmentFile=/etc/superrank-worker.env
+ExecStart=/opt/web_analytics/tools/claude-code-worker/run-worker.sh
+Restart=on-failure
+RestartSec=60
+# On stop the worker finishes what it is writing and gives the rest back.
+KillMode=mixed
+TimeoutStopSec=120

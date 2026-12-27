@@ -1034,6 +1034,39 @@ describe('held batch: save before 16:00, push at the delivery', () => {
     } finally { reset(); }
   });
 
+  test('a list saved from an older copy is added to the list as it is now, never written over it (Admizz PR #170: two live posts and three new ones lost)', async () => {
+    const { commits } = stub(); const staging = fakeStaging();
+    const post = (slug) => ({ slug, title: slug, _aiManaged: true });
+    const list = (...s) => JSON.stringify(s.map(post), null, 2);
+    const on = { main: list('old'), [batchBranch]: list('old') };
+    defaults.getFileContent = async (s, path, ref) => (path === 'posts.json' && on[ref] ? { content: on[ref] } : null);
+    try {
+      beginBatchPush(site, batchBranch); await resumeStagedBatch(site, batchBranch, { staging });
+      await pushDraftBranch(site, { ...draft, id: 1 }, [{ path: 'new/page.tsx', content: 'x' }, { path: 'posts.json', content: list('old', 'new'), adds: [{ kind: 'manifest', entry: post('new') }] }], { branchName: batchBranch, exists: true });
+      await endBatchPush(site, batchBranch, { hold: true, staging });
+      on.main = list('old', 'live-since'); on[batchBranch] = list('old', 'live-since', 'same-day');
+      assert.deepEqual(await flushStagedBatch(site, batchBranch, { staging }), { ok: true, pushed: 1 });
+      const pushed = JSON.parse(commits[0].files.find((f) => f.path === 'posts.json').content).map((x) => x.slug);
+      assert.deepEqual(pushed, ['old', 'live-since', 'same-day', 'new']);
+    } finally { reset(); }
+  });
+
+  test('a saved page that changed on the batch branch while it waited is not written over at delivery', async () => {
+    const { commits } = stub(); const staging = fakeStaging();
+    let onBranch = 'v1';
+    defaults.getFileContent = async (s, path, ref) => (path === 'a.njk' ? { content: ref === batchBranch ? onBranch : 'v1' } : null);
+    try {
+      beginBatchPush(site, batchBranch); await resumeStagedBatch(site, batchBranch, { staging });
+      await pushDraftBranch(site, { ...draft, id: 1 }, [{ path: 'a.njk', content: 'v1 edited' }], { branchName: batchBranch, exists: true });
+      await pushDraftBranch(site, { ...draft, id: 2 }, [{ path: 'b.njk', content: 'y' }], { branchName: batchBranch, exists: true });
+      await endBatchPush(site, batchBranch, { hold: true, staging });
+      onBranch = 'v1 fixed by a person';
+      assert.deepEqual(await flushStagedBatch(site, batchBranch, { staging }), { ok: true, pushed: 1 });
+      assert.deepEqual(commits[0].files.map((f) => f.path), ['b.njk']);
+      assert.doesNotMatch(commits[0].message, /draft #1\b/);
+    } finally { reset(); }
+  });
+
   test('nothing saved: the delivery is a no-op', async () => {
     stub();
     try { assert.deepEqual(await flushStagedBatch(site, batchBranch, { staging: fakeStaging() }), { ok: true, pushed: 0 }); } finally { reset(); }

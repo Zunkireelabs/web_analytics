@@ -184,3 +184,14 @@ describe('expand-content generator — freshness-date (retired)', () => {
     } finally { globalThis.fetch = original; }
   });
 });
+
+test('sanitizePoints: keeps facts the body states, drops the whole panel when one is not in it, is too long or too few', async () => {
+  const { sanitizePoints } = await import('./expand-content.js');
+  const body = 'Your own site takes 1 day. Review sites take 2 weeks. News takes 6 weeks.';
+  const good = [{ label: 'Your own site', value: '1 day' }, { label: 'Review sites', value: '2 weeks' }, { label: 'News', value: '6 weeks' }];
+  assert.deepEqual(sanitizePoints(good, body), good);
+  assert.equal(sanitizePoints([...good.slice(0, 2), { label: 'News', value: '9 weeks' }], body), undefined);
+  assert.equal(sanitizePoints(good.slice(0, 2), body), undefined);
+  assert.equal(sanitizePoints([...good.slice(0, 2), { label: 'News takes 6 weeks news takes 6 weeks', value: '6' }], body), undefined);
+  assert.equal(sanitizePoints(undefined, body), undefined);
+});

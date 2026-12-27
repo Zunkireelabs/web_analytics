@@ -97,6 +97,8 @@ const CONFIG_GAP_REASON_CODES = new Set([
   'no-repo',
   // The mapped sitemap is rebuilt by the site's own build (or is a template): a fact about the site, never about the item.
   'generated-sitemap',
+  // The page's layout prints the page body under its footer: a fact about the site, never about the item.
+  'layout-body-below-footer',
 ]);
 
 const TRANSIENT_REASON_CODES = new Set([
@@ -128,6 +130,7 @@ const TRANSIENT_REASON_CODES = new Set([
   // on it (faq-render-mode.js's checkSchemaOnlyFaqMatchesVisible). The page was
   // unreachable, not the item's fault; try again later.
   'faq-schema-unverifiable',
+  'target-page-unreadable', // backend.js: the related articles could not be read for their cards
 ]);
 
 // The live page this item's design is compared against could not be read right
@@ -202,7 +205,7 @@ const RULES = [
   // of a human sentence, so equality keeps them from colliding with the
   // prose rules further down.
   {
-    match: (r) => CONFIG_GAP_REASON_CODES.has(r),
+    match: (r) => CONFIG_GAP_REASON_CODES.has(r) || /prints the page body below its footer/i.test(r),
     failureClass: FAILURE_CLASS.INVALID_INPUT,
     policy: RETRY_POLICY.NEEDS_HUMAN,
     summary: 'This site’s repository configuration is missing something this fix needs.',
